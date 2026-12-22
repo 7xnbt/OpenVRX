@@ -1,0 +1,317 @@
+//! A headset's display, and the three ways pictures get to it.
+#![cfg(windows)]
+
+mod common;
+
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+
+use common::{assert_near, wait_until, Place, Started};
+use openvrx_core::device::DisplayMode;
+use openvrx_core::display::{
+    DisplayGeometry, DriverFrameTiming, DriverLayerEye, EdidId, HeadsetDisplay, HeadsetOutput, PixelRect, StreamCompression, SwapTextureDesc,
+    SwapTextureSet,
+};
+use openvrx_core::registry::DeviceEntry;
+use openvrx_core::RuntimeEvent;
+use openvrx_drivers::DriverState;
+
+/// A driver with a headset that shows pictures this way, and its display.
+fn with_headset(place: &Place, devices: &str, way: &str) -> (Started, Arc<DeviceEntry>, Arc<dyn HeadsetDisplay>) {
+    place.install("mine", "");
+    let started = place.start();
+    started.set("mine", "devices", devices);
+    started.set("mine", "display", way);
+    started.run("mine");
+    let headset = started.device("mine-headset");
+    wait_until("the headset has a display", || headset.display().is_some());
+    let display = headset.display().unwrap();
+    (started, headset, display)
+}
+
+/// The places of the eyes.
+fn eyes(geometry: &DisplayGeometry) -> [[f32; 3]; 2] {
+    [0, 1].map(|eye| geometry.eyes[eye].eye_to_head.map(|row| row[3]))
+}
+
+#[test]
+fn the_geometry_is_what_the_driver_says() {
+    let place = Place::new("the_geometry_is_what_the_driver_says");
+    let (started, headset, display) = with_headset(&place, "headset", "panel");
+    started.assert_checked("mine", 80);
+    let geometry = display.geometry();
+    assert_eq!(geometry.window, PixelRect { x: -2000, y: 50, width: 2000, height: 1000 });
+    assert_eq!((geometry.on_desktop, geometry.real), (false, true));
+    assert_eq!(geometry.recommended_size, [1200, 1300]);
+    assert_eq!((geometry.refresh_hz, geometry.vsync_to_photons_secs), (90.0, 0.011));
+    assert_eq!(geometry.edid, Some(EdidId { vendor: 0x1234, product: 0x5678 }));
+    let [left, right] = &geometry.eyes;
+    assert_eq!(left.viewport, PixelRect { x: 0, y: 2, width: 999, height: 998 });
+    assert_eq!(right.viewport, PixelRect { x: 1001, y: 2, width: 999, height: 998 });
+    assert_near(left.fov.to_openvr_raw(), [-1.2, 0.9, -1.1, 1.0]);
+    assert_near(right.fov.to_openvr_raw(), [-0.9, 1.2, -1.1, 1.0]);
+    assert_eq!(eyes(&geometry), [[-0.032, 0.0, 0.015], [0.032, 0.0, 0.015]]);
+
+    let point = left.distortion.at([0.5, 0.25]);
+    assert_near(point.red, [0.5, 0.25]);
+    assert_near(point.green, [0.475, 0.2375]);
+    assert_near(point.blue, [0.45, 0.225]);
+    assert_near(right.distortion.at([0.5, 0.25]).red, [0.625, 0.25]);
+
+    // The driver's triangles are at the bottom left.
+    assert_eq!(left.hidden_area, [[0.0, 1.0], [0.25, 1.0], [0.0, 0.75]]);
+    assert_eq!(right.hidden_area, [[0.0, 1.0], [0.5, 1.0], [0.0, 0.5]]);
+
+    assert!(matches!(display.output(), HeadsetOutput::Display));
+    assert_eq!(headset.display_modes(), [DisplayMode { width: 999, height: 998, refresh_mhz: 90_000 }]);
+    assert_eq!(headset.descriptor().interfaces, ["IVRDisplayComponent_003"]);
+    let has = |property| headset.property(property).and_then(|value| value.as_bool());
+    // `Prop_HasDisplayComponent_Bool` and its neighbours.
+    assert_eq!([6002, 6005, 6006].map(has), [Some(true), Some(false), Some(false)]);
+}
+
+#[test]
+fn a_refresh_rate_is_chosen_for_a_driver_that_offers_several() {
+    let place = Place::new("a_refresh_rate_is_chosen_for_a_driver_that_offers_several");
+    place.install("mine", "");
+    let started = place.start();
+    started.set("mine", "devices", "headset");
+    started.set("mine", "display", "panel");
+    started.set("mine", "rates", "60 72 90");
+    started.host.set_setting("steamvr", "preferredRefreshRate", 70.0f32.into()).unwrap();
+    started.run("mine");
+    let headset = started.device("mine-headset");
+    wait_until("the headset has a display", || headset.display().is_some());
+    assert_eq!(headset.display().unwrap().geometry().refresh_hz, 72.0, "the nearest one");
+    assert_eq!(headset.display_modes().iter().map(|mode| mode.refresh_mhz).collect::<Vec<_>>(), [60_000, 72_000, 90_000]);
+    // `Prop_DisplayFrequency_Float` of device 0.
+    let is_it = |event: &str| event.starts_with("property 0 ") && event.ends_with(" 2002");
+    wait_until("the driver hears of it", || started.ask(&headset, "events").lines().any(is_it));
+}
+
+#[test]
+fn what_changes_about_the_display_arrives() {
+    let place = Place::new("what_changes_about_the_display_arrives");
+    let (started, headset, display) = with_headset(&place, "headset", "panel");
+    let mut events = started.runtime.events().subscribe();
+    let until = |what: &str, is_so: &dyn Fn(&DisplayGeometry) -> bool| wait_until(what, || is_so(&display.geometry()));
+
+    started.ask(&headset, "ipd 0.07");
+    until("the eyes are further apart", &|geometry| eyes(geometry) == [[-0.035, 0.0, 0.015], [0.035, 0.0, 0.015]]);
+    wait_until("everybody is told", || matches!(events.try_recv(), Ok(RuntimeEvent::DisplayChanged { device }) if device == headset.id()));
+    started.host.set_setting("steamvr", "ipdOffset", 0.002f32.into()).unwrap();
+    until("the user's correction counts", &|geometry| common::near(geometry.ipd(), 0.072));
+
+    // From here on the places the driver lays down count instead.
+    started.ask(&headset, "eyes");
+    until("the eyes are turned", &|geometry| {
+        geometry.eyes[0].eye_to_head == [[0.0, 0.0, 1.0, -0.03], [0.0, 1.0, 0.0, 0.01], [-1.0, 0.0, 0.0, 0.02]]
+            && geometry.eyes[1].eye_to_head == [[0.0, 0.0, -1.0, 0.03], [0.0, 1.0, 0.0, 0.01], [1.0, 0.0, 0.0, 0.02]]
+    });
+    started.ask(&headset, "projection");
+    until("the view is another one", &|geometry| {
+        [0, 1].map(|eye| geometry.eyes[eye].fov.to_openvr_raw()) == [[-1.5, 0.5, -1.0, 1.25], [-0.5, 1.5, -1.0, 1.25]]
+    });
+    started.ask(&headset, "size 800 900");
+    until("the pictures are smaller", &|geometry| geometry.recommended_size == [800, 900]);
+    started.ask(&headset, "lens 0.5");
+    until("the lens is another one", &|geometry| common::near(geometry.eyes[0].distortion.at([0.5, 0.5]).blue[0], 0.25));
+    assert!(Arc::ptr_eq(&display, &headset.display().unwrap()), "it's still the same display");
+
+    assert_eq!(display.last_vsync(), None, "the driver hasn't said anything yet");
+    started.ask(&headset, "refresh 0");
+    let age = started.runtime.now().diff_secs(display.last_vsync().unwrap());
+    assert!((0.0..1.0).contains(&age), "{age}");
+}
+
+/// The PS VR2's driver asks for Display Stream Compression on the cable, with
+/// `Prop_DSCVersion_Int32` and two more; without it its panel stays dark.
+#[test]
+fn the_compression_on_the_cable_is_what_the_driver_says() {
+    let place = Place::new("the_compression_on_the_cable_is_what_the_driver_says");
+    let (started, headset, display) = with_headset(&place, "headset", "panel");
+    assert_eq!(display.geometry().dsc, None, "none unless the driver asks");
+    assert_eq!(started.ask(&headset, "dsc 17 4 160"), "error 0");
+    let wanted = StreamCompression { version: 0x11, slices: 4, bits_per_pixel_x16: 160 };
+    wait_until("the display has it", || display.geometry().dsc == Some(wanted));
+    assert_eq!(started.ask(&headset, "dsc 0 4 160"), "error 0");
+    wait_until("version 0 is none", || display.geometry().dsc.is_none());
+}
+
+#[test]
+fn a_panel_its_driver_doesnt_name_is_the_one_hardware_detection_found() {
+    use openvrx_core::hardware::{DriverMatch, HardwareItem, HardwareKind, PanelState};
+    let place = Place::new("a_panel_its_driver_doesnt_name_is_the_one_hardware_detection_found");
+    let (started, headset, display) = with_headset(&place, "headset", "panel");
+    started.ask(&headset, "edid 0");
+    wait_until("the driver names no panel", || display.geometry().edid.is_none());
+    let vive = EdidId { vendor: 0xd222, product: 0xaa01 };
+    let item = |serial: &str| HardwareItem {
+        key: format!("htc_vive/{serial}"),
+        name: "HTC Vive".into(),
+        vendor: "HTC".into(),
+        kind: HardwareKind::Headset,
+        serial: Some(serial.into()),
+        usb: Vec::new(),
+        panel: PanelState::DirectMode { vendor: "NVIDIA".into() },
+        display: Some(vive),
+        driver: DriverMatch::Unknown,
+    };
+    started.host.note_panels(&[item("mine-headset")]);
+    wait_until("the panel found is the headset's", || display.geometry().edid == Some(vive));
+    started.host.note_panels(&[]);
+    wait_until("and no more once it is gone", || display.geometry().edid.is_none());
+    started.ask(&headset, "edid 4660");
+    wait_until("what the driver says counts", || display.geometry().edid == Some(EdidId { vendor: 4660, product: 4660 }));
+}
+
+#[test]
+fn the_users_ipd_stands_in_for_the_headsets_until_it_is_turned_off() {
+    let place = Place::new("the_users_ipd_stands_in_for_the_headsets_until_it_is_turned_off");
+    let (started, headset, display) = with_headset(&place, "headset", "panel");
+    let ipd = || headset.property(2003).and_then(|value| value.as_float());
+    let until = |what: &str, is_so: &dyn Fn(&DisplayGeometry) -> bool| wait_until(what, || is_so(&display.geometry()));
+    assert_eq!(ipd(), Some(0.064));
+
+    started.host.set_ipd_override(Some(0.08));
+    assert_eq!(ipd(), Some(0.08), "programs read the user's IPD");
+    until("the eyes are drawn that far apart", &|geometry| common::near(geometry.ipd(), 0.08));
+    // The headset's driver changes its own while the override stands.
+    started.ask(&headset, "ipd 0.07");
+    assert_eq!(ipd(), Some(0.08), "the override still stands");
+    // And with eyes that it lays down itself, turned.
+    started.ask(&headset, "eyes");
+    until("the turned eyes are moved apart", &|geometry| {
+        common::near(geometry.ipd(), 0.08) && geometry.eyes[0].eye_to_head[0][..3] == [0.0, 0.0, 1.0]
+    });
+
+    started.host.set_ipd_override(None);
+    assert_eq!(ipd(), Some(0.07), "the headset's latest value is back");
+    until("the eyes are where the driver put them", &|geometry| common::near(geometry.ipd(), 0.06));
+}
+
+const DESC: SwapTextureDesc = SwapTextureDesc { width: 100, height: 200, format: 28, sample_count: 1 };
+
+/// One eye with another number in every field.
+fn layer(texture: u64) -> DriverLayerEye {
+    DriverLayerEye {
+        texture,
+        depth: 0x20,
+        bounds: [0.0, 0.25, 0.5, 1.0],
+        projection: std::array::from_fn(|row| std::array::from_fn(|column| (row * 4 + column) as f32)),
+        head_pose: std::array::from_fn(|row| std::array::from_fn(|column| (row * 4 + column + 100) as f32)),
+        prediction_secs: 0.125,
+    }
+}
+
+#[test]
+fn a_driver_can_show_both_eyes_itself() {
+    let place = Place::new("a_driver_can_show_both_eyes_itself");
+    let (started, headset, display) = with_headset(&place, "headset", "direct");
+    assert_eq!(headset.descriptor().interfaces, ["IVRDisplayComponent_003", "IVRDriverDirectModeComponent_009"]);
+    let HeadsetOutput::DriverDirect(direct) = display.output() else { panic!("the driver's component wasn't found") };
+    let textures = direct.create_textures(77, DESC);
+    assert_eq!(textures, Some(SwapTextureSet { handles: [0x1001, 0x1002, 0x1003], flags: 1 }));
+    assert_eq!(direct.next_texture([0x1001, 0x2001]), [1, 2]);
+    direct.submit_layer([layer(0x1002), layer(0x2003)]);
+    direct.present(0x99);
+    direct.post_present(1, 2);
+    direct.destroy_textures(0x1001);
+    direct.destroy_all_textures(77);
+    let eye = |texture: u32| {
+        format!(
+            "layer LayerEye {{ texture: {texture}, depth: 32, bounds: [0.0, 0.25, 0.5, 1.0], projection: \
+             [[0.0, 1.0, 2.0, 3.0], [4.0, 5.0, 6.0, 7.0], [8.0, 9.0, 10.0, 11.0], [12.0, 13.0, 14.0, 15.0]], head: \
+             [[100.0, 101.0, 102.0, 103.0], [104.0, 105.0, 106.0, 107.0], [108.0, 109.0, 110.0, 111.0]], seconds_ahead: 0.125 }}"
+        )
+    };
+    let expected = [
+        "create 77 [100, 200, 28, 1]".to_owned(),
+        "next [1001, 2001]".to_owned(),
+        eye(0x1002),
+        eye(0x2003),
+        "present 0x99".to_owned(),
+        "after [1, 2]".to_owned(),
+        "destroy 0x1001".to_owned(),
+        "destroy all 77".to_owned(),
+    ];
+    assert_eq!(started.ask(&headset, "calls").lines().collect::<Vec<_>>(), expected);
+    // The driver gets the size of the structure, and answers with it.
+    assert_eq!(direct.frame_timing(), DriverFrameTiming { presents: 3, mispresented: 2, dropped: 1, reprojection_flags: 20 });
+
+    // A driver that threw its textures away wants to be asked for new ones.
+    started.ask(&headset, "textures");
+    wait_until("there is another output", || matches!(display.output(), HeadsetOutput::DriverDirect(new) if !Arc::ptr_eq(&new, &direct)));
+}
+
+#[test]
+fn a_driver_can_show_the_finished_picture() {
+    let place = Place::new("a_driver_can_show_the_finished_picture");
+    let (started, headset, display) = with_headset(&place, "headset", "virtual");
+    let HeadsetOutput::Virtual(screen) = display.output() else { panic!("the driver's component wasn't found") };
+    screen.present(0x55, 0x1_0000_0001, 12.5);
+    screen.wait_for_present();
+    let calls = started.ask(&headset, "calls");
+    let expected = "32 bytes Picture { texture: 85, vsync: 1, frame: 4294967297, time: 12.5 }\nwait";
+    assert_eq!(calls, expected);
+    assert_eq!(screen.time_since_last_vsync(), Some((0.004, 0x1_0000_0007)));
+}
+
+#[test]
+fn another_device_can_take_over_the_picture() {
+    let place = Place::new("another_device_can_take_over_the_picture");
+    let (started, headset, display) = with_headset(&place, "headset redirect", "panel");
+    started.device("mine-redirect");
+    wait_until("the picture goes to the other device", || matches!(display.output(), HeadsetOutput::Virtual(_)));
+    let HeadsetOutput::Virtual(screen) = display.output() else { unreachable!() };
+    screen.wait_for_present();
+    assert_eq!(started.ask(&headset, "calls"), "wait");
+}
+
+#[test]
+fn a_headset_without_a_display_is_reported() {
+    let place = Place::new("a_headset_without_a_display_is_reported");
+    place.install("mine", "");
+    let started = place.start();
+    started.set("mine", "devices", "headset");
+    started.set("mine", "display", "none");
+    started.run("mine");
+    let headset = started.device("mine-headset");
+    wait_until("it's reported", || started.status("mine").message.contains("has no display that OpenVRX can use"));
+    assert!(headset.display().is_none());
+    assert_eq!(started.status("mine").state, DriverState::Running);
+}
+
+#[test]
+fn a_display_is_taken_away_before_its_driver_ends() {
+    let place = Place::new("a_display_is_taken_away_before_its_driver_ends");
+    let (started, headset, display) = with_headset(&place, "headset", "direct");
+    let HeadsetOutput::DriverDirect(direct) = display.output() else { panic!("the driver's component wasn't found") };
+    let id = headset.id();
+    let frames = Arc::new(AtomicU32::new(0));
+    let compositor = {
+        // It shows pictures without a break until the display is gone.
+        let (direct, frames) = (Arc::clone(&direct), Arc::clone(&frames));
+        std::thread::spawn(move || {
+            while headset.display().is_some() {
+                direct.submit_layer([layer(1), layer(2)]);
+                direct.present(0);
+                frames.fetch_add(1, Ordering::SeqCst);
+            }
+            // It may go on for a moment with what it had.
+            for _ in 0..1000 {
+                direct.present(0);
+            }
+        })
+    };
+    wait_until("pictures are shown", || frames.load(Ordering::SeqCst) > 100);
+    let mut events = started.runtime.events().subscribe();
+    assert!(started.runtime.remove_provider("mine"));
+    compositor.join().unwrap();
+    wait_until("everybody is told", || matches!(events.try_recv(), Ok(RuntimeEvent::DisplayChanged { device }) if device == id));
+    assert_eq!(started.status("mine").message, "it isn't running");
+    // The library is gone, and whoever still has the objects can use them.
+    assert_eq!(direct.create_textures(77, DESC), None);
+    assert_eq!(direct.frame_timing(), DriverFrameTiming::default());
+    assert_eq!(display.geometry().recommended_size, [1200, 1300]);
+}

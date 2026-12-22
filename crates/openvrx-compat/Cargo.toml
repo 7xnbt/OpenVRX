@@ -1,0 +1,36 @@
+[package]
+name = "openvrx-compat"
+description = "Programs that expect SteamVR, running with OpenVRX: the OpenVR registration while OpenVRX runs, and SteamVR running alongside."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+name = "openvrx_compat"
+
+[dependencies]
+openvrx-apps.workspace = true
+openvrx-config.workspace = true
+openvrx-core.workspace = true
+openvrx-ipc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+libloading = "0.8"

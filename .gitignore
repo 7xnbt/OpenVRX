@@ -1,0 +1,8 @@
+/target
+**/*.rs.bk
+*.pdb
+.DS_Store
+logs/
+*.log
+# Device art belongs to its makers.
+*.ovxpack

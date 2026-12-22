@@ -1,0 +1,177 @@
+# How OpenVRX works
+
+OpenVRX is one program with several parts. `openvrx.exe` is the desktop app;
+the same file is also the runtime (`openvrx daemon`), the dashboard
+(`openvrx dashboard`), the command line (`openvrx ctl`) and the installer
+(`openvrx setup`). Each part runs as a process of its own, so a problem in one
+doesn't take the others with it.
+
+- [From the headset to the panel](#from-the-headset-to-the-panel)
+- [Drivers](#drivers)
+- [Tracking](#tracking)
+- [Games](#games)
+- [The dashboard](#the-dashboard)
+- [The crates](#the-crates)
+- [Tests](#tests)
+- [Files and settings](#files-and-settings)
+
+## From the headset to the panel
+
+```
+SteamVR's drivers ──► driver host ──► device registry ──► tracking ──► poses
+                                            │                            │
+                                            ├──► boundary                ▼
+                                            └──► app, dashboard    games (OpenVR, OpenXR)
+                                                                         │ images
+        panel ◄── distortion ◄── reprojection ◄── overlays ◄── compositor
+```
+
+The compositor runs on the display's clock. Shortly before each refresh it
+takes the newest finished image of the game, moves it to where the head will
+be when the panel lights up, draws overlays and the boundary over it, and
+corrects the lenses' distortion. A game that misses a refresh is shown again
+from the new head position.
+
+The picture reaches the panel in one of three ways, whichever the driver and
+the graphics card allow: the headset as a monitor, Windows' own interface for
+headsets, or NVIDIA's direct mode. Some drivers take the finished picture
+themselves.
+
+## Drivers
+
+`openvrx-drivers` loads SteamVR drivers unmodified and gives them the
+interfaces they ask for: `IVRServerDriverHost_006`, `IVRDriverInput_005`,
+`IVRProperties_001`, `IVRSettings_003` and older versions of them, among
+others. An interface that OpenVRX doesn't have is refused with OpenVR's own
+error and listed. Nothing answers with made-up values.
+
+Which drivers run is decided by the hardware that is plugged in. A driver that
+takes the process down is noted, and left out at the next start.
+
+## Tracking
+
+Most drivers bring finished poses. `openvrx-tracking` turns them into what
+games see, in four steps:
+
+1. **Gate.** A sample is refused when it is stale, jumps too far or is an
+   outlier. Refused samples never enter the filter.
+2. **Fusion.** Kalman filters with a constant-velocity model, updated with the
+   time that really passed.
+3. **Prediction.** The pose is brought to the moment the panel lights up, with
+   a limit on acceleration and a brake for changes of direction.
+4. **Publication**, with the history that reprojection needs.
+
+Smoothing (a 1€ filter) exists and is off by default. It can't replace good
+measurements, and too much of it is the usual way to make good tracking feel
+late.
+
+Each step is measured by six scenarios: standing still, steady motion, a sudden
+step, changes of direction, a covered sensor, and swinging back and forth.
+`openvrx ctl bench` runs them on your PC, and `cargo test -p openvrx-tracking`
+fails if one gets worse than its limit.
+
+`openvrx-lighthouse` can also work out poses from the sweeps of base stations
+by itself. So far that is used with simulated hardware; a real Vive goes
+through SteamVR's Lighthouse driver.
+
+## Games
+
+- **OpenVR.** `openvrx-openvr` is the library that Valve's `openvr_api.dll`
+  loads. It answers old and new versions of the interfaces, from
+  `IVRSystem_009` to `_026` and `IVRCompositor_009` to `_029`, with overlays,
+  input with bindings, chaperone, settings, applications, render models and
+  notifications.
+- **OpenXR.** `openvrx-openxr` is an OpenXR 1.1 runtime with 36 extensions,
+  for Direct3D 11 and 12, Vulkan and OpenGL. It hasn't been through the
+  official conformance tests.
+
+Images go from the game to the compositor in shared memory of the graphics
+card and are never copied through the processor.
+
+**Act as SteamVR** puts OpenVRX in front of the list of OpenVR runtimes while
+it runs, and puts back exactly what was there when it ends, also after a
+crash. Making OpenVRX the OpenXR runtime needs administrator rights, so it has
+a button of its own.
+
+## The dashboard
+
+The dashboard is an ordinary overlay program that talks to the runtime like
+any other. Its panels are functions from a state to a picture and a list of
+wishes, so tests can click on them without a headset. Themes are shared with
+the desktop app.
+
+To see every page without VR:
+
+```console
+cargo run -p openvrx-dashboard --example pictures -- <folder>
+```
+
+## The crates
+
+Only `openvrx-core` is used by all others, and it depends on none of them.
+
+| crate | what it is for |
+|---|---|
+| `openvrx-core` | shared types, device registry, event bus, clock |
+| `openvrx-config` | settings, profiles per game, import from SteamVR |
+| `openvrx-ipc` | the protocol between the parts |
+| `openvrx-drivers` | runs SteamVR's drivers |
+| `openvrx-hardware` | which headsets are plugged in, and what they are missing |
+| `openvrx-base-stations` | base stations over Bluetooth: on, off, standby |
+| `openvrx-tracking` | gate, fusion, prediction, benchmarks |
+| `openvrx-lighthouse` | poses from the sweeps of base stations |
+| `openvrx-room-setup` | play area, floor, drawing and checking the boundary |
+| `openvrx-input` | action manifests and bindings |
+| `openvrx-audio` | the headset as Windows' sound device, mirrored sound |
+| `openvrx-compositor` | the picture in the headset |
+| `openvrx-sessions` | programs in VR: images, overlays, events, limits |
+| `openvrx-client` | the other end of that, inside the game |
+| `openvrx-openvr` | the library that OpenVR games load |
+| `openvrx-openxr` | the library that OpenXR games load |
+| `openvrx-apps` | finds VR applications and starts them |
+| `openvrx-compat` | standing in for SteamVR, and stepping back |
+| `openvrx-dashboard` | the dashboard in the headset |
+| `openvrx-ui` | the desktop app |
+| `openvrx-brand` | logo, themes, colors and shared widgets |
+| `openvrx-assets` | finds the icons and models of SteamVR and drivers |
+| `openvrx-diagnostics` | frame timing and support reports |
+| `openvrx-sim` | headsets, controllers and base stations that aren't there |
+
+`bins/` has the programs, and `xtask/` the build of the single file
+(`cargo dist`).
+
+## Tests
+
+```console
+cargo build -p openvrx-drivers --example test_driver
+cargo build -p openvrx-apps --example launched
+cargo test --workspace --lib --bins --tests --features openvrx-compositor/renderer,openvrx-compositor/testing
+```
+
+The first two lines build a driver and a program that tests start. The
+compositor's tests need a graphics card with Direct3D 11, and one of them
+opens a window for a second. Tests that draw on the graphics card can fail
+when many run at once; run those alone before you look for a bug.
+
+`openvrx daemon --simulate <product>` runs everything with hardware that isn't
+there. Products are, for example, `index`, `vive`, `wmr` and `psvr2`; a wrong
+name lists them all.
+
+## Files and settings
+
+Everything of yours is in `%LOCALAPPDATA%\OpenVRX`:
+
+| file | what is in it |
+|---|---|
+| `openvrx.toml` | settings of the runtime, profiles per game |
+| `ui.toml` | looks, windows |
+| `room-setup.toml` | play areas, one per tracking space, with a backup |
+| `themes\` | your themes |
+| `logs\` | logs; they contain your PC's name and your devices' serial numbers |
+
+### Device icons and models
+
+They belong to Valve and the headsets' makers, and none is in this repository
+or in released files. OpenVRX reads them from the SteamVR and drivers on the
+PC. `openvrx ctl pack` can put yours into one file, and `cargo dist --art
+<pack>` into a program of your own. Don't share either.

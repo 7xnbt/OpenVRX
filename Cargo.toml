@@ -1,0 +1,111 @@
+# OpenVRX - a complete open-source SteamVR alternative written in Rust.
+#
+# The workspace is split into independent crates that communicate through the
+# traits and types defined in `openvrx-core`.  Keeping every subsystem in its
+# own crate is what makes it possible to load drivers, swap tracking backends
+# and run the runtime pieces on different threads (and eventually different
+# processes) without dragging the whole system along.
+
+[workspace]
+resolver = "2"
+members = [
+    "crates/openvrx-core",
+    "crates/openvrx-config",
+    "crates/openvrx-ipc",
+    "crates/openvrx-client",
+    "crates/openvrx-tracking",
+    "crates/openvrx-lighthouse",
+    "crates/openvrx-base-stations",
+    "crates/openvrx-drivers",
+    "crates/openvrx-input",
+    "crates/openvrx-audio",
+    "crates/openvrx-dashboard",
+    "crates/openvrx-room-setup",
+    "crates/openvrx-diagnostics",
+    "crates/openvrx-compositor",
+    "crates/openvrx-openxr",
+    "crates/openvrx-openvr",
+    "crates/openvrx-sessions",
+    "crates/openvrx-hardware",
+    "crates/openvrx-apps",
+    "crates/openvrx-ui",
+    "crates/openvrx-sim",
+    "crates/openvrx-brand",
+    "crates/openvrx-assets",
+    "crates/openvrx-compat",
+    "bins/openvrx",
+    "bins/openvrxd",
+    "bins/openvrxctl",
+    "bins/openvrx-setup",
+    "bins/vrpathreg",
+    "xtask",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+authors = ["OpenVRX contributors"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/7xnbt/OpenVRX"
+homepage = "https://github.com/7xnbt/OpenVRX"
+
+[workspace.dependencies]
+# --- core runtime -----------------------------------------------------------
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+glam = { version = "0.29", features = ["serde"] }
+thiserror = "2"
+tokio = { version = "1", features = [
+    "rt",
+    "rt-multi-thread",
+    "macros",
+    "sync",
+    "time",
+    "net",
+    "io-util",
+    "signal",
+] }
+# --- platform glue ----------------------------------------------------------
+windows = "0.58"
+ash = "0.38"
+egui = "0.31"
+eframe = "0.31"
+cpal = "0.16"
+# --- interop ----------------------------------------------------------------
+openvrx-core = { path = "crates/openvrx-core" }
+openvrx-config = { path = "crates/openvrx-config" }
+openvrx-ipc = { path = "crates/openvrx-ipc" }
+openvrx-client = { path = "crates/openvrx-client" }
+openvrx-tracking = { path = "crates/openvrx-tracking" }
+openvrx-lighthouse = { path = "crates/openvrx-lighthouse" }
+openvrx-base-stations = { path = "crates/openvrx-base-stations" }
+openvrx-drivers = { path = "crates/openvrx-drivers" }
+openvrx-input = { path = "crates/openvrx-input" }
+openvrx-audio = { path = "crates/openvrx-audio" }
+openvrx-dashboard = { path = "crates/openvrx-dashboard" }
+openvrx-room-setup = { path = "crates/openvrx-room-setup" }
+openvrx-diagnostics = { path = "crates/openvrx-diagnostics" }
+openvrx-compositor = { path = "crates/openvrx-compositor" }
+openvrx-openxr = { path = "crates/openvrx-openxr" }
+openvrx-openvr = { path = "crates/openvrx-openvr" }
+openvrx-sessions = { path = "crates/openvrx-sessions" }
+openvrx-hardware = { path = "crates/openvrx-hardware" }
+openvrx-apps = { path = "crates/openvrx-apps" }
+openvrx-ui = { path = "crates/openvrx-ui" }
+openvrx-sim = { path = "crates/openvrx-sim" }
+openvrx-brand = { path = "crates/openvrx-brand", default-features = false }
+openvrx-assets = { path = "crates/openvrx-assets" }
+openvrx-compat = { path = "crates/openvrx-compat" }
+
+[profile.release]
+lto = "thin"
+debug = "line-tables-only"
+panic = "unwind"
+
+[profile.profiling]
+inherits = "release"
+debug = 2

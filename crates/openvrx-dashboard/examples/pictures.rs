@@ -1,0 +1,526 @@
+//! Saves pictures of every page with made-up data, and one of the whole
+//! dashboard as the user sees it:
+//!
+//! ```text
+//! cargo run -p openvrx-dashboard --example pictures -- <folder> [part of a name]
+//! ```
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::rc::Rc;
+
+use egui::{Event, Modifiers, MouseWheelUnit, PointerButton, Pos2};
+use glam::{Quat, Vec2, Vec3};
+use openvrx_brand::color::{Mode, Rgb, Swatches};
+use openvrx_brand::look::{Appearance, Corners, DashboardColors, Look};
+use openvrx_config::{Covers, DashboardLayout, RailButton, RailSide, TileSize};
+use openvrx_dashboard::desktop::keymap::Purpose;
+use openvrx_dashboard::easel::{Easel, Panel};
+use openvrx_dashboard::geometry::{Ray, Surface};
+use openvrx_dashboard::gpu::{Adapter, Canvas, Gpu};
+use openvrx_dashboard::placement::{Arrangement, Stand, PANEL};
+use openvrx_dashboard::sample;
+use openvrx_dashboard::state::{DesktopView, Floor, IpdView, Page, Popover, Section, State, Typing};
+use openvrx_ipc::shared::Placement;
+use openvrx_room_setup::Lying;
+
+type Failed = Box<dyn std::error::Error>;
+
+/// One picture: its name, its panel, and what is different from the sample.
+struct Shot {
+    name: &'static str,
+    panel: Panel,
+    set: fn(&mut State),
+    /// What the pointer is on, and whether it is pressed.
+    pointer: Option<(&'static str, bool)>,
+    /// How far the page is scrolled down, in points.
+    scroll: f32,
+}
+
+const fn shot(name: &'static str, panel: Panel, set: fn(&mut State)) -> Shot {
+    Shot { name, panel, set, pointer: None, scroll: 0.0 }
+}
+
+const fn pointed(name: &'static str, panel: Panel, set: fn(&mut State), on: &'static str) -> Shot {
+    Shot { name, panel, set, pointer: Some((on, false)), scroll: 0.0 }
+}
+
+/// A part of the settings, scrolled down by `scroll` points.
+const fn down(name: &'static str, set: fn(&mut State), scroll: f32) -> Shot {
+    Shot { name, panel: Panel::Main, set, pointer: None, scroll }
+}
+
+fn section(state: &mut State, section: Section) {
+    state.page = Page::Settings(section);
+}
+
+/// The headset has a camera that can be shown.
+fn with_camera(state: &mut State) {
+    state.camera = Some(openvrx_ipc::protocol::CameraStatus { present: true, allowed: true, ..Default::default() });
+}
+
+/// The tracking section, there only with the advanced settings.
+fn advanced_tracking(state: &mut State) {
+    state.advanced = true;
+    section(state, Section::Tracking);
+}
+
+fn text(state: &mut State, description: &str, text: &str, password: bool) {
+    state.keyboard = Some(Typing {
+        purpose: Purpose::Text { multiline: false, done: true },
+        description: description.into(),
+        text: text.into(),
+        password,
+        most: 64,
+        search: false,
+    });
+}
+
+/// The layout, to change it.
+fn layout(state: &mut State) -> &mut DashboardLayout {
+    &mut state.config.dashboard.layout
+}
+
+const SHOTS: &[Shot] = &[
+    pointed("library", Panel::Main, |_| {}, "app:sample.app.2"),
+    shot("library-starting", Panel::Main, sample::starting),
+    shot("library-empty", Panel::Main, |s| s.applications = Some(Vec::new())),
+    shot("library-problem", Panel::Main, |s| {
+        s.applications = None;
+        s.library_problem = Some("this runtime does not look for applications".into());
+    }),
+    shot("library-failed", Panel::Main, |s| s.problem = Some(sample::PROBLEM.into())),
+    pointed("playing", Panel::Main, |s| s.page = Page::Playing, "resume"),
+    shot("playing-limited", Panel::Main, |s| {
+        s.page = Page::Playing;
+        let profile = s.config.applications.entry("sample.app.1".into()).or_default();
+        (profile.render_scale, profile.frame_rate_cap) = (Some(1.35), Some(45.0));
+    }),
+    shot("playing-nothing", Panel::Main, |s| {
+        s.page = Page::Playing;
+        s.sessions.clear();
+    }),
+    shot("desktop-waiting", Panel::Main, |s| s.page = Page::Desktop),
+    shot("desktop-problem", Panel::Main, |s| {
+        s.page = Page::Desktop;
+        s.desktop.problem = Some("Another program shows a protected picture on this monitor.".into());
+    }),
+    shot("desktop-theater", Panel::Main, |s| {
+        s.page = Page::Desktop;
+        s.desktop.view = DesktopView::Theater;
+    }),
+    shot("desktop-left-hand", Panel::Main, |s| {
+        s.page = Page::Desktop;
+        s.desktop.view = DesktopView::LeftHand;
+    }),
+    shot("other-empty", Panel::Main, |s| s.page = Page::Other(102)),
+    shot("room", Panel::Main, |s| s.page = Page::Room),
+    shot("room-measuring", Panel::Main, |s| {
+        s.page = Page::Room;
+        s.room.floor = Floor::Measuring(0.4);
+        if let Some(setup) = &mut s.room.setup {
+            setup.chaperone.clear();
+        }
+    }),
+    down("room-lower", |s| s.page = Page::Room, 400.0),
+    shot("room-first", Panel::Main, |s| {
+        s.page = Page::Room;
+        s.room.setup = Some(Default::default());
+    }),
+    shot("room-drawing", Panel::Main, |s| draw_boundary(s, &[(1.6, 1.4), (-1.7, 1.3), (-1.8, -1.2), (0.6, -1.3)])),
+    shot("room-crossed", Panel::Main, |s| draw_boundary(s, &[(1.6, 0.4), (-1.0, 0.4), (-1.0, 1.6), (0.4, 1.6), (0.4, -1.0)])),
+    shot("room-small", Panel::Main, |s| {
+        draw_boundary(s, &[(0.4, 1.4), (1.6, 1.4), (1.6, 1.9), (0.4, 1.9), (0.4, 1.42)]);
+        s.room.flaw = s.room.drawing.as_ref().and_then(|drawing| drawing.finish().err());
+        with_camera(s);
+    }),
+    shot("room-draw-begins", Panel::Main, |s| {
+        draw_boundary(s, &[]);
+        s.room.setup = Some(Default::default());
+        with_camera(s);
+    }),
+    shot("room-unsure", Panel::Main, |s| {
+        s.page = Page::Room;
+        s.room.floor = Floor::Unsure(Lying { device: 1, place: Vec3::new(0.3, 0.75, 0.0), below_head: Some(0.86) });
+    }),
+    shot("room-line-kept", Panel::Main, |s| {
+        draw_boundary(s, &[(1.6, 1.4), (-1.7, 1.3), (-1.8, -1.2)]);
+        s.room.parked = s.room.drawing.take();
+        s.room.eyes = Some(1.65);
+    }),
+    pointed("settings-video", Panel::Main, |s| section(s, Section::Video), "section:3"),
+    shot("settings-dashboard", Panel::Main, |s| section(s, Section::Dashboard)),
+    shot("settings-customize", Panel::Main, |s| section(s, Section::Customize)),
+    down("settings-customize-bar", |s| section(s, Section::Customize), 480.0),
+    down("settings-customize-library", |s| section(s, Section::Customize), 1200.0),
+    down("settings-customize-end", |s| section(s, Section::Customize), 2000.0),
+    shot("settings-surroundings", Panel::Main, |s| section(s, Section::Surroundings)),
+    shot("settings-boundary", Panel::Main, |s| section(s, Section::Boundary)),
+    shot("settings-devices", Panel::Main, |s| section(s, Section::Devices)),
+    shot("settings-devices-none", Panel::Main, |s| {
+        section(s, Section::Devices);
+        s.devices.clear();
+    }),
+    shot("settings-sound", Panel::Main, |s| section(s, Section::Sound)),
+    down("settings-sound-devices", |s| section(s, Section::Sound), 330.0),
+    down("settings-video-more", |s| section(s, Section::Video), 420.0),
+    down("settings-surroundings-colors", |s| section(s, Section::Surroundings), 400.0),
+    down("settings-boundary-more", |s| section(s, Section::Boundary), 500.0),
+    down("settings-boundary-floor", |s| section(s, Section::Boundary), 1000.0),
+    down("settings-devices-power", |s| section(s, Section::Devices), 420.0),
+    down("settings-devices-models", |s| section(s, Section::Devices), 1000.0),
+    shot("settings-camera", Panel::Main, |s| section(s, Section::Camera)),
+    down("settings-camera-look", |s| section(s, Section::Camera), 500.0),
+    shot("settings-tracking", Panel::Main, advanced_tracking),
+    down("settings-tracking-advanced", advanced_tracking, 450.0),
+    shot("settings-steamvr", Panel::Main, |s| section(s, Section::SteamVr)),
+    down("settings-steamvr-games", |s| section(s, Section::SteamVr), 500.0),
+    shot("settings-output-monitor", Panel::Main, |s| {
+        section(s, Section::Video);
+        s.config.output = openvrx_config::OutputChoice::Monitor("2".into());
+    }),
+    shot("settings-status", Panel::Main, |s| section(s, Section::Status)),
+    pointed("bar", Panel::Bar, with_camera, "recenter"),
+    shot("bar-few", Panel::Bar, |s| {
+        with_camera(s);
+        let layout = layout(s);
+        (layout.programs, layout.game, layout.recenter) = (false, false, false);
+    }),
+    shot("bar-least", Panel::Bar, |s| {
+        let config = &mut s.config.dashboard;
+        (config.clock, config.batteries) = (false, false);
+        let layout = layout(s);
+        (layout.monitors, layout.programs, layout.game, layout.recenter, layout.sound) = (false, false, false, false, false);
+    }),
+    shot("bar-desktop", Panel::Bar, |s| s.page = Page::Desktop),
+    shot("bar-hidden-desktop", Panel::Bar, |s| {
+        s.page = Page::Desktop;
+        s.desktop.selected = 1;
+        let layout = layout(s);
+        (layout.monitors, layout.programs, layout.game) = (false, false, false);
+    }),
+    shot("rail", Panel::Rail, |_| {}),
+    pointed("rail-settings", Panel::Rail, |s| section(s, Section::Video), "room"),
+    pointed("rail-right", Panel::Rail, |s| layout(s).rail_side = RailSide::Right, "surroundings"),
+    shot("rail-few", Panel::Rail, |s| layout(s).rail = vec![RailButton::Settings, RailButton::Status, RailButton::Library]),
+    pointed("controls-desktop", Panel::Controls, |s| s.page = Page::Desktop, "dock-theater"),
+    shot("controls-page", Panel::Controls, |s| s.page = Page::Other(102)),
+    shot("library-search", Panel::Main, |s| s.search = "to".into()),
+    shot("library-search-nothing", Panel::Main, |s| s.search = "zzz".into()),
+    down("library-below", |_| {}, 300.0),
+    down("library-below-small", |s| layout(s).tiles = TileSize::Small, 300.0),
+    down("library-below-large", |s| layout(s).tiles = TileSize::Large, 300.0),
+    down("library-below-upright", |s| layout(s).covers = Covers::Upright, 300.0),
+    shot("library-no-shelf", Panel::Main, |s| layout(s).shelf = false),
+    shot("library-few", Panel::Main, |s| s.applications.iter_mut().for_each(|a| a.truncate(3))),
+    pointed("bar-starting", Panel::Bar, sample::starting, "handle"),
+    shot("bar-idle", Panel::Bar, |s| {
+        s.sessions.clear();
+        s.others.truncate(2);
+        s.popover = Some(Popover::Quick);
+    }),
+    pointed("menu", Panel::Popover, |s| s.popover = Some(Popover::Menu), "menu-quit"),
+    Shot { name: "menu-sure", panel: Panel::Popover, set: |s| s.popover = Some(Popover::Sure), pointer: None, scroll: 0.0 },
+    shot("quick", Panel::Popover, |s| s.popover = Some(Popover::Quick)),
+    shot("quick-silent", Panel::Popover, |s| {
+        s.popover = Some(Popover::Quick);
+        s.sound = Default::default();
+    }),
+    shot("pages", Panel::Popover, |s| {
+        s.popover = Some(Popover::Pages);
+        s.page = Page::Other(102);
+    }),
+    shot("pages-with-game", Panel::Popover, |s| {
+        s.popover = Some(Popover::Pages);
+        layout(s).game = false;
+    }),
+    pointed("keyboard-desktop", Panel::Keyboard, |s| s.keyboard = Some(Typing::desktop()), "key:36"),
+    shot("keyboard-text", Panel::Keyboard, |s| text(s, "Name of your world", "The quiet valley", false)),
+    shot("keyboard-password", Panel::Keyboard, |s| text(s, "", "secret", true)),
+    shot("keyboard-direct", Panel::Keyboard, |s| {
+        s.keyboard = Some(Typing { purpose: Purpose::Direct { arrows: true, done: true }, ..Typing::desktop() });
+    }),
+    shot("ipd", Panel::Notice, |s| s.ipd = Some(IpdView { millimetres: 63.5, drawn_at: None })),
+    shot("ipd-override", Panel::Notice, |s| s.ipd = Some(IpdView { millimetres: 63.5, drawn_at: Some(68.0) })),
+    shot("notice", Panel::Notice, |s| s.notice = Some(sample::notice())),
+];
+
+struct Studio {
+    gpu: Gpu,
+    easel: Easel,
+    /// Each panel keeps its canvas, because only changes are painted.
+    canvases: HashMap<Panel, Rc<Canvas>>,
+    time: f64,
+}
+
+impl Studio {
+    fn new(look: &Look, colors: DashboardColors) -> Result<Self, Failed> {
+        // Windows' software renderer: the same pictures on every PC.
+        let gpu = Gpu::new(Adapter::Software)?;
+        // As the dashboard itself does it.
+        let appearance = Appearance { look: look.in_headset(colors), ..Appearance::default() };
+        let easel = Easel::new(&gpu, &appearance)?;
+        Ok(Self { gpu, easel, canvases: HashMap::new(), time: 1.0 })
+    }
+
+    fn pass(&mut self, canvas: &Canvas, panel: Panel, state: &State, events: Vec<Event>) -> Result<(), Failed> {
+        self.time += 0.1;
+        self.easel.draw(&self.gpu, canvas, panel, self.time, events, state, &mut Vec::new())?;
+        Ok(())
+    }
+
+    /// Draw a panel until nothing moves any more.
+    fn draw(&mut self, panel: Panel, state: &State, pointer: Option<(&str, bool)>) -> Result<Image, Failed> {
+        self.draw_scrolled(panel, state, pointer, 0.0)
+    }
+
+    /// The same, with the page scrolled down by `scroll` points.
+    fn draw_scrolled(&mut self, panel: Panel, state: &State, pointer: Option<(&str, bool)>, scroll: f32) -> Result<Image, Failed> {
+        let [width, height] = panel.pixels();
+        if !self.canvases.contains_key(&panel) {
+            self.canvases.insert(panel, Rc::new(Canvas::new(&self.gpu, width, height)?));
+        }
+        let canvas = Rc::clone(&self.canvases[&panel]);
+        for _ in 0..3 {
+            self.pass(&canvas, panel, state, Vec::new())?;
+        }
+        if panel == Panel::Main {
+            // Over the right part of the panel, where pages scroll: back to
+            // the top, which the shot before may have left, then down.
+            let over = Pos2::new(PANEL.x - 200.0, PANEL.y / 2.0);
+            let wheel = |by: f32| Event::MouseWheel { unit: MouseWheelUnit::Point, delta: egui::vec2(0.0, by), modifiers: Modifiers::NONE };
+            self.pass(&canvas, panel, state, vec![Event::PointerMoved(over), wheel(100_000.0)])?;
+            for _ in 0..8 {
+                self.pass(&canvas, panel, state, Vec::new())?;
+            }
+            self.pass(&canvas, panel, state, vec![wheel(-scroll)])?;
+            for _ in 0..8 {
+                self.pass(&canvas, panel, state, Vec::new())?;
+            }
+            self.pass(&canvas, panel, state, vec![Event::PointerGone])?;
+        }
+        if let Some((name, click)) = pointer {
+            let place = self.easel.marks(panel).places.get(name).copied().ok_or_else(|| format!("there is no {name}"))?;
+            let at = place.center();
+            self.pass(&canvas, panel, state, vec![Event::PointerMoved(at)])?;
+            if click {
+                for pressed in [true, false] {
+                    let event = Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+                    self.pass(&canvas, panel, state, vec![event])?;
+                }
+            }
+        }
+        for _ in 0..8 {
+            self.pass(&canvas, panel, state, Vec::new())?;
+        }
+        let pixels = canvas.read(&self.gpu)?;
+        let gone = vec![Event::PointerGone];
+        self.pass(&canvas, panel, state, gone)?;
+        Ok(Image { size: [width, height], pixels })
+    }
+}
+
+/// Colours multiplied by alpha, as egui makes them.
+struct Image {
+    size: [u32; 2],
+    pixels: Vec<u8>,
+}
+
+impl Image {
+    /// Put it on a background and save it.
+    fn save(&self, path: &Path, behind: [u8; 3]) -> Result<(), Failed> {
+        let pixels: Vec<u8> = self
+            .pixels
+            .chunks_exact(4)
+            .flat_map(|p| [0, 1, 2].map(|i| (u32::from(p[i]) + u32::from(behind[i]) * (255 - u32::from(p[3])) / 255).min(255) as u8))
+            .collect();
+        image::save_buffer(path, &pixels, self.size[0], self.size[1], image::ExtendedColorType::Rgb8)?;
+        Ok(())
+    }
+
+    /// The colour at a place from 0 to 1, between pixels too.
+    fn sample(&self, uv: Vec2) -> [f32; 4] {
+        let [width, height] = self.size;
+        let at = uv * Vec2::new(width as f32, height as f32) - 0.5;
+        let part = at - at.floor();
+        let pixel = |x: i32, y: i32| {
+            let (x, y) = (x.clamp(0, width as i32 - 1) as usize, y.clamp(0, height as i32 - 1) as usize);
+            let start = (y * width as usize + x) * 4;
+            [0, 1, 2, 3].map(|i| f32::from(self.pixels[start + i]) / 255.0)
+        };
+        let (x, y) = (at.x.floor() as i32, at.y.floor() as i32);
+        let corners = [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)].map(|(x, y)| pixel(x, y));
+        [0, 1, 2, 3].map(|i| {
+            let above = corners[0][i] * (1.0 - part.x) + corners[1][i] * part.x;
+            let below = corners[2][i] * (1.0 - part.x) + corners[3][i] * part.x;
+            above * (1.0 - part.y) + below * part.y
+        })
+    }
+}
+
+/// The room page while the boundary is being drawn along these corners.
+fn draw_boundary(state: &mut State, corners: &[(f32, f32)]) {
+    let mut drawing = openvrx_room_setup::Drawing::default();
+    for pair in corners.windows(2) {
+        let (from, to) = (Vec2::from(pair[0]), Vec2::from(pair[1]));
+        (0..=40).for_each(|i| {
+            drawing.follow(Some(from.lerp(to, i as f32 / 40.0)), true);
+        });
+    }
+    state.page = Page::Room;
+    state.room.drawing = Some(drawing);
+}
+
+/// The dashboard in a room, seen by somebody who has it open.
+fn room(panels: &[(Surface, Image)], light: bool) -> Image {
+    const SIZE: [u32; 2] = [1600, 1100];
+    let eye = Placement::new(Vec3::new(0.0, 1.65, 0.0), Quat::from_rotation_x(-0.22));
+    let half = Vec2::new(0.95, 0.95 * SIZE[1] as f32 / SIZE[0] as f32);
+    let (sky, floor) = if light { ([0.67, 0.82, 0.91], [0.90, 0.82, 0.67]) } else { ([0.20, 0.27, 0.36], [0.25, 0.23, 0.22]) };
+    let color = |x: f32, y: f32| {
+        let at = Vec2::new((x / SIZE[0] as f32 * 2.0 - 1.0) * half.x, (1.0 - y / SIZE[1] as f32 * 2.0) * half.y);
+        let direction = (eye.rotation() * Vec3::new(at.x, at.y, -1.0)).normalize();
+        let ray = Ray { origin: eye.translation(), direction };
+        let up = direction.y;
+        let mut seen: [f32; 3] = [0, 1, 2].map(|i| if up > 0.0 { sky[i] + 0.1 * (1.0 - up).powi(6) } else { floor[i] * (1.0 + up * 0.5) });
+        // Later panels are drawn over earlier ones, as the compositor does.
+        for (hit, image) in panels.iter().filter_map(|(surface, image)| surface.hit(&ray).map(|hit| (hit, image))) {
+            let [r, g, b, a] = image.sample(hit.uv);
+            seen = [r, g, b].iter().zip(seen).map(|(c, s)| c + s * (1.0 - a)).collect::<Vec<_>>().try_into().unwrap_or(seen);
+        }
+        seen
+    };
+    let row = |y: usize, pixels: &mut [u8]| {
+        for (x, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+            let offsets = [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)];
+            let colors = offsets.map(|(dx, dy)| color(x as f32 + dx, y as f32 + dy));
+            for (i, value) in pixel.iter_mut().enumerate() {
+                *value = if i == 3 { 255 } else { (colors.iter().map(|c| c[i]).sum::<f32>() / 4.0 * 255.0).clamp(0.0, 255.0) as u8 };
+            }
+        }
+    };
+    // Without a graphics card this takes a while; a few rows for each core,
+    // but not for all of them.
+    let mut pixels = vec![0; (SIZE[0] * SIZE[1] * 4) as usize];
+    let threads = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).max(1));
+    let (wide, rows) = (SIZE[0] as usize * 4, (SIZE[1] as usize).div_ceil(threads));
+    std::thread::scope(|scope| {
+        for (part, pixels) in pixels.chunks_mut(rows * wide).enumerate() {
+            let row = &row;
+            scope.spawn(move || pixels.chunks_exact_mut(wide).enumerate().for_each(|(y, pixels)| row(part * rows + y, pixels)));
+        }
+    });
+    Image { size: SIZE, pixels }
+}
+
+/// The whole dashboard, with something open: "whole" and what it is.
+fn whole(studio: &mut Studio, light: bool, what: &str) -> Result<Image, Failed> {
+    let [keyboard, desktop, menu, leave] = ["keyboard", "desktop", "quick", "leave"].map(|part| what.contains(part));
+    let mut state = sample::state(studio.easel.context());
+    with_camera(&mut state);
+    if what.contains("right") {
+        layout(&mut state).rail_side = RailSide::Right;
+    }
+    let stand = Stand::in_front_of(&Placement::new(Vec3::new(0.0, 1.65, 0.0), Quat::IDENTITY));
+    let places = Arrangement::new(&stand, &state.config.dashboard, 1.0);
+    let mut panels = vec![(places.panel, studio.draw(Panel::Main, &state, None)?), (places.rail, studio.draw(Panel::Rail, &state, None)?)];
+    if desktop {
+        state.page = Page::Desktop;
+        panels[0].1 = studio.draw(Panel::Main, &state, None)?;
+        panels[1].1 = studio.draw(Panel::Rail, &state, None)?;
+        panels.push((places.controls, studio.draw(Panel::Controls, &state, None)?));
+        panels.push((places.bar, studio.draw(Panel::Bar, &state, None)?));
+    } else if keyboard {
+        text(&mut state, "Name of your world", "The quiet valley", false);
+        panels.push((places.keyboard, studio.draw(Panel::Keyboard, &state, None)?));
+    } else {
+        state.popover = menu.then_some(Popover::Quick);
+        panels.push((places.bar, studio.draw(Panel::Bar, &state, None)?));
+        if leave {
+            state.popover = Some(Popover::Menu);
+            panels[1].1 = studio.draw(Panel::Rail, &state, None)?;
+            let button = studio.easel.marks(Panel::Rail).places.get("menu").map_or(egui::Pos2::ZERO, |place| place.center());
+            panels.push((places.popover_beside(button), studio.draw(Panel::Popover, &state, None)?));
+        }
+        if !menu {
+            return Ok(room(&panels, light));
+        }
+        let button = studio.easel.marks(Panel::Bar).places.get("quick").map_or(Pos2::ZERO, |r| r.center());
+        panels.push((places.popover(button), studio.draw(Panel::Popover, &state, None)?));
+    }
+    Ok(room(&panels, light))
+}
+
+const WHOLES: [&str; 6] = ["whole", "whole-quick", "whole-leave", "whole-keyboard", "whole-desktop", "whole-right-leave"];
+
+/// A look to take pictures in.
+struct Style {
+    name: &'static str,
+    look: Look,
+    colors: DashboardColors,
+    /// The pictures of it; none are all.
+    only: &'static [&'static str],
+}
+
+/// The stock look dark and light with everything, and a few pictures with
+/// colours like those of themes.
+fn styles() -> Vec<Style> {
+    let themed = |name, mode, [sage, ice, sky, slate]: [u32; 4], corners| Style {
+        name,
+        look: Look {
+            mode,
+            corners,
+            swatches: Swatches { sage: Rgb::hex(sage), ice: Rgb::hex(ice), sky: Rgb::hex(sky), slate: Rgb::hex(slate), ..Swatches::COASTAL },
+            ..Look::default()
+        },
+        colors: DashboardColors::Theme,
+        only: &["library", "library-below", "settings-dashboard", "quick", "menu", "whole", "whole-leave"],
+    };
+    vec![
+        Style { name: "dark", look: Look::default(), colors: DashboardColors::Theme, only: &[] },
+        Style { name: "light", look: Look::default(), colors: DashboardColors::Light, only: &[] },
+        themed("ember", Mode::Dark, [0xD5CDC8, 0xFAF6F3, 0xEFA37A, 0x6E6560], Corners::Soft),
+        themed("lagoon", Mode::Dark, [0xD8E2E0, 0xF7F9F9, 0x8FCBD0, 0x25797F], Corners::Round),
+        themed("sandbar", Mode::Light, [0xE4DFD7, 0xFAF9F6, 0xDCC19A, 0x80613B], Corners::Soft),
+    ]
+}
+
+fn run() -> Result<usize, Failed> {
+    let mut arguments = std::env::args().skip(1);
+    let folder = PathBuf::from(arguments.next().ok_or("name a folder for the pictures")?);
+    let part = arguments.next().unwrap_or_default();
+    std::fs::create_dir_all(&folder)?;
+    let mut count = 0;
+    for Style { name, look, colors, only } in styles() {
+        let wanted = |what: &str| (only.is_empty() || only.contains(&what)) && format!("{name}-{what}").contains(&part);
+        let mut studio = Studio::new(&look, colors)?;
+        let light = look.in_headset(colors).mode == Mode::Light;
+        let behind = if light { [172, 209, 233] } else { [52, 62, 74] };
+        for shot in SHOTS.iter().filter(|s| wanted(s.name)) {
+            let mut state = sample::state(studio.easel.context());
+            (shot.set)(&mut state);
+            let image = studio.draw_scrolled(shot.panel, &state, shot.pointer, shot.scroll).map_err(|e| format!("{}: {e}", shot.name))?;
+            image.save(&folder.join(format!("{name}-{}.png", shot.name)), behind)?;
+            count += 1;
+        }
+        for what in WHOLES.into_iter().filter(|what| wanted(what)) {
+            whole(&mut studio, light, what)?.save(&folder.join(format!("{name}-{what}.png")), [0; 3])?;
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(count) => {
+            println!("{count} pictures");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}

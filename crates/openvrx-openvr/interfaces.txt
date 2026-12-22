@@ -1,0 +1,700 @@
+# The methods of OpenVR's interfaces, slot by slot, for every version that
+# OpenVRX serves.  An interface only ever changes its number when a method
+# comes, goes or moves, so each version is written as what it changes:
+#
+#   IVRSystem           an interface
+#   009                 its oldest version, followed by its methods
+#   010                 the next one, followed by its changes, one after the
+#                       other: `-38 Name` takes out slot 38, `+38 Name` puts
+#                       a method in there and moves the rest
+#
+# The order is what matters: it is the order in C++ objects and in C tables.
+# A name with a question mark isn't known for certain, only the slot is.
+# (Facts of OpenVR's public interface, worked out from its headers, from the
+# C# bindings programs ship, and from what programs call.)
+
+IVRApplications
+002
+  AddApplicationManifest
+  RemoveApplicationManifest
+  IsApplicationInstalled
+  GetApplicationCount
+  GetApplicationKeyByIndex
+  GetApplicationKeyByProcessId
+  LaunchApplication
+  LaunchDashboardOverlay
+  IdentifyApplication
+  GetApplicationProcessId
+  GetApplicationsErrorNameFromEnum
+  GetApplicationPropertyString
+  GetApplicationPropertyBool
+  SetApplicationAutoLaunch
+  GetApplicationAutoLaunch
+  GetStartingApplication
+  GetTransitionState
+  PerformApplicationPrelaunchCheck
+  GetApplicationsTransitionStateNameFromEnum
+  IsQuitUserPromptRequested
+003
+  +13 GetApplicationPropertyUint64
+004
+  +8 CancelApplicationLaunch
+  +22 LaunchInternalProcess
+005
+  +7 LaunchTemplateApplication
+006
+  +8 LaunchApplicationFromMimeType
+  +19 SetDefaultApplicationForMimeType
+  +20 GetDefaultApplicationForMimeType
+  +21 GetApplicationSupportedMimeTypes
+  +22 GetApplicationsThatSupportMimeType
+  +23 GetApplicationLaunchArguments
+  +30 GetCurrentSceneProcessId
+007
+  -25 GetTransitionState
+  +25 GetSceneApplicationState
+  -27 GetApplicationsTransitionStateNameFromEnum
+  -27 IsQuitUserPromptRequested
+  +27 GetSceneApplicationStateNameFromEnum
+008
+  +29 RegisterSubprocess
+
+IVRBlockQueue
+004
+  Create
+  Connect
+  Destroy
+  AcquireWriteOnlyBlock
+  ReleaseWriteOnlyBlock
+  WaitAndAcquireReadOnlyBlock
+  AcquireReadOnlyBlock
+  ReleaseReadOnlyBlock
+  QueueHasReader
+005
+
+IVRChaperone
+003
+  GetCalibrationState
+  GetPlayAreaSize
+  GetPlayAreaRect
+  ReloadInfo
+  SetSceneColor
+  GetBoundsColor
+  AreBoundsVisible
+  ForceBoundsVisible
+004
+  +8 ResetZeroPose
+
+IVRChaperoneSetup
+003
+  CommitWorkingCopy
+  RevertWorkingCopy
+  GetWorkingPlayAreaSize
+  GetWorkingPlayAreaRect
+  GetWorkingCollisionBoundsInfo
+  GetLiveCollisionBoundsInfo
+  GetWorkingSeatedZeroPoseToRawTrackingPose
+  GetWorkingStandingZeroPoseToRawTrackingPose
+  SetWorkingPlayAreaSize
+  SetWorkingCollisionBoundsInfo
+  SetWorkingSeatedZeroPoseToRawTrackingPose
+  SetWorkingStandingZeroPoseToRawTrackingPose
+  ReloadFromDisk
+  GetLiveSeatedZeroPoseToRawTrackingPose
+004
+  +14 ?SetWorkingCollisionBoundsTagsInfo
+  +15 ?GetLiveCollisionBoundsTagsInfo
+005
+  -14 ?SetWorkingCollisionBoundsTagsInfo
+  -14 ?GetLiveCollisionBoundsTagsInfo
+  +14 SetWorkingCollisionBoundsTagsInfo
+  +15 GetLiveCollisionBoundsTagsInfo
+  +16 SetWorkingPhysicalBoundsInfo
+  +17 GetLivePhysicalBoundsInfo
+  +18 ExportLiveToBuffer
+  +19 ImportFromBufferToWorking
+006
+  +10 SetWorkingPerimeter
+  -15 SetWorkingCollisionBoundsTagsInfo
+  -15 GetLiveCollisionBoundsTagsInfo
+  -15 SetWorkingPhysicalBoundsInfo
+  -15 GetLivePhysicalBoundsInfo
+  +17 ShowWorkingSetPreview
+  +18 HideWorkingSetPreview
+  +19 RoomSetupStarting
+007
+  +13 ?SetWorkingSetupStandingZeroPoseToRawTrackingPose
+
+IVRClientCore
+001
+  Init
+  Cleanup
+  IsInterfaceVersionValid
+  GetGenericInterface
+  BIsHmdPresent
+  GetIDForVRInitError
+002
+  +5 GetEnglishStringForHmdError
+003
+
+IVRCompositor
+009
+  SetTrackingSpace
+  GetTrackingSpace
+  WaitGetPoses
+  GetLastPoses
+  Submit
+  ClearLastSubmittedFrame
+  PostPresentHandoff
+  GetFrameTiming
+  GetFrameTimeRemaining
+  FadeToColor
+  FadeGrid
+  SetSkyboxOverride
+  ClearSkyboxOverride
+  CompositorBringToFront
+  CompositorGoToBack
+  CompositorQuit
+  IsFullscreen
+  GetCurrentSceneFocusProcess
+  GetLastFrameRenderer
+  CanRenderScene
+  ShowMirrorWindow
+  HideMirrorWindow
+  IsMirrorWindowVisible
+  CompositorDumpImages
+  ?slot24
+010
+  -24 ?slot24
+011
+012
+  +4 GetLastPoseForTrackedDeviceIndex
+  +25 ShouldAppRenderWithLowResources
+013
+  +26 ForceInterleavedReprojectionOn
+  +27 ForceReconnectProcess
+014
+  +28 SuspendRendering
+  +29 ?RequestScreenshot
+  +30 ?GetCurrentScreenshotType
+015
+  +10 GetCumulativeStats
+  +32 GetMirrorTextureD3D11
+  +33 GetMirrorTextureGL
+  +34 ReleaseSharedGLTexture
+  +35 LockGLSharedTextureForAccess
+  +36 UnlockGLSharedTextureForAccess
+016
+  -30 ?RequestScreenshot
+  -30 ?GetCurrentScreenshotType
+017
+  +9 GetFrameTimings
+018
+  +13 GetCurrentFadeColor
+  +15 GetCurrentGridAlpha
+019
+  +38 GetVulkanInstanceExtensionsRequired
+  +39 GetVulkanDeviceExtensionsRequired
+020
+  +34 ReleaseMirrorTextureD3D11
+  +41 SetExplicitTimingMode
+  +42 SubmitExplicitTimingData
+021
+022
+  +43 IsMotionSmoothingEnabled
+  +44 IsMotionSmoothingSupported
+  +45 IsCurrentSceneFocusAppLoading
+023
+  +46 SetStageOverride_Async
+  +47 ClearStageOverride
+024
+  +48 GetCompositorBenchmarkResults
+025
+026
+  +49 GetLastPosePredictionIDs
+  +50 GetPosesForFrame
+027
+028
+  +6 SubmitWithArrayIndex
+029
+  +5 GetSubmitTexture
+
+IVRControlPanel
+004
+  GetDriverCount
+  GetDriverId
+  GetDriverInitError
+  GetDriverDisplayCount
+  GetDriverDisplayId
+  GetDriverDisplayModelNumber
+  GetDriverDisplaySerialNumber
+  QuitProcess
+  SetMasterProcessToThis
+  StartAutolaunchOverlays
+  ForceQuitProcess
+  AbortTransition
+  PowerOffTrackedDevice
+  SetVRMonitorState
+  GetVRMonitorState
+  SetDashboardEnabled
+  GetDashboardEnabled
+  StartHomeApp
+  SetCameraRoomViewVisible
+  GetCameraRoomViewVisible
+
+IVRDebug
+001
+  EmitVrProfilerEvent
+  BeginVrProfilerEvent
+  FinishVrProfilerEvent
+  DriverDebugRequest
+
+IVRDriverManager
+001
+  GetDriverCount
+  GetDriverName
+  GetDriverHandle
+  IsEnabled
+
+IVRExtendedDisplay
+001
+  GetWindowBounds
+  GetEyeOutputViewport
+  GetDXGIOutputInfo
+
+IVRHeadsetView
+001
+  SetHeadsetViewSize
+  GetHeadsetViewSize
+  SetHeadsetViewMode
+  GetHeadsetViewMode
+  SetHeadsetViewCropped
+  GetHeadsetViewCropped
+  GetHeadsetViewAspectRatio
+  SetHeadsetViewBlendRange
+  GetHeadsetViewBlendRange
+
+IVRIOBuffer
+001
+  Open
+  Close
+  Read
+  Write
+  PropertyContainer
+002
+  +5 HasReaders
+
+IVRIPCResourceManagerClient
+002
+  NewSharedVulkanImage
+  NewSharedVulkanBuffer
+  NewSharedVulkanSemaphore
+  RefResource
+  UnrefResource
+  GetDmabufFormats
+  GetDmabufModifiers
+  ImportDmabuf
+  ReceiveSharedFd
+  ~IVRIPCResourceManagerClient
+003
+
+IVRInput
+002
+  GetActionSetHandle
+  GetActionHandle
+  GetInputSourceHandle
+  UpdateActionState
+  GetDigitalActionData
+  GetAnalogActionData
+  GetPoseActionData
+  TriggerHapticVibrationAction
+  GetActionOrigins
+  GetOriginLocalizedName
+  GetOriginTrackedDeviceInfo
+  ShowActionOrigins
+003
+  +0 SetActionManifestPath
+  +8 GetSkeletalActionData
+  +9 GetSkeletalBoneDataCompressed
+  +10 DecompressSkeletalBoneData
+  +16 ShowBindingsForActionSet
+004
+  +9 GetSkeletalBoneData
+005
+  +9 GetBoneCount
+  +10 GetBoneHierarchy
+  +11 GetBoneName
+  +12 GetSkeletalReferenceTransforms
+  +13 GetSkeletalTrackingLevel
+  +15 GetSkeletalSummaryData
+  +24 IsUsingLegacyInput
+006
+  -7 GetPoseActionData
+  +7 GetPoseActionDataRelativeToNow
+  +8 GetPoseActionDataForNextFrame
+007
+  +23 GetActionBindingInfo
+  +27 OpenBindingUI
+008
+  +10 GetDominantHand
+  +11 SetDominantHand
+009
+  +28 GetComponentStateForBinding
+010
+  +31 GetBindingVariant
+011
+  +12 GetEyeTrackingDataRelativeToNow
+  +13 GetEyeTrackingDataForNextFrame
+012
+
+IVRNotifications
+002
+  CreateNotification
+  RemoveNotification
+
+IVROverlay
+007
+  FindOverlay
+  CreateOverlay
+  DestroyOverlay
+  SetHighQualityOverlay
+  GetHighQualityOverlay
+  GetOverlayKey
+  GetOverlayName
+  GetOverlayImageData
+  GetOverlayErrorNameFromEnum
+  SetOverlayFlag
+  GetOverlayFlag
+  SetOverlayColor
+  GetOverlayColor
+  SetOverlayAlpha
+  GetOverlayAlpha
+  SetOverlayWidthInMeters
+  GetOverlayWidthInMeters
+  SetOverlayAutoCurveDistanceRangeInMeters
+  GetOverlayAutoCurveDistanceRangeInMeters
+  SetOverlayTextureColorSpace
+  GetOverlayTextureColorSpace
+  SetOverlayTextureBounds
+  GetOverlayTextureBounds
+  GetOverlayTransformType
+  SetOverlayTransformAbsolute
+  GetOverlayTransformAbsolute
+  SetOverlayTransformTrackedDeviceRelative
+  GetOverlayTransformTrackedDeviceRelative
+  ShowOverlay
+  HideOverlay
+  IsOverlayVisible
+  PollNextOverlayEvent
+  GetOverlayInputMethod
+  SetOverlayInputMethod
+  GetOverlayMouseScale
+  SetOverlayMouseScale
+  ComputeOverlayIntersection
+  HandleControllerOverlayInteractionAsMouse
+  IsHoverTargetOverlay
+  GetGamepadFocusOverlay
+  SetGamepadFocusOverlay
+  SetOverlayNeighbor
+  MoveGamepadFocusToNeighbor
+  SetOverlayTexture
+  ClearOverlayTexture
+  SetOverlayRaw
+  SetOverlayFromFile
+  CreateDashboardOverlay
+  IsDashboardVisible
+  IsActiveDashboardOverlay
+  SetDashboardOverlaySceneProcess
+  GetDashboardOverlaySceneProcess
+  ShowDashboard
+  ShowKeyboard
+  ShowKeyboardForOverlay
+  GetKeyboardText
+  HideKeyboard
+  SetKeyboardTransformAbsolute
+  SetKeyboardPositionForOverlay
+008
+  +31 GetTransformForOverlayCoordinates
+009
+  +54 GetPrimaryDashboardDevice
+010
+  +28 SetOverlayTransformTrackedDeviceComponent
+  +29 GetOverlayTransformTrackedDeviceComponent
+  +63 SetOverlayRenderingPid
+  +64 GetOverlayRenderingPid
+011
+  +9 SetOverlayRenderingPid
+  +10 GetOverlayRenderingPid
+  +52 GetOverlayTexture
+  +53 ReleaseNativeOverlayHandle
+  -67 SetOverlayRenderingPid
+  -67 GetOverlayRenderingPid
+012
+  +54 GetOverlayTextureSize
+013
+  +17 SetOverlayTexelAspect
+  +18 GetOverlayTexelAspect
+  +19 SetOverlaySortOrder
+  +20 GetOverlaySortOrder
+  +72 SetOverlayIntersectionMask
+  +73 GetOverlayFlags
+  +74 ShowMessageOverlay
+014
+015
+  +7 SetOverlayName
+016
+  +30 GetOverlayRenderModel
+  +31 SetOverlayRenderModel
+  +39 GetOverlayTransformOverlayRelative
+  +40 SetOverlayTransformOverlayRelative
+  +80 CloseMessageOverlay
+017
+  +57 SetOverlayDualAnalogTransform
+  +58 GetOverlayDualAnalogTransform
+018
+  -51 HandleControllerOverlayInteractionAsMouse
+019
+020
+  -3 SetHighQualityOverlay
+  -3 GetHighQualityOverlay
+021
+  -22 SetOverlayAutoCurveDistanceRangeInMeters
+  -22 GetOverlayAutoCurveDistanceRangeInMeters
+  +22 SetOverlayCurvature
+  +23 GetOverlayCurvature
+  -50 GetGamepadFocusOverlay
+  -50 SetGamepadFocusOverlay
+  -50 SetOverlayNeighbor
+  -50 MoveGamepadFocusToNeighbor
+022
+  +12 GetOverlayFlags
+  +40 SetOverlayTransformCursor
+  +41 GetOverlayTransformCursor
+  +55 SetOverlayIntersectionMask
+  +56 TriggerLaserMouseHapticVibration
+  +57 SetOverlayCursor
+  +58 SetOverlayCursorPositionOverride
+  +59 ClearOverlayCursorPositionOverride
+  -80 SetOverlayIntersectionMask
+  -80 GetOverlayFlags
+023
+  -29 GetOverlayRenderModel
+  -29 SetOverlayRenderModel
+  -51 SetOverlayDualAnalogTransform
+  -51 GetOverlayDualAnalogTransform
+024
+025
+  +40 SetOverlayTransformProjection
+026
+  +25 SetOverlayPreCurvePitch
+  +26 GetOverlayPreCurvePitch
+  +47 WaitFrameSync
+027
+  -38 GetOverlayTransformOverlayRelative
+  -38 SetOverlayTransformOverlayRelative
+028
+  +2 CreateSubviewOverlay
+  +42 SetSubviewPosition
+029
+  +48 WaitLatchSync
+  +68 ?unnamed_getter_handle_uint64out
+
+IVROverlayView
+002
+  AcquireOverlayView
+  ReleaseOverlayView
+  PostOverlayEvent
+  IsViewingPermitted
+003
+
+IVRPaths
+001
+  ReadPathBatch
+  WritePathBatch
+  StringToHandle
+  HandleToString
+002
+
+IVRProperties
+001
+  ReadPropertyBatch
+  WritePropertyBatch
+  GetPropErrorNameFromEnum
+  TrackedDeviceToPropertyContainer
+
+IVRRenderModels
+005
+  LoadRenderModel_Async
+  FreeRenderModel
+  LoadTexture_Async
+  FreeTexture
+  LoadTextureD3D11_Async
+  LoadIntoTextureD3D11_Async
+  FreeTextureD3D11
+  GetRenderModelName
+  GetRenderModelCount
+  GetComponentCount
+  GetComponentName
+  GetComponentButtonMask
+  GetComponentRenderModelName
+  GetComponentState
+  RenderModelHasComponent
+  GetRenderModelThumbnailURL
+  GetRenderModelOriginalPath
+  GetRenderModelErrorNameFromEnum
+006
+  +13 GetComponentStateForDevicePath
+
+IVRResources
+001
+  LoadSharedResource
+  GetResourceFullPath
+
+IVRScreenshots
+001
+  RequestScreenshot
+  HookScreenshot
+  GetScreenshotPropertyType
+  GetScreenshotPropertyFilename
+  UpdateScreenshotProgress
+  TakeStereoScreenshot
+  SubmitScreenshot
+
+IVRSettings
+001
+  GetSettingsErrorNameFromEnum
+  Sync
+  GetBool
+  SetBool
+  GetInt32
+  SetInt32
+  GetFloat
+  SetFloat
+  GetString
+  SetString
+  RemoveSection
+  RemoveKeyInSection
+002
+  +2 SetBool
+  +3 SetInt32
+  +4 SetFloat
+  +5 SetString
+  -7 SetBool
+  -8 SetInt32
+  -9 SetFloat
+  -10 SetString
+003
+  -1 Sync
+
+IVRSpatialAnchors
+001
+  CreateSpatialAnchorFromDescriptor
+  CreateSpatialAnchorFromPose
+  GetSpatialAnchorPose
+  GetSpatialAnchorDescriptor
+
+IVRSystem
+009
+  GetRecommendedRenderTargetSize
+  GetProjectionMatrix
+  GetProjectionRaw
+  ComputeDistortion
+  GetEyeToHeadTransform
+  GetTimeSinceLastVsync
+  GetD3D9AdapterIndex
+  GetDXGIOutputInfo
+  IsDisplayOnDesktop
+  SetDisplayVisibility
+  GetDeviceToAbsoluteTrackingPose
+  ResetSeatedZeroPose
+  GetSeatedZeroPoseToStandingAbsoluteTrackingPose
+  GetRawZeroPoseToStandingAbsoluteTrackingPose
+  GetSortedTrackedDeviceIndicesOfClass
+  GetTrackedDeviceActivityLevel
+  ApplyTransform
+  GetTrackedDeviceClass
+  IsTrackedDeviceConnected
+  GetBoolTrackedDeviceProperty
+  GetFloatTrackedDeviceProperty
+  GetInt32TrackedDeviceProperty
+  GetUint64TrackedDeviceProperty
+  GetMatrix34TrackedDeviceProperty
+  GetStringTrackedDeviceProperty
+  GetPropErrorNameFromEnum
+  PollNextEvent
+  PollNextEventWithPose
+  GetEventTypeNameFromEnum
+  GetHiddenAreaMesh
+  GetControllerState
+  GetControllerStateWithPose
+  TriggerHapticPulse
+  GetButtonIdNameFromEnum
+  GetControllerAxisTypeNameFromEnum
+  CaptureInputFocus
+  ReleaseInputFocus
+  IsInputFocusCapturedByAnotherProcess
+  DriverDebugRequest
+  PerformFirmwareUpdate
+  AcknowledgeQuit_Exiting
+  AcknowledgeQuit_UserPrompt
+010
+  +17 GetTrackedDeviceIndexForControllerRole
+  +18 GetControllerRoleForTrackedDeviceIndex
+  +44 ?PerformanceTestEnableCapture
+  +45 ?PerformanceTestReportFidelityLevelChange
+011
+012
+  -44 ?PerformanceTestEnableCapture
+  -44 ?PerformanceTestReportFidelityLevelChange
+013
+014
+015
+016
+  +8 GetOutputDevice
+017
+018
+  -38 CaptureInputFocus
+  -38 ReleaseInputFocus
+  -38 IsInputFocusCapturedByAnotherProcess
+  +38 IsInputAvailable
+  +39 IsSteamVRDrawingControllers
+  +40 ShouldApplicationPause
+  +41 ShouldApplicationReduceRenderingWork
+019
+  +27 GetArrayTrackedDeviceProperty
+020
+  -43 DriverDebugRequest
+  +46 GetAppContainerFilePaths
+  +47 GetRuntimeVersion
+021
+  -45 AcknowledgeQuit_UserPrompt
+022
+  -12 ResetSeatedZeroPose
+023
+  +31 PollNextEventWithPoseAndOverlays
+024
+  +34 GetEyeTrackedFoveationCenter
+  +35 GetEyeTrackedFoveationCenterForProjection
+025
+  +49 SetSDKVersion
+026
+  +4 ComputeDistortionSet
+
+IVRTrackedCamera
+003
+  GetCameraErrorNameFromEnum
+  HasCamera
+  GetCameraFrameSize
+  GetCameraIntrinsics
+  GetCameraProjection
+  AcquireVideoStreamingService
+  ReleaseVideoStreamingService
+  GetVideoStreamFrameBuffer
+  GetVideoStreamTextureSize
+  GetVideoStreamTextureD3D11
+  GetVideoStreamTextureGL
+  ReleaseVideoStreamTextureGL
+005
+006
+  +12 SetCameraTrackingSpace
+  +13 GetCameraTrackingSpace

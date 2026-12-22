@@ -1,0 +1,32 @@
+[package]
+name = "openvrx-assets"
+description = "Finds and loads device status icons and render models from the user's installed SteamVR and its drivers (never bundled); OpenVRX draws no device art of its own."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+name = "openvrx_assets"
+
+[features]
+# Simple models drawn from code, for tests of the renderers.
+test-models = []
+# Which icon shows a device, from the runtime's description of it.
+devices = ["dep:openvrx-core"]
+# Icons in the colors the user chose, for programs that draw with egui.
+tint = ["dep:egui", "dep:openvrx-brand"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tga", "bmp"] }
+flate2 = "1"
+egui = { workspace = true, optional = true }
+openvrx-brand = { workspace = true, optional = true, features = ["egui"] }
+openvrx-core = { workspace = true, optional = true }

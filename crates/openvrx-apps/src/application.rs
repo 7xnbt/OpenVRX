@@ -1,0 +1,191 @@
+//! One VR application, and the key it is known by.
+
+use std::path::{Path, PathBuf};
+
+use openvrx_ipc::session::{AppApi, AppKind};
+use openvrx_ipc::status::{ApplicationEntry, ApplicationSource};
+
+/// A VR application on this PC.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Application {
+    /// What its settings are stored under, and what
+    /// [`AppLibrary::launch`](crate::AppLibrary::launch) wants.
+    ///
+    /// `steam.app.620980` for a Steam app, the key in its manifest for what a
+    /// manifest describes, and the program's file name in lower case for what
+    /// the user added.  OpenVRX tells an application its key when it starts
+    /// it, so that it calls itself the same (`openvrx_client::AppIdentity`).
+    /// For what it calls itself otherwise see
+    /// [`other_keys`](Self::other_keys).
+    pub key: String,
+    /// Other keys that programs know it by, and what it calls itself when it
+    /// wasn't started by OpenVRX.  Only those that no other application has.
+    pub other_keys: Vec<String>,
+    /// Name to show.
+    pub name: String,
+    /// Where it is known from.
+    pub source: ApplicationSource,
+    /// [`AppKind::Scene`] for a world of its own, [`AppKind::Overlay`] for
+    /// panels in front of other applications.
+    pub kind: AppKind,
+    /// The Steam app it belongs to.
+    pub steam_id: Option<u32>,
+    /// What is started.
+    pub program: Option<PathBuf>,
+    /// The rest of the command line, as its maker wrote it.
+    pub arguments: String,
+    /// Folder it is started in.
+    pub working_folder: Option<PathBuf>,
+    /// A picture for a list, wider than high when there is one like that.
+    pub image: Option<PathBuf>,
+    /// Large pictures for a page of its own; Steam apps only.
+    pub art: crate::steam::pictures::Artwork,
+    /// The VR interfaces it was found to use.  Empty when nothing is known.
+    pub apis: Vec<AppApi>,
+    /// Nobody says that it is a VR application.  It only has the libraries
+    /// of one, and Steam's information about it is missing.
+    pub guess: bool,
+    /// Why OpenVRX can't start it, in words for the user.
+    pub problem: Option<String>,
+    /// What may go wrong when it is started, in words for the user.
+    pub notes: Vec<String>,
+    /// SteamVR starts it along with itself.  OpenVRX doesn't follow that: see
+    /// [`AppLibrary::set_auto_launch`](crate::AppLibrary::set_auto_launch).
+    pub starts_with_steamvr: bool,
+}
+
+impl Application {
+    /// True when a program that calls itself `key` is this application.
+    pub fn is_called(&self, key: &str) -> bool {
+        self.key == key || self.other_keys.iter().any(|other| other == key)
+    }
+
+    /// What the runtime tells other programs about it.  `auto_launch`: it
+    /// starts with the runtime, see [`crate::AppLibrary::auto_launched`].
+    pub fn entry(&self, running: bool, auto_launch: bool) -> ApplicationEntry {
+        let text = |path: &PathBuf| path.to_string_lossy().into_owned();
+        ApplicationEntry {
+            key: self.key.clone(),
+            name: self.name.clone(),
+            source: self.source,
+            executable: self.program.as_ref().map(text),
+            image: self.image.as_ref().map(text),
+            hero: self.art.hero.as_ref().map(text),
+            poster: self.art.poster.as_ref().map(text),
+            logo: self.art.logo.as_ref().map(text),
+            apis: self.apis.clone(),
+            running,
+            problem: self.problem.clone(),
+            auto_launch,
+            notes: self.notes.clone(),
+        }
+    }
+}
+
+/// The key of a Steam app.
+pub(crate) fn steam_key(id: u32) -> String {
+    format!("steam.app.{id}")
+}
+
+/// The key that SteamVR has for a Steam app that is an overlay.
+pub(crate) fn steam_overlay_key(id: u32) -> String {
+    format!("steam.overlay.{id}")
+}
+
+/// The key of a program that doesn't belong to a Steam app.
+pub(crate) fn program_key(program: &Path) -> String {
+    program.file_name().map_or_else(|| "unknown.exe".into(), |name| name.to_string_lossy().to_lowercase())
+}
+
+/// True when both paths mean the same file or folder, as far as their text
+/// tells: Windows ignores letter case and takes both kinds of slashes.
+pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
+    comparable(a) == comparable(b)
+}
+
+/// True when `path` is `folder` or inside of it.
+pub(crate) fn is_inside(path: &Path, folder: &Path) -> bool {
+    let (path, folder) = (comparable(path), comparable(folder));
+    !folder.is_empty() && path.strip_prefix(&folder).is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
+}
+
+/// A path in a form that can be compared.
+pub(crate) fn comparable(path: &Path) -> String {
+    let text = path.to_string_lossy().replace('/', "\\").to_lowercase();
+    // `components` would drop these too, but not in front of `..`.
+    let mut parts: Vec<&str> = Vec::new();
+    for (index, part) in text.split('\\').enumerate() {
+        match part {
+            "." => {}
+            // Only the two in front of a network path mean something.
+            "" if index > 1 || parts.first().is_some_and(|first| !first.is_empty()) => {}
+            ".." if parts.last().is_some_and(|last| !last.is_empty() && *last != ".." && !last.ends_with(':')) => {
+                parts.pop();
+            }
+            part => parts.push(part),
+        }
+    }
+    parts.join("\\")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_are_compared_like_windows_does() {
+        let same = |a: &str, b: &str| same_path(Path::new(a), Path::new(b));
+        assert!(same(r"C:\Games\Cube", "c:/games/CUBE/"));
+        assert!(same(r"C:\Games\.\Cube\\x.exe", r"C:\Games\Other\..\Cube\x.exe"));
+        assert!(same(r"\\server\share\x", r"\\SERVER\share\x"));
+        assert!(!same(r"\\server\share\x", r"\server\share\x"));
+        assert!(!same(r"C:\Games\Cube", r"C:\Games\Cube2"));
+        assert!(same(r"C:\..\x", r"C:\..\x"));
+        assert!(same("C:\\", "c:"));
+    }
+
+    #[test]
+    fn a_folder_contains_what_is_below_it_only() {
+        let inside = |a: &str, b: &str| is_inside(Path::new(a), Path::new(b));
+        assert!(inside(r"C:\Steam\common\Game\game.exe", "c:/steam/common/game"));
+        assert!(inside(r"C:\Steam\common\Game", r"C:\Steam\common\Game\"));
+        assert!(!inside(r"C:\Steam\common\Game 2\game.exe", r"C:\Steam\common\Game"));
+        assert!(!inside(r"C:\Steam\common\Game\..\Other\game.exe", r"C:\Steam\common\Game"));
+        assert!(inside(r"D:\game.exe", r"D:\") && !inside(r"D:\game.exe", ""));
+    }
+
+    #[test]
+    fn keys_are_what_the_library_in_the_application_calls_itself() {
+        assert_eq!(steam_key(620980), "steam.app.620980");
+        assert_eq!(program_key(Path::new(r"C:\Games\Cube World\CubeWorld.exe")), "cubeworld.exe");
+        assert_eq!(program_key(Path::new("")), "unknown.exe");
+    }
+
+    #[test]
+    fn the_entry_has_everything_but_the_details() {
+        let app = Application {
+            key: "steam.app.1".into(),
+            other_keys: vec!["one.exe".into()],
+            name: "One".into(),
+            source: ApplicationSource::Steam,
+            kind: AppKind::Scene,
+            steam_id: Some(1),
+            program: Some(r"C:\one.exe".into()),
+            arguments: "-vr".into(),
+            working_folder: None,
+            image: Some(r"C:\one.jpg".into()),
+            art: Default::default(),
+            apis: vec![AppApi::OpenXr],
+            guess: false,
+            problem: Some("broken".into()),
+            notes: vec!["note".into()],
+            starts_with_steamvr: false,
+        };
+        assert!(app.is_called("steam.app.1") && app.is_called("one.exe") && !app.is_called("One"));
+        let entry = app.entry(true, true);
+        assert_eq!((entry.key.as_str(), entry.name.as_str(), entry.source), ("steam.app.1", "One", ApplicationSource::Steam));
+        assert_eq!((entry.executable.as_deref(), entry.image.as_deref()), (Some(r"C:\one.exe"), Some(r"C:\one.jpg")));
+        assert_eq!((entry.apis, entry.running, entry.problem.as_deref()), (vec![AppApi::OpenXr], true, Some("broken")));
+        assert!(!app.entry(false, false).running);
+    }
+}

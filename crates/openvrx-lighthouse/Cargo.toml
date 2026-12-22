@@ -1,0 +1,21 @@
+[package]
+name = "openvrx-lighthouse"
+description = "Lighthouse 1.0/2.0 tracking: OOTX decode, sweep timing, pose solving and the lighthouse device provider."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+name = "openvrx_lighthouse"
+
+[dependencies]
+openvrx-core.workspace = true
+openvrx-tracking.workspace = true
+glam.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true

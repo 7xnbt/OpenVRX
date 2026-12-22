@@ -1,0 +1,60 @@
+[package]
+name = "openvrx-dashboard"
+description = "The dashboard in the headset: a program that draws its panels as overlays and turns the controllers into a pointer."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+name = "openvrx_dashboard"
+
+[dependencies]
+openvrx-brand = { workspace = true, features = ["egui", "png"] }
+openvrx-client.workspace = true
+openvrx-assets = { workspace = true, features = ["devices", "tint"] }
+openvrx-config.workspace = true
+openvrx-core.workspace = true
+openvrx-ipc.workspace = true
+openvrx-room-setup.workspace = true
+openvrx-tracking.workspace = true
+egui.workspace = true
+glam.workspace = true
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+serde.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Direct3D_Fxc",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+openvrx-compositor = { workspace = true, features = ["renderer", "testing"] }
+openvrx-sessions = { workspace = true, features = ["testing"] }

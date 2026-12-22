@@ -1,0 +1,56 @@
+//! The PC's desktop in the headset.
+
+pub mod capture;
+pub mod input;
+pub mod keymap;
+
+use crate::gpu::{Canvas, Gpu};
+use crate::state::Monitor;
+
+/// Where pictures of the desktop come from.
+pub trait DesktopSource {
+    /// The monitors, the main one first.
+    fn monitors(&mut self) -> Vec<Monitor>;
+    /// Draw a monitor into a canvas of its size.  Returns whether anything
+    /// changed since the last time; always true at first.  Fails with a
+    /// reason for the user; it may work again later.
+    fn draw(&mut self, gpu: &Gpu, monitor: &Monitor, canvas: &Canvas) -> Result<bool, String>;
+    /// Nobody looks any more.
+    fn stop(&mut self);
+}
+
+/// Something a mouse or a keyboard does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputEvent {
+    /// The mouse goes to this pixel of the desktop.
+    Move([i32; 2]),
+    /// A mouse button.
+    Button {
+        /// The right one, not the left one.
+        right: bool,
+        /// It goes down.
+        down: bool,
+    },
+    /// The wheel turns by this many steps, up or to the right.
+    Wheel {
+        /// Sideways.
+        sideways: bool,
+        /// How far.
+        steps: i32,
+    },
+    /// A key.
+    Key(keymap::Stroke),
+}
+
+/// Takes what the user does in the headset to the PC's desktop.
+pub trait DesktopInput {
+    /// Do it.  `desktop` is the area of all monitors together.  Fails with a
+    /// reason for the user.
+    fn send(&mut self, desktop: [i32; 4], events: &[InputEvent]) -> Result<(), String>;
+}
+
+/// The smallest area that contains all monitors.
+pub fn whole(monitors: &[Monitor]) -> [i32; 4] {
+    let all = |pick: fn([i32; 4], [i32; 4]) -> [i32; 4]| monitors.iter().map(|m| m.area).reduce(pick).unwrap_or_default();
+    all(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])
+}

@@ -1,0 +1,83 @@
+[package]
+name = "openvrx-compositor"
+description = "VR compositor: turns what programs draw, overlays and the surroundings into the headset's picture at every refresh."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+name = "openvrx_compositor"
+
+# With the session manager, real programs and real textures.
+[[test]]
+name = "renderer"
+path = "tests/renderer/main.rs"
+required-features = ["renderer", "testing"]
+
+# Shows it at work.
+[[example]]
+name = "watch"
+path = "examples/watch/main.rs"
+required-features = ["renderer", "testing"]
+
+[features]
+# The compositor without a display, for tests of other crates.
+testing = []
+# The compositor that draws.  Crates that only need the interface, or the one
+# without a display, build without it.
+renderer = [
+    "dep:openvrx-assets",
+    "dep:image",
+    "windows/Devices_Display_Core",
+    "windows/Foundation",
+    "windows/Foundation_Collections",
+    "windows/Foundation_Numerics",
+    "windows/Graphics_DirectX_Direct3D11",
+    # Windows 10 only has the call that Windows 11 has replaced.
+    "windows/deprecated",
+    # Lists that are handed to Windows.
+    "windows/implement",
+    "windows/Win32_Devices_Display",
+    "windows/Win32_Graphics_Direct3D_Fxc",
+    "windows/Win32_Graphics_Gdi",
+    "windows/Win32_System_LibraryLoader",
+    "windows/Win32_System_Performance",
+    "windows/Win32_System_Threading",
+    "windows/Win32_System_WinRT_Display",
+    "windows/Win32_UI_HiDpi",
+    "windows/Win32_UI_WindowsAndMessaging",
+]
+
+[dependencies]
+openvrx-core.workspace = true
+openvrx-config.workspace = true
+openvrx-ipc.workspace = true
+openvrx-assets = { workspace = true, optional = true }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"], optional = true }
+glam.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Security",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+openvrx-assets = { workspace = true, features = ["test-models"] }
+openvrx-client.workspace = true
+openvrx-room-setup.workspace = true
+openvrx-sessions = { path = "../openvrx-sessions", features = ["testing"] }
+openvrx-sim.workspace = true
+tracing-subscriber.workspace = true

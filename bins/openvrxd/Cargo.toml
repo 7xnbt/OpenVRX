@@ -1,0 +1,60 @@
+[package]
+name = "openvrxd"
+description = "The OpenVRX runtime: one process that owns the devices, the programs running in VR and the picture."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+# The desktop app contains the runtime too; this program is for development
+# and for PCs without a desktop.
+[lib]
+name = "openvrxd"
+path = "src/lib.rs"
+
+[[bin]]
+name = "openvrxd"
+path = "src/main.rs"
+doc = false
+
+[dependencies]
+openvrx-core.workspace = true
+openvrx-apps.workspace = true
+openvrx-audio.workspace = true
+openvrx-config.workspace = true
+openvrx-ipc.workspace = true
+openvrx-sessions.workspace = true
+openvrx-sim.workspace = true
+openvrx-assets.workspace = true
+openvrx-compositor = { workspace = true, features = ["renderer"] }
+openvrx-drivers.workspace = true
+openvrx-hardware.workspace = true
+openvrx-lighthouse.workspace = true
+openvrx-base-stations.workspace = true
+openvrx-diagnostics.workspace = true
+openvrx-room-setup.workspace = true
+openvrx-tracking.workspace = true
+glam.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+tracing.workspace = true
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "sync", "signal", "time"] }
+
+[target.'cfg(windows)'.dependencies]
+openvrx-compat.workspace = true
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Media",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_Threading",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+openvrx-client.workspace = true
+libloading = "0.8"
+serde_json.workspace = true

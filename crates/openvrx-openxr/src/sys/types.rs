@@ -1,0 +1,145 @@
+//! The numbers that say what a structure is.
+
+/// The type of a structure.
+#[repr(transparent)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct XrStructureType(pub i32);
+
+macro_rules! structure_types {
+    ($($name:ident = $value:literal,)*) => {
+        #[allow(missing_docs)] // Every one is named after the structure that has it.
+        impl XrStructureType {
+            $(pub const $name: Self = Self($value);)*
+        }
+
+        impl XrStructureType {
+            /// The name in the specification, when it is known here.
+            pub fn name(self) -> Option<&'static str> {
+                match self.0 {
+                    $($value => Some(concat!("XR_TYPE_", stringify!($name))),)*
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+// The types of OpenXR 1.1 and of the extensions this runtime knows about.
+structure_types! {
+    UNKNOWN = 0,
+    API_LAYER_PROPERTIES = 1,
+    EXTENSION_PROPERTIES = 2,
+    INSTANCE_CREATE_INFO = 3,
+    SYSTEM_GET_INFO = 4,
+    SYSTEM_PROPERTIES = 5,
+    VIEW_LOCATE_INFO = 6,
+    VIEW = 7,
+    SESSION_CREATE_INFO = 8,
+    SWAPCHAIN_CREATE_INFO = 9,
+    SESSION_BEGIN_INFO = 10,
+    VIEW_STATE = 11,
+    FRAME_END_INFO = 12,
+    HAPTIC_VIBRATION = 13,
+    EVENT_DATA_BUFFER = 16,
+    EVENT_DATA_INSTANCE_LOSS_PENDING = 17,
+    EVENT_DATA_SESSION_STATE_CHANGED = 18,
+    ACTION_STATE_BOOLEAN = 23,
+    ACTION_STATE_FLOAT = 24,
+    ACTION_STATE_VECTOR2F = 25,
+    ACTION_STATE_POSE = 27,
+    ACTION_SET_CREATE_INFO = 28,
+    ACTION_CREATE_INFO = 29,
+    INSTANCE_PROPERTIES = 32,
+    FRAME_WAIT_INFO = 33,
+    COMPOSITION_LAYER_PROJECTION = 35,
+    COMPOSITION_LAYER_QUAD = 36,
+    REFERENCE_SPACE_CREATE_INFO = 37,
+    ACTION_SPACE_CREATE_INFO = 38,
+    EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING = 40,
+    VIEW_CONFIGURATION_VIEW = 41,
+    SPACE_LOCATION = 42,
+    SPACE_VELOCITY = 43,
+    FRAME_STATE = 44,
+    VIEW_CONFIGURATION_PROPERTIES = 45,
+    FRAME_BEGIN_INFO = 46,
+    COMPOSITION_LAYER_PROJECTION_VIEW = 48,
+    EVENT_DATA_EVENTS_LOST = 49,
+    INTERACTION_PROFILE_SUGGESTED_BINDING = 51,
+    EVENT_DATA_INTERACTION_PROFILE_CHANGED = 52,
+    INTERACTION_PROFILE_STATE = 53,
+    SWAPCHAIN_IMAGE_ACQUIRE_INFO = 55,
+    SWAPCHAIN_IMAGE_WAIT_INFO = 56,
+    SWAPCHAIN_IMAGE_RELEASE_INFO = 57,
+    ACTION_STATE_GET_INFO = 58,
+    HAPTIC_ACTION_INFO = 59,
+    SESSION_ACTION_SETS_ATTACH_INFO = 60,
+    ACTIONS_SYNC_INFO = 61,
+    BOUND_SOURCES_FOR_ACTION_ENUMERATE_INFO = 62,
+    INPUT_SOURCE_LOCALIZED_NAME_GET_INFO = 63,
+    COMPOSITION_LAYER_CUBE_KHR = 1_000_006_000,
+    COMPOSITION_LAYER_DEPTH_INFO_KHR = 1_000_010_000,
+    VULKAN_SWAPCHAIN_FORMAT_LIST_CREATE_INFO_KHR = 1_000_014_000,
+    COMPOSITION_LAYER_CYLINDER_KHR = 1_000_017_000,
+    COMPOSITION_LAYER_EQUIRECT_KHR = 1_000_018_000,
+    DEBUG_UTILS_OBJECT_NAME_INFO_EXT = 1_000_019_000,
+    DEBUG_UTILS_MESSENGER_CALLBACK_DATA_EXT = 1_000_019_001,
+    DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT = 1_000_019_002,
+    DEBUG_UTILS_LABEL_EXT = 1_000_019_003,
+    GRAPHICS_BINDING_OPENGL_WIN32_KHR = 1_000_023_000,
+    SWAPCHAIN_IMAGE_OPENGL_KHR = 1_000_023_004,
+    GRAPHICS_REQUIREMENTS_OPENGL_KHR = 1_000_023_005,
+    GRAPHICS_BINDING_VULKAN_KHR = 1_000_025_000,
+    SWAPCHAIN_IMAGE_VULKAN_KHR = 1_000_025_001,
+    GRAPHICS_REQUIREMENTS_VULKAN_KHR = 1_000_025_002,
+    GRAPHICS_BINDING_D3D11_KHR = 1_000_027_000,
+    SWAPCHAIN_IMAGE_D3D11_KHR = 1_000_027_001,
+    GRAPHICS_REQUIREMENTS_D3D11_KHR = 1_000_027_002,
+    GRAPHICS_BINDING_D3D12_KHR = 1_000_028_000,
+    SWAPCHAIN_IMAGE_D3D12_KHR = 1_000_028_001,
+    GRAPHICS_REQUIREMENTS_D3D12_KHR = 1_000_028_002,
+    VISIBILITY_MASK_KHR = 1_000_031_000,
+    EVENT_DATA_VISIBILITY_MASK_CHANGED_KHR = 1_000_031_001,
+    COMPOSITION_LAYER_COLOR_SCALE_BIAS_KHR = 1_000_034_000,
+    COMPOSITION_LAYER_IMAGE_LAYOUT_FB = 1_000_040_000,
+    SYSTEM_HAND_TRACKING_PROPERTIES_EXT = 1_000_051_000,
+    HAND_TRACKER_CREATE_INFO_EXT = 1_000_051_001,
+    HAND_JOINTS_LOCATE_INFO_EXT = 1_000_051_002,
+    HAND_JOINT_LOCATIONS_EXT = 1_000_051_003,
+    HAND_JOINT_VELOCITIES_EXT = 1_000_051_004,
+    HAND_JOINTS_MOTION_RANGE_INFO_EXT = 1_000_080_000,
+    VULKAN_INSTANCE_CREATE_INFO_KHR = 1_000_090_000,
+    VULKAN_DEVICE_CREATE_INFO_KHR = 1_000_090_001,
+    VULKAN_GRAPHICS_DEVICE_GET_INFO_KHR = 1_000_090_003,
+    COMPOSITION_LAYER_EQUIRECT2_KHR = 1_000_091_000,
+    EVENT_DATA_DISPLAY_REFRESH_RATE_CHANGED_FB = 1_000_101_000,
+    VIVE_TRACKER_PATHS_HTCX = 1_000_103_000,
+    EVENT_DATA_VIVE_TRACKER_CONNECTED_HTCX = 1_000_103_001,
+    ACTIVE_ACTION_SET_PRIORITIES_EXT = 1_000_373_000,
+    EVENT_DATA_USER_PRESENCE_CHANGED_EXT = 1_000_470_000,
+    SYSTEM_USER_PRESENCE_PROPERTIES_EXT = 1_000_470_001,
+    SPACES_LOCATE_INFO = 1_000_471_000,
+    SPACE_LOCATIONS = 1_000_471_001,
+    SPACE_VELOCITIES = 1_000_471_002,
+}
+
+impl std::fmt::Display for XrStructureType {
+    /// As `xrStructureTypeToString` writes it.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.name() {
+            Some(name) => f.write_str(name),
+            None => write!(f, "XR_UNKNOWN_STRUCTURE_TYPE_{}", self.0),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn structure_types_are_named_like_the_specification_names_them() {
+        assert_eq!(XrStructureType::VIEW.to_string(), "XR_TYPE_VIEW");
+        assert_eq!(XrStructureType(1_000_010_000).to_string(), "XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR");
+        assert_eq!(XrStructureType(12_345).to_string(), "XR_UNKNOWN_STRUCTURE_TYPE_12345");
+    }
+}

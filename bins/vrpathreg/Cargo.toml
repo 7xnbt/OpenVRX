@@ -1,0 +1,18 @@
+[package]
+name = "openvrx-vrpathreg"
+description = "vrpathreg.exe for OpenVRX's runtime folder: drivers' installers register their drivers with it, as they do with SteamVR's."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[[bin]]
+name = "vrpathreg"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

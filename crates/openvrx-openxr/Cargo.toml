@@ -1,0 +1,51 @@
+[package]
+name = "openvrx-openxr"
+description = "The OpenXR runtime: the library the OpenXR loader gives to applications."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+name = "openvrx_openxr"
+# An OpenXR runtime is a shared library with a JSON manifest next to it.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+openvrx-client.workspace = true
+openvrx-core.workspace = true
+openvrx-ipc.workspace = true
+ash.workspace = true
+glam.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_OpenGL",
+    "Win32_Security",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Performance",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+libloading = "0.8"
+openvrx-compositor = { workspace = true, features = ["testing"] }
+openvrx-room-setup.workspace = true
+openvrx-sessions = { workspace = true, features = ["testing"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { workspace = true, features = [
+    "Win32_UI_WindowsAndMessaging",
+] }

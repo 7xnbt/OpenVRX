@@ -1,0 +1,78 @@
+[package]
+name = "openvrx-ui"
+description = "OpenVRX desktop app: the status window, settings, VR View, performance graph and debug console for the runtime."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+build = "build.rs"
+
+# `openvrx.exe` contains this.
+[lib]
+name = "openvrx_ui"
+path = "src/lib.rs"
+
+# The app alone, for development.
+[[bin]]
+name = "openvrx-app"
+path = "src/main.rs"
+test = false
+doc = false
+
+# A runtime with made-up answers, to look at the app without hardware.
+[[example]]
+name = "sample_runtime"
+path = "examples/sample_runtime/main.rs"
+
+[dependencies]
+openvrx-core.workspace = true
+openvrx-ipc.workspace = true
+openvrx-config.workspace = true
+openvrx-input.workspace = true
+openvrx-room-setup.workspace = true
+openvrx-tracking.workspace = true
+openvrx-audio.workspace = true
+openvrx-assets = { workspace = true, features = ["devices", "tint"] }
+openvrx-brand = { workspace = true, features = ["egui", "png"] }
+eframe.workspace = true
+egui.workspace = true
+glam.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+tracing.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
+raw-window-handle = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+openvrx-compat.workspace = true
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Security",
+    "Win32_System_Threading",
+    "Win32_System_Registry",
+    "Win32_System_Com",
+    "Win32_System_SystemInformation",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros", "sync"] }
+# The sample runtime's devices.
+openvrx-sim.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+# Draws pages without a window, see src/page_pictures.rs.
+openvrx-dashboard.workspace = true
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+windows-sys = { version = "0.59", features = ["Win32_UI_Input_KeyboardAndMouse"] }
+
+[build-dependencies]
+openvrx-brand = { workspace = true, features = ["winres"] }

@@ -1,0 +1,3 @@
+[alias]
+# The one file that people get: `cargo dist [--art <pack>] [--offline]`.
+dist = "run --package xtask --"

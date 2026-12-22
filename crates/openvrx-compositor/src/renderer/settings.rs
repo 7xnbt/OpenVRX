@@ -1,0 +1,315 @@
+//! The user's settings, as far as the picture depends on them.
+
+use std::path::PathBuf;
+
+use openvrx_config::headset::{
+    BoundaryConfig, FloorLine, BOUNDARY_HEIGHT_RANGE, BRIGHTNESS_RANGE, FADE_DISTANCE_RANGE, FLOOR_LINE_WIDTH_RANGE, FULL_DISTANCE_RANGE,
+    GRID_SIZE_RANGE, LINE_WIDTH_RANGE, POST_SPACING_RANGE, REACH_RANGE,
+};
+use openvrx_config::models::{MODEL_OPACITY_RANGE, MODEL_TINT_RANGE};
+use openvrx_config::camera as cam;
+use openvrx_config::{BoundaryStyle, CameraConfig, CompositorConfig, DeviceModelsConfig, HexColor, OutputChoice, RuntimeConfig};
+
+use super::picture::{FloorLineKind, ModelLook, PlaceColors, Walls};
+
+/// How the boundary looks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WallSettings {
+    /// Show it at all.
+    pub enabled: bool,
+    /// What the walls look like.
+    pub walls: Walls,
+    /// Colour of the walls in linear light, and opacity at their closest.
+    pub color: [f32; 4],
+    /// The same of the line on the floor.
+    pub floor_color: [f32; 4],
+    /// The same of the posts.
+    pub post_color: [f32; 4],
+    /// The same of the markers and the play area.
+    pub marker_color: [f32; 4],
+    /// Colour of everything while the headset is outside, if it changes.
+    pub warning: Option<[f32; 3]>,
+    /// Distance of the headset in metres at which it starts to appear.
+    pub fade_distance: f32,
+    /// Distance in metres at which it is fully there.
+    pub full_distance: f32,
+    /// Distance of a controller at which it starts to appear.
+    pub controller_distance: f32,
+    /// The headset makes it appear.
+    pub headset: bool,
+    /// Controllers make it appear.
+    pub controllers: bool,
+    /// How far along the edge it appears beyond somebody's distance.
+    pub reach: f32,
+    /// Height of the walls in metres.
+    pub height: f32,
+    /// The line on the floor always shows.
+    pub outline: bool,
+    /// The whole boundary shows while the dashboard is open.
+    pub in_dashboard: bool,
+    /// How the line on the floor is drawn.
+    pub line: FloorLineKind,
+    /// Size of a grid cell, distance between posts, width of the lines on
+    /// the walls and of the line on the floor, in metres.
+    pub sizes: [f32; 4],
+    /// A cross in the middle of the play area.
+    pub center_marker: bool,
+    /// An arrow to its front.
+    pub forward_marker: bool,
+    /// Its rectangle.
+    pub play_area: bool,
+}
+
+/// Colour in linear light with an opacity.
+fn rgba(color: HexColor, opacity: f32) -> [f32; 4] {
+    let [red, green, blue] = color.linear();
+    [red, green, blue, within(opacity, 0.0..=1.0, 0.8)]
+}
+
+impl From<&BoundaryConfig> for WallSettings {
+    fn from(boundary: &BoundaryConfig) -> Self {
+        let stock = BoundaryConfig::default();
+        let fade_distance = within(boundary.fade_distance, FADE_DISTANCE_RANGE, stock.fade_distance);
+        let floor_opacity = boundary.floor_line_opacity();
+        Self {
+            enabled: boundary.enabled,
+            walls: match boundary.style {
+                BoundaryStyle::Grid => Walls::Grid,
+                BoundaryStyle::Posts => Walls::Posts,
+                BoundaryStyle::Floor => Walls::None,
+                BoundaryStyle::Squares => Walls::Squares,
+                BoundaryStyle::Wall => Walls::Plain,
+            },
+            color: rgba(boundary.color, boundary.opacity),
+            floor_color: rgba(boundary.floor_line_color(), floor_opacity),
+            post_color: rgba(boundary.posts_color(), boundary.opacity),
+            // Markers are as opaque as the line on the floor, but always
+            // somewhat there.
+            marker_color: rgba(boundary.markers_color(), floor_opacity.max(0.3)),
+            warning: boundary.outside.recolor.then(|| boundary.outside.color.linear()),
+            fade_distance,
+            // Fully there no farther than where it starts to appear.
+            full_distance: within(boundary.full_distance, FULL_DISTANCE_RANGE, 0.0).min(fade_distance * 0.95),
+            controller_distance: within(boundary.controller_distance(), FADE_DISTANCE_RANGE, fade_distance),
+            headset: boundary.headset,
+            controllers: boundary.controllers,
+            reach: within(boundary.reach, REACH_RANGE, stock.reach),
+            height: if boundary.to_ceiling { boundary.wall_height() } else { within(boundary.height, BOUNDARY_HEIGHT_RANGE, stock.height) },
+            outline: boundary.floor_outline,
+            in_dashboard: boundary.in_dashboard,
+            line: match boundary.floor_line {
+                FloorLine::Solid => FloorLineKind::Solid,
+                FloorLine::Dashed => FloorLineKind::Dashed,
+                FloorLine::Dotted => FloorLineKind::Dotted,
+            },
+            sizes: [
+                within(boundary.grid_size, GRID_SIZE_RANGE, stock.grid_size),
+                within(boundary.post_spacing, POST_SPACING_RANGE, stock.post_spacing),
+                within(boundary.line_width, LINE_WIDTH_RANGE, stock.line_width),
+                within(boundary.floor_line_width, FLOOR_LINE_WIDTH_RANGE, stock.floor_line_width),
+            ],
+            center_marker: boundary.center_marker,
+            forward_marker: boundary.forward_marker,
+            play_area: boundary.play_area,
+        }
+    }
+}
+
+/// Which kinds of device models are drawn, and how they look.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ModelSettings {
+    /// Controllers.
+    pub controllers: bool,
+    /// Trackers.
+    pub trackers: bool,
+    /// Base stations.
+    pub base_stations: bool,
+    /// Everything else but the headset being worn.
+    pub other: bool,
+    /// Tint and opacity.
+    pub look: ModelLook,
+}
+
+impl From<&DeviceModelsConfig> for ModelSettings {
+    fn from(models: &DeviceModelsConfig) -> Self {
+        let strength = within(models.tint_strength, MODEL_TINT_RANGE, 0.0);
+        // Multiplying with white leaves the drivers' colours as they are.
+        let tint = models.tint.linear().map(|c| 1.0 + (c - 1.0) * strength);
+        Self {
+            controllers: models.controllers,
+            trackers: models.trackers,
+            base_stations: models.base_stations,
+            other: models.other,
+            look: ModelLook { tint, opacity: within(models.opacity, MODEL_OPACITY_RANGE, 1.0) },
+        }
+    }
+}
+
+/// The settings, checked and ready to use.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Settings {
+    /// Show the drawn place; otherwise there is nothing but its horizon's
+    /// colour.
+    pub place: bool,
+    /// The place's colours.
+    pub colors: PlaceColors,
+    /// With a grid on the floor.
+    pub grid: bool,
+    /// Brightness of the surroundings, 1 is normal.
+    pub brightness: f32,
+    /// A picture to show instead: the user's own, or SteamVR's background.
+    pub panorama: Option<PathBuf>,
+    /// The boundary.
+    pub walls: WallSettings,
+    /// Which device models are drawn, and how.
+    pub models: ModelSettings,
+    /// How dark the world gets behind the dashboard, 0 to 1.
+    pub dim: f32,
+    /// A program that stops drawing fades out.
+    pub fade_on_hang: bool,
+    /// Where the picture goes.
+    pub output: OutputChoice,
+    /// How the headset's camera is shown.
+    pub camera: CameraConfig,
+    /// Settings this version can't follow, in words for the log.
+    pub unsupported: Vec<&'static str>,
+}
+
+/// A number from the settings file, or the stock one when it isn't usable.
+fn within(value: f32, range: std::ops::RangeInclusive<f32>, stock: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(*range.start(), *range.end())
+    } else {
+        stock
+    }
+}
+
+impl From<&RuntimeConfig> for Settings {
+    fn from(config: &RuntimeConfig) -> Self {
+        let place = &config.environment;
+        let mut unsupported = Vec::new();
+        if config.compositor.motion_smoothing {
+            unsupported.push("motion smoothing isn't available yet; frames that come late are turned with the head instead");
+        }
+        // Fixed foveated rendering isn't the compositor's: each program's
+        // own process does it while it draws, and says in its log whether
+        // it can (see `openvrx_client::foveation`).
+        if config.compositor.reprojection_threshold_frames != CompositorConfig::default().reprojection_threshold_frames {
+            unsupported.push("the reprojection threshold changes nothing; every picture is turned to the newest head pose at every refresh");
+        }
+        Self {
+            place: place.enabled,
+            colors: PlaceColors {
+                // The sky has no colour of its own any more: the horizon's.
+                sky: place.horizon.linear(),
+                horizon: place.horizon.linear(),
+                ground: place.ground.linear(),
+                grid: place.grid.linear(),
+            },
+            grid: place.floor_grid,
+            brightness: within(place.brightness, BRIGHTNESS_RANGE, 1.0),
+            // SteamVR's background unless the user chose a picture of their
+            // own or the drawn place.
+            panorama: place.picture(openvrx_assets::backgrounds::steamvr_background),
+            walls: WallSettings::from(&config.boundary),
+            models: ModelSettings::from(&config.device_models),
+            dim: within(config.dashboard.dim, 0.0..=1.0, 0.35),
+            fade_on_hang: config.compositor.fade_on_hang,
+            output: config.output.clone(),
+            camera: camera(&config.camera),
+            unsupported,
+        }
+    }
+}
+
+/// The camera's settings with usable numbers.
+fn camera(config: &CameraConfig) -> CameraConfig {
+    let stock = CameraConfig::default();
+    CameraConfig {
+        opacity: within(config.opacity, cam::OPACITY_RANGE, stock.opacity),
+        brightness: within(config.brightness, cam::BRIGHTNESS_RANGE, stock.brightness),
+        contrast: within(config.contrast, cam::CONTRAST_RANGE, stock.contrast),
+        saturation: within(config.saturation, cam::SATURATION_RANGE, stock.saturation),
+        panel_distance: within(config.panel_distance, cam::PANEL_DISTANCE_RANGE, stock.panel_distance),
+        panel_width: within(config.panel_width, cam::PANEL_WIDTH_RANGE, stock.panel_width),
+        ..config.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wild_numbers_become_harmless() {
+        let mut config = RuntimeConfig::default();
+        config.environment.brightness = f32::NAN;
+        config.boundary.fade_distance = -4.0;
+        config.boundary.opacity = 17.0;
+        config.dashboard.dim = f32::INFINITY;
+        let settings = Settings::from(&config);
+        assert_eq!((settings.brightness, settings.dim), (1.0, 0.35));
+        assert_eq!((settings.walls.fade_distance, settings.walls.color[3]), (0.1, 1.0));
+        config.boundary.full_distance = 2.0;
+        config.boundary.grid_size = f32::NAN;
+        let walls = Settings::from(&config).walls;
+        assert!(walls.full_distance < walls.fade_distance, "{walls:?}");
+        assert_eq!(walls.sizes[0], 0.34);
+    }
+
+    #[test]
+    fn device_models_look_as_their_drivers_made_them_until_changed() {
+        let mut config = RuntimeConfig::default();
+        let models = Settings::from(&config).models;
+        assert_eq!(models.look, ModelLook::default());
+        assert!(models.controllers && models.trackers && models.base_stations && models.other);
+        config.device_models.tint = HexColor([0, 0, 0]);
+        config.device_models.tint_strength = 0.5;
+        config.device_models.opacity = f32::NAN;
+        config.device_models.trackers = false;
+        let models = Settings::from(&config).models;
+        assert_eq!(models.look, ModelLook { tint: [0.5; 3], opacity: 1.0 });
+        assert!(!models.trackers && models.controllers);
+    }
+
+    #[test]
+    fn the_stock_boundary_is_drawn_as_before() {
+        let walls = Settings::from(&RuntimeConfig::default()).walls;
+        let color = HexColor([0xAC, 0xD1, 0xE9]).linear();
+        assert_eq!(walls.color, [color[0], color[1], color[2], 0.8]);
+        assert_eq!((walls.floor_color, walls.post_color), (walls.color, walls.color));
+        let shown = (walls.walls, walls.line, walls.height, walls.fade_distance, walls.full_distance);
+        assert_eq!(shown, (Walls::Grid, FloorLineKind::Solid, 2.0, 0.7, 0.0));
+        assert_eq!((walls.controller_distance, walls.reach, walls.sizes), (0.7, 1.3, [0.34, 0.5, 0.01, 0.0225]));
+        assert!(walls.headset && walls.controllers && !walls.in_dashboard && walls.warning.is_none());
+        assert!(!walls.center_marker && !walls.forward_marker && !walls.play_area);
+    }
+
+    #[test]
+    fn walls_to_the_ceiling_are_higher_than_any_height() {
+        let mut config = RuntimeConfig::default();
+        config.boundary.to_ceiling = true;
+        assert!(Settings::from(&config).walls.height > *BOUNDARY_HEIGHT_RANGE.end());
+    }
+
+    #[test]
+    fn what_cannot_be_done_is_said() {
+        let mut config = RuntimeConfig::default();
+        config.compositor.motion_smoothing = false;
+        config.compositor.fixed_foveated = 0.0;
+        assert!(Settings::from(&config).unsupported.is_empty());
+        config.compositor.motion_smoothing = true;
+        config.compositor.fixed_foveated = 0.5;
+        config.compositor.reprojection_threshold_frames = 0.25;
+        assert_eq!(Settings::from(&config).unsupported.len(), 2, "foveation is done by the programs");
+    }
+
+    #[test]
+    fn a_panorama_of_a_switched_off_place_is_not_shown() {
+        let mut config = RuntimeConfig::default();
+        config.environment.panorama = Some("sky.jpg".into());
+        assert!(Settings::from(&config).panorama.is_some());
+        config.environment.enabled = false;
+        assert!(Settings::from(&config).panorama.is_none());
+    }
+}

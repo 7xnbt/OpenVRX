@@ -1,0 +1,21 @@
+[package]
+name = "openvrx-room-setup"
+description = "Room setup: play area, chaperone bounds, standing/seated configuration and calibration."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+name = "openvrx_room_setup"
+
+[dependencies]
+openvrx-core.workspace = true
+glam.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true

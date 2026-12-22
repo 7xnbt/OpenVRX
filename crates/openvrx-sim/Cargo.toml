@@ -1,0 +1,22 @@
+[package]
+name = "openvrx-sim"
+description = "Simulated hardware: headsets, controllers and lighthouse base stations for hardware-free testing."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+name = "openvrx_sim"
+
+[dependencies]
+openvrx-core.workspace = true
+openvrx-tracking.workspace = true
+openvrx-lighthouse.workspace = true
+glam.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true

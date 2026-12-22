@@ -1,0 +1,29 @@
+[package]
+name = "openvrxctl"
+description = "OpenVRX from the command line: devices, programs, settings, benchmarks and reports."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+# The desktop app contains this too, as `openvrx.exe ctl`.
+[lib]
+name = "openvrxctl"
+path = "src/lib.rs"
+
+[[bin]]
+name = "openvrxctl"
+path = "src/main.rs"
+doc = false
+
+[dependencies]
+openvrx-core.workspace = true
+openvrx-ipc.workspace = true
+openvrx-config.workspace = true
+openvrx-room-setup.workspace = true
+openvrx-assets.workspace = true
+toml.workspace = true
+tokio = { workspace = true, features = ["rt", "macros"] }

@@ -1,0 +1,37 @@
+[package]
+name = "openvrx"
+description = "OpenVRX in one file: the app, the runtime, the command line and the installer."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[[bin]]
+name = "openvrx"
+path = "src/main.rs"
+doc = false
+
+[dependencies]
+openvrx-ui.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+openvrx-dashboard.workspace = true
+openvrx-compat.workspace = true
+openvrx-config.workspace = true
+openvrx-ipc.workspace = true
+tracing.workspace = true
+openvrxd = { path = "../openvrxd" }
+openvrxctl = { path = "../openvrxctl" }
+openvrx-setup = { path = "../openvrx-setup" }
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+] }
+
+[build-dependencies]
+openvrx-brand.workspace = true

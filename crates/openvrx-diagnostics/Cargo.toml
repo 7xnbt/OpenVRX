@@ -1,0 +1,21 @@
+[package]
+name = "openvrx-diagnostics"
+description = "Diagnostics: performance metrics, frame timing, tracking benchmarks and support bundles."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+name = "openvrx_diagnostics"
+
+[dependencies]
+openvrx-core.workspace = true
+openvrx-tracking.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true

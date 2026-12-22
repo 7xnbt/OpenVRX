@@ -1,0 +1,910 @@
+//! Device icons in other colors than their drivers drew them in.
+//!
+//! [`IconSkin`] is how the user wants them, from Settings → Personalize; the
+//! app keeps it in its `ui.toml`, under `skin.icons`.  [`IconColors`] are the
+//! colors that gives on one background, and [`IconArt`] an icon that can be
+//! painted in them.  The app's status window and its Devices page use them,
+//! and the dashboard in the headset does.
+
+use std::borrow::Cow;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::RangeInclusive;
+use std::time::Duration;
+
+use egui::{Color32, ColorImage};
+use openvrx_brand::color::{contrast_ratio, ensure_contrast, Rgb, Swatches};
+use openvrx_brand::gradient::{Gradient, Rgba8};
+use openvrx_brand::theme::{c, mix, rgb, Palette};
+use serde::{Deserialize, Serialize};
+
+use crate::{IconState, Rgba};
+
+/// How often a second moving colors are drawn again.
+const MOVING_FPS: f64 = 30.0;
+/// The least contrast between an icon and what it is on, where the user's
+/// colors weren't chosen for that background: what WCAG asks of graphics.
+const SEEN: f32 = 3.0;
+/// What SteamVR's drivers draw a device in that is off: nearly black.
+const OFF_AS_DRAWN: Rgb = Rgb(18, 18, 20);
+
+/// How device icons are colored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum IconTint {
+    /// As the driver draws them.
+    Original,
+    /// Recolored to the palette (state colors kept: alerts, errors, off).
+    #[default]
+    Theme,
+    /// Recolored to one custom color (state colors kept).
+    Custom,
+    /// Recolored to a custom gradient, which can move (state colors kept).
+    Gradient,
+    /// Recolored to the palette's color for the device's role, such as the
+    /// left controller (state colors kept).
+    Role,
+}
+
+/// The device icons' look.  The colors count wherever devices are listed with
+/// their icons; size and spacing are the status window's.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IconSkin {
+    /// Icon height in points.
+    pub size: f32,
+    /// Space between icons in points.
+    pub spacing: f32,
+    /// Coloring.
+    pub tint: IconTint,
+    /// Custom tint color.
+    pub color: Rgba8,
+    /// Custom gradient, across each icon.
+    pub gradient: Gradient,
+    /// Blink while a device searches for tracking.
+    pub blink: bool,
+    /// How the icons of connected devices move.
+    pub animation: IconAnimation,
+    /// Rounds a second, 1 is normal.
+    pub animation_speed: f32,
+    /// How far they move, 0 to 1.
+    pub animation_strength: f32,
+    /// One after another across the row, instead of all at once.
+    pub animation_wave: bool,
+}
+
+/// How the device icons move.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum IconAnimation {
+    /// They don't.
+    #[default]
+    Still,
+    /// They fade a little and come back.
+    Breathe,
+    /// They grow a little and shrink back.
+    Pulse,
+    /// They hop up and down.
+    Bob,
+    /// They rock from side to side.
+    Sway,
+}
+
+impl IconAnimation {
+    /// Name for people.
+    pub const fn label(self) -> &'static str {
+        match self {
+            IconAnimation::Still => "Still",
+            IconAnimation::Breathe => "Breathe",
+            IconAnimation::Pulse => "Pulse",
+            IconAnimation::Bob => "Bob",
+            IconAnimation::Sway => "Sway",
+        }
+    }
+}
+
+/// Where an icon is in its movement at one moment.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IconMotion {
+    /// Opacity, 1 is whole.
+    pub alpha: f32,
+    /// Size, 1 is normal.
+    pub scale: f32,
+    /// Upward shift, in parts of the icon's size.
+    pub lift: f32,
+    /// Turn in radians, clockwise.
+    pub angle: f32,
+}
+
+impl IconMotion {
+    /// At rest.
+    pub const STILL: IconMotion = IconMotion {
+        alpha: 1.0,
+        scale: 1.0,
+        lift: 0.0,
+        angle: 0.0,
+    };
+}
+
+impl IconSkin {
+    /// What [`Self::animation_speed`] can be.
+    pub const ANIMATION_SPEED: RangeInclusive<f32> = 0.25..=3.0;
+
+    /// Whether the icons of connected devices move at all.
+    pub fn moves(&self) -> bool {
+        self.animation != IconAnimation::Still && self.strength() > 0.0
+    }
+
+    /// [`Self::animation_strength`] within its limits.
+    fn strength(&self) -> f32 {
+        if self.animation_strength.is_finite() {
+            self.animation_strength.clamp(0.0, 1.0)
+        } else {
+            0.5
+        }
+    }
+
+    /// The movement of the icon in place `slot` of the row (0 for the first)
+    /// at the time `now` in seconds.
+    pub fn motion(&self, now: f64, slot: f32) -> IconMotion {
+        let strength = self.strength();
+        let speed = if self.animation_speed.is_finite() {
+            self.animation_speed
+                .clamp(*Self::ANIMATION_SPEED.start(), *Self::ANIMATION_SPEED.end())
+        } else {
+            1.0
+        };
+        // One round every two seconds at the normal speed; in a wave, each
+        // icon a little after the one before.
+        let delay = if self.animation_wave {
+            f64::from(slot) * 0.12
+        } else {
+            0.0
+        };
+        let phase =
+            ((now * f64::from(speed) * 0.5 - delay).rem_euclid(1.0)) as f32 * std::f32::consts::TAU;
+        // 0 at rest, 1 at the far end, and smooth at both.
+        let swing = 0.5 - 0.5 * phase.cos();
+        let mut motion = IconMotion::STILL;
+        match self.animation {
+            IconAnimation::Still => {}
+            IconAnimation::Breathe => motion.alpha = 1.0 - 0.6 * strength * swing,
+            IconAnimation::Pulse => motion.scale = 1.0 + 0.16 * strength * swing,
+            IconAnimation::Bob => motion.lift = 0.14 * strength * swing,
+            IconAnimation::Sway => motion.angle = 0.3 * strength * phase.sin(),
+        }
+        motion
+    }
+}
+
+impl Default for IconSkin {
+    fn default() -> Self {
+        let s = Swatches::COASTAL;
+        IconSkin {
+            // SteamVR's size; the spacing makes a row of six as wide as its.
+            size: 32.0,
+            spacing: 13.0,
+            tint: IconTint::Theme,
+            color: Rgba8::rgb(s.slate),
+            gradient: Gradient {
+                stops: vec![Rgba8::rgb(s.slate), Rgba8::rgb(s.sky)],
+                angle: 35.0,
+                ..Gradient::default()
+            },
+            blink: true,
+            animation: IconAnimation::Still,
+            animation_speed: 1.0,
+            animation_strength: 0.5,
+            animation_wave: true,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Colors
+
+/// What icons are painted on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Ground {
+    /// Its color, or the average of its colors.
+    pub back: Color32,
+    /// Whether it counts as dark.
+    pub on_dark: bool,
+}
+
+impl Ground {
+    /// A ground of one color.
+    pub fn of(back: Color32) -> Self {
+        Ground {
+            back,
+            on_dark: rgb(back).luminance() <= 0.3,
+        }
+    }
+
+    /// `color`, changed as far as it has to be to read well here.
+    pub fn readable(&self, color: Color32) -> Color32 {
+        c(ensure_contrast(rgb(color), rgb(self.back), 4.0))
+    }
+
+    /// `color` as it looks here, lighter on a dark ground and darker on a
+    /// light one as far as an icon needs it to be seen.  All colors end up on
+    /// the same side of the ground's, so those between two of them are seen
+    /// as well.
+    fn seen(&self, color: Rgba8) -> Rgba8 {
+        let opaque = color.alpha(1.0).color32();
+        let color = rgb(mix(self.back, opaque, f32::from(color.0[3]) / 255.0));
+        let back = rgb(self.back);
+        let stands_out = |color: &Rgb| {
+            (color.luminance() > back.luminance()) == self.on_dark
+                && contrast_ratio(*color, back) >= SEEN
+        };
+        let step = |i: u8| {
+            let amount = f32::from(i) / 50.0;
+            if self.on_dark {
+                color.tint(amount)
+            } else {
+                color.shade(amount)
+            }
+        };
+        Rgba8::rgb(
+            (0..50)
+                .map(step)
+                .find(stands_out)
+                .unwrap_or_else(|| step(50)),
+        )
+    }
+}
+
+/// The colors of device icons on one ground at one moment.
+pub struct IconColors<'a> {
+    skin: Cow<'a, IconSkin>,
+    ground: Ground,
+    /// The theme's color for them.
+    theme: Color32,
+    /// The color of those that are off.
+    off: Color32,
+    /// Whether one that is off has that color even where icons stay as their
+    /// drivers drew them.
+    off_always: bool,
+    /// The colors of warnings and of errors.
+    warn: Color32,
+    bad: Color32,
+    /// Whether the gradient flows.
+    flows: bool,
+    /// Colors along the gradient, when the icons have one.
+    ramp: Vec<Color32>,
+}
+
+/// What an icon is recolored to: one color, or colors from one end of the
+/// gradient's direction to the other.
+#[derive(Debug)]
+pub struct Tint<'a> {
+    colors: Cow<'a, [Color32]>,
+    gradient: &'a Gradient,
+    flows: bool,
+}
+
+impl<'a> IconColors<'a> {
+    /// The colors as the user chose them, for the ground they were chosen
+    /// for: the status window's.  `now` is in seconds, for colors that move;
+    /// without it they stand still.
+    pub fn new(
+        palette: &Palette,
+        skin: &'a IconSkin,
+        ground: Ground,
+        now: Option<f64>,
+    ) -> Self {
+        Self::with(palette, Cow::Borrowed(skin), ground, now)
+    }
+
+    /// The same colors for another ground, such as a card: they are changed
+    /// as far as it takes to see the icons there, those of warnings and
+    /// errors too.  Icons as their drivers drew them stay so, except that of
+    /// a device that is off: drivers draw it nearly black, and on a dark card
+    /// its place would look empty.
+    pub fn adapted(
+        palette: &Palette,
+        skin: &IconSkin,
+        ground: Ground,
+        now: Option<f64>,
+    ) -> Self {
+        let mut skin = skin.clone();
+        skin.color = ground.seen(skin.color);
+        for stop in &mut skin.gradient.stops {
+            *stop = ground.seen(*stop);
+        }
+        let mut colors = Self::with(palette, Cow::Owned(skin), ground, now);
+        for color in [
+            &mut colors.theme,
+            &mut colors.off,
+            &mut colors.warn,
+            &mut colors.bad,
+        ] {
+            *color = ground.seen(Rgba8::rgb(rgb(*color))).color32();
+        }
+        colors.off_always = contrast_ratio(OFF_AS_DRAWN, rgb(ground.back)) < SEEN;
+        colors
+    }
+
+    fn with(
+        palette: &Palette,
+        skin: Cow<'a, IconSkin>,
+        ground: Ground,
+        now: Option<f64>,
+    ) -> Self {
+        let gradient = &skin.gradient;
+        let ramp = match skin.tint {
+            IconTint::Gradient => {
+                gradient.ramp((now.unwrap_or(0.0) * MOVING_FPS).floor() / MOVING_FPS)
+            }
+            _ => Vec::new(),
+        };
+        let flows = skin.tint == IconTint::Gradient
+            && now.is_some()
+            && gradient.animate
+            && gradient.stops.len() > 1;
+        // Follows the ground, not the app's light or dark mode, so icons
+        // stay visible on any status window.
+        let theme = c(if ground.on_dark {
+            palette.swatches.sky
+        } else {
+            palette.swatches.slate
+        });
+        let off = Color32::from_gray(if ground.on_dark { 120 } else { 150 });
+        IconColors {
+            skin,
+            ground,
+            theme,
+            off,
+            off_always: false,
+            warn: palette.warn,
+            bad: palette.bad,
+            flows,
+            ramp,
+        }
+    }
+
+    /// How long these colors last, when they move.
+    pub fn repaint_after(&self) -> Option<Duration> {
+        self.flows.then(|| Duration::from_secs_f64(1.0 / MOVING_FPS))
+    }
+
+    /// What to recolor an icon in `state` to; `None` leaves it as its driver
+    /// drew it.  `role` is the color of the device's role.  Warnings, errors
+    /// and "off" keep their own colors.
+    pub fn tint(&self, state: IconState, role: Color32) -> Option<Tint<'_>> {
+        let one = |color: Color32| Cow::Owned(vec![color]);
+        let base = match self.skin.tint {
+            IconTint::Original if state == IconState::Off && self.off_always => one(self.off),
+            IconTint::Original => return None,
+            IconTint::Gradient => Cow::Borrowed(self.ramp.as_slice()),
+            IconTint::Custom => one(self.skin.color.color32()),
+            IconTint::Role => one(self.ground.readable(role)),
+            IconTint::Theme => one(self.theme),
+        };
+        let colors = match state {
+            IconState::Ready | IconState::Searching => base,
+            IconState::ReadyAlert
+            | IconState::SearchingAlert
+            | IconState::ReadyLow
+            | IconState::StandbyAlert => one(self.warn),
+            IconState::NotReady => one(self.bad),
+            IconState::Standby => Cow::Owned(
+                base.iter()
+                    .map(|color| mix(*color, self.off, 0.55))
+                    .collect(),
+            ),
+            IconState::Off => one(self.off),
+        };
+        Some(Tint {
+            colors,
+            gradient: &self.skin.gradient,
+            flows: self.flows,
+        })
+    }
+
+    /// The color of a glyph that stands in for a device's icon: the icon's,
+    /// or the middle of its gradient; the role's where icons keep the colors
+    /// of their drivers.
+    pub fn glyph(&self, state: IconState, role: Color32) -> Color32 {
+        if self.skin.tint == IconTint::Original {
+            return role;
+        }
+        let tint = self.tint(state, role);
+        tint.and_then(|tint| tint.colors.get(tint.colors.len() / 2).copied())
+            .unwrap_or(role)
+    }
+}
+
+impl Tint<'_> {
+    /// Tells tints apart: an icon in the same one needs no painting.
+    pub fn key(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        self.colors.hash(&mut hasher);
+        if self.colors.len() > 1 {
+            self.gradient.angle.to_bits().hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
+    /// Whether it is another one soon: a gradient that moves.
+    pub fn is_moving(&self) -> bool {
+        self.flows && self.colors.len() > 1
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Icons
+
+/// A pixel of an icon apart from its color.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Shade {
+    /// How light it is: 0 is black, 1 the icon's main color, 2 white.
+    level: f32,
+    alpha: u8,
+}
+
+impl Shade {
+    fn colored(self, color: Color32) -> Color32 {
+        let channel = |v: u8| {
+            let v = v as f32;
+            let shaded = if self.level <= 1.0 {
+                v * self.level
+            } else {
+                v + (255.0 - v) * (self.level - 1.0)
+            };
+            shaded.round() as u8
+        };
+        let [r, g, b, a] = color.to_srgba_unmultiplied();
+        Color32::from_rgba_unmultiplied(
+            channel(r),
+            channel(g),
+            channel(b),
+            (self.alpha as u32 * a as u32 / 255) as u8,
+        )
+    }
+}
+
+/// Take the color out of an icon: its dominant shade becomes the main color,
+/// so darker details stay darker and lighter ones (LEDs, badges) stay light
+/// in any other color, and the drawing keeps its shape.
+fn shades(pixels: &[u8]) -> Vec<Shade> {
+    let lum =
+        |p: &[u8]| (0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32) / 255.0;
+    let mut solid: Vec<f32> = pixels
+        .chunks_exact(4)
+        .filter(|p| p[3] > 160)
+        .map(lum)
+        .collect();
+    let dominant = if solid.is_empty() {
+        1.0
+    } else {
+        let mid = solid.len() / 2;
+        solid.select_nth_unstable_by(mid, f32::total_cmp);
+        solid[mid].max(0.05)
+    };
+    let level = |p: &[u8]| {
+        let f = lum(p) / dominant;
+        if f <= 1.0 {
+            f
+        } else {
+            1.0 + ((f - 1.0) / (1.0 / dominant - 1.0).max(1e-3)).min(1.0)
+        }
+    };
+    pixels
+        .chunks_exact(4)
+        .map(|p| Shade {
+            level: level(p),
+            alpha: p[3],
+        })
+        .collect()
+}
+
+/// Color an icon of `size` pixels.
+fn recolor(shades: &[Shade], size: [usize; 2], tint: &Tint<'_>) -> ColorImage {
+    let pixels = match tint.colors.as_ref() {
+        [] => vec![Color32::TRANSPARENT; shades.len()],
+        [color] => shades.iter().map(|s| s.colored(*color)).collect(),
+        ramp => {
+            let position = tint.gradient.along();
+            let last = (ramp.len() - 1) as f32;
+            let at = |i: usize| {
+                let p = [
+                    ((i % size[0]) as f32 + 0.5) / size[0] as f32,
+                    ((i / size[0]) as f32 + 0.5) / size[1] as f32,
+                ];
+                ramp[(position(p).clamp(0.0, 1.0) * last).round() as usize]
+            };
+            shades
+                .iter()
+                .enumerate()
+                .map(|(i, s)| {
+                    if s.alpha == 0 {
+                        Color32::TRANSPARENT
+                    } else {
+                        s.colored(at(i))
+                    }
+                })
+                .collect()
+        }
+    };
+    ColorImage { size, pixels }
+}
+
+/// An icon that can be painted in other colors.
+pub struct IconArt {
+    drawn: ColorImage,
+    shades: Vec<Shade>,
+}
+
+impl IconArt {
+    /// From the driver's picture.
+    pub fn new(picture: &Rgba) -> Self {
+        let size = [picture.width as usize, picture.height as usize];
+        IconArt {
+            drawn: ColorImage::from_rgba_unmultiplied(size, &picture.pixels),
+            shades: shades(&picture.pixels),
+        }
+    }
+
+    /// Width and height in pixels.
+    pub fn size(&self) -> [usize; 2] {
+        self.drawn.size
+    }
+
+    /// In the colors of `tint`; without one, as the driver drew it.
+    pub fn painted(&self, tint: Option<&Tint<'_>>) -> ColorImage {
+        match tint {
+            Some(tint) => recolor(&self.shades, self.drawn.size, tint),
+            None => self.drawn.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use openvrx_brand::color::Mode;
+
+    use super::*;
+
+    /// A white ground.
+    fn white() -> Ground {
+        Ground {
+            back: Color32::WHITE,
+            on_dark: false,
+        }
+    }
+
+    /// Three body pixels of SteamVR's green, one white LED, one clear.
+    const GREEN: [u8; 20] = [
+        133, 183, 23, 255, 133, 183, 23, 255, 133, 183, 23, 255, 255, 255, 255, 255, 0, 0, 0, 0,
+    ];
+
+    #[test]
+    fn icons_move_only_when_asked_and_come_back() {
+        let still = IconSkin::default();
+        assert_eq!(still.motion(0.7, 2.0), IconMotion::STILL);
+        let bob = IconSkin {
+            animation: IconAnimation::Bob,
+            animation_strength: 1.0,
+            animation_wave: false,
+            ..IconSkin::default()
+        };
+        // A round takes two seconds at the normal speed.
+        assert!(bob.motion(0.0, 0.0).lift.abs() < 1e-6);
+        assert!((bob.motion(1.0, 0.0).lift - 0.14).abs() < 1e-5);
+        assert!(bob.motion(2.0, 0.0).lift.abs() < 1e-5);
+        assert_eq!(
+            bob.motion(1.0, 0.0),
+            bob.motion(1.0, 5.0),
+            "without a wave all move together"
+        );
+        let wave = IconSkin {
+            animation_wave: true,
+            ..bob.clone()
+        };
+        assert_ne!(wave.motion(1.0, 0.0), wave.motion(1.0, 1.0));
+        let weak = IconSkin {
+            animation_strength: 0.0,
+            ..bob.clone()
+        };
+        assert!(bob.moves() && !still.moves() && !weak.moves());
+        assert_eq!(weak.motion(1.0, 0.0), IconMotion::STILL);
+        let wild = IconSkin {
+            animation: IconAnimation::Pulse,
+            animation_speed: f32::NAN,
+            animation_strength: 9.0,
+            ..IconSkin::default()
+        };
+        assert!((1.0..=1.16 + 1e-6).contains(&wild.motion(0.5, 0.0).scale));
+    }
+
+    #[test]
+    fn recoloring_keeps_the_drawing() {
+        let slate = Color32::from_rgb(109, 146, 155);
+        let tint = Tint {
+            colors: Cow::Owned(vec![slate]),
+            gradient: &Gradient::default(),
+            flows: false,
+        };
+        let art = IconArt::new(&Rgba {
+            width: 5,
+            height: 1,
+            pixels: GREEN.to_vec(),
+        });
+        let image = art.painted(Some(&tint));
+        assert_eq!(
+            image.pixels[0], slate,
+            "the dominant color becomes the tint"
+        );
+        assert!(
+            image.pixels[3].r() > 230 && image.pixels[3].g() > 230,
+            "the LED stays light: {:?}",
+            image.pixels[3]
+        );
+        assert_eq!(image.pixels[4], Color32::TRANSPARENT);
+        assert_eq!(
+            art.painted(None).pixels[0],
+            Color32::from_rgb(133, 183, 23),
+            "as drawn"
+        );
+    }
+
+    #[test]
+    fn gradients_run_across_each_icon_and_leave_warnings_alone() {
+        let palette = Palette::new(Swatches::COASTAL, Mode::Light);
+        let (red, blue) = (Rgba8([255, 0, 0, 255]), Rgba8([0, 0, 255, 255]));
+        let gradient = Gradient {
+            stops: vec![red, blue],
+            angle: 0.0,
+            animate: false,
+            speed: 1.0,
+        };
+        let mut skin = IconSkin {
+            tint: IconTint::Gradient,
+            gradient,
+            ..IconSkin::default()
+        };
+        let white = shades(&[255u8; 4 * 64]);
+        let row = |skin: &IconSkin, state, now| {
+            let colors = IconColors::new(&palette, skin, self::white(), Some(now));
+            recolor(&white, [64, 1], &colors.tint(state, palette.hmd).unwrap()).pixels
+        };
+        let still = row(&skin, IconState::Ready, 0.0);
+        assert!(
+            still[0].r() > 250 && still[63].b() > 250,
+            "{:?} … {:?}",
+            still[0],
+            still[63]
+        );
+        assert!(
+            still
+                .windows(2)
+                .all(|w| w[1].b() >= w[0].b() && w[1].r() <= w[0].r()),
+            "red fades to blue from left to right"
+        );
+        assert_eq!(
+            row(&skin, IconState::Ready, 1.0),
+            still,
+            "colors that don't move"
+        );
+        assert_eq!(row(&skin, IconState::ReadyLow, 0.0), vec![palette.warn; 64]);
+        assert!(IconColors::new(&palette, &skin, self::white(), Some(0.0))
+            .repaint_after()
+            .is_none());
+
+        skin.gradient.animate = true;
+        assert_ne!(
+            row(&skin, IconState::Ready, 1.0),
+            row(&skin, IconState::Ready, 2.0),
+            "moving colors"
+        );
+        let colors = IconColors::new(&palette, &skin, self::white(), Some(0.0));
+        assert!(colors.repaint_after().is_some());
+        assert!(colors
+            .tint(IconState::Ready, palette.hmd)
+            .unwrap()
+            .is_moving());
+        assert!(
+            !colors
+                .tint(IconState::ReadyLow, palette.hmd)
+                .unwrap()
+                .is_moving(),
+            "a warning stands still"
+        );
+        let still = IconColors::new(&palette, &skin, self::white(), None);
+        assert!(still.repaint_after().is_none(), "no time, no movement");
+        assert!(!still
+            .tint(IconState::Ready, palette.hmd)
+            .unwrap()
+            .is_moving());
+    }
+
+    #[test]
+    fn original_colors_leave_the_drivers_art_as_drawn() {
+        let palette = Palette::new(Swatches::COASTAL, Mode::Light);
+        let skin = IconSkin {
+            tint: IconTint::Original,
+            ..IconSkin::default()
+        };
+        for colors in [
+            IconColors::new(&palette, &skin, white(), None),
+            IconColors::adapted(&palette, &skin, white(), None),
+        ] {
+            assert!(colors.tint(IconState::Ready, palette.hmd).is_none());
+            assert_eq!(colors.glyph(IconState::Ready, palette.hmd), palette.hmd);
+        }
+        let theme = IconSkin {
+            tint: IconTint::Theme,
+            ..IconSkin::default()
+        };
+        let colors = IconColors::new(&palette, &theme, white(), None);
+        assert_eq!(
+            colors
+                .tint(IconState::Ready, palette.hmd)
+                .unwrap()
+                .colors
+                .as_ref(),
+            [c(palette.swatches.slate)]
+        );
+        assert_eq!(
+            colors.glyph(IconState::Ready, palette.hmd),
+            c(palette.swatches.slate)
+        );
+    }
+
+    #[test]
+    fn a_device_that_is_off_is_seen_on_dark_cards_as_well() {
+        let palette = Palette::new(Swatches::COASTAL, Mode::Dark);
+        let skin = IconSkin {
+            tint: IconTint::Original,
+            ..IconSkin::default()
+        };
+        let art = IconArt::new(&Rgba {
+            width: 1,
+            height: 1,
+            pixels: vec![18, 18, 20, 255],
+        });
+        let as_drawn = Color32::from_rgb(18, 18, 20);
+        let off = |colors: &IconColors| {
+            art.painted(colors.tint(IconState::Off, palette.hmd).as_ref())
+                .pixels[0]
+        };
+        // The dashboard's rows, and Night tide's cards.
+        for back in [
+            Color32::from_rgb(23, 29, 37),
+            Color32::from_rgb(54, 66, 67),
+        ] {
+            let colors = IconColors::adapted(&palette, &skin, Ground::of(back), None);
+            let contrast = contrast_ratio(rgb(off(&colors)), rgb(back));
+            assert!(contrast >= SEEN - 0.1, "on {back:?}: {contrast:.2}");
+            for state in IconState::ALL {
+                let drawn = colors.tint(state, palette.hmd).is_none();
+                assert_eq!(drawn, state != IconState::Off, "{state:?}");
+            }
+            let status_window = IconColors::new(&palette, &skin, Ground::of(back), None);
+            assert_eq!(off(&status_window), as_drawn, "the user's own choice");
+        }
+        let light = IconColors::adapted(&palette, &skin, white(), None);
+        assert_eq!(off(&light), as_drawn);
+    }
+
+    #[test]
+    fn icons_can_show_the_color_of_the_devices_role() {
+        let palette = Palette::new(Swatches::COASTAL, Mode::Light);
+        let skin = IconSkin {
+            tint: IconTint::Role,
+            ..IconSkin::default()
+        };
+        let colors = IconColors::new(&palette, &skin, white(), None);
+        let color = |state, role: Rgb| colors.tint(state, c(role)).unwrap().colors[0];
+        let (blue, pale) = (Rgb(20, 60, 160), Rgb(250, 240, 200));
+        assert_eq!(color(IconState::Ready, blue), c(blue));
+        assert_ne!(
+            color(IconState::Ready, pale),
+            c(pale),
+            "a color that can't be seen on the background is changed"
+        );
+        assert_eq!(color(IconState::ReadyLow, blue), palette.warn);
+    }
+
+    #[test]
+    fn colors_chosen_for_another_background_are_seen_on_this_one() {
+        // Black to white and see-through: some of it is lost on any ground.
+        let stops = vec![
+            Rgba8([0, 0, 0, 255]),
+            Rgba8([255; 4]),
+            Rgba8([255, 0, 128, 40]),
+            Rgba8([128, 128, 128, 255]),
+        ];
+        let gradient = Gradient {
+            stops: stops.clone(),
+            animate: true,
+            ..Gradient::default()
+        };
+        for mode in [Mode::Light, Mode::Dark] {
+            let palette = Palette::new(Swatches::COASTAL, mode);
+            for gray in [0, 24, 60, 110, 148, 149, 200, 255] {
+                let ground = Ground::of(Color32::from_gray(gray));
+                let check = |skin: &IconSkin| {
+                    let colors = IconColors::adapted(&palette, skin, ground, Some(3.0));
+                    let tint = |state| colors.tint(state, palette.hmd).unwrap().colors.into_owned();
+                    for color in IconState::ALL.into_iter().flat_map(tint) {
+                        assert_eq!(color.a(), 255);
+                        let contrast = contrast_ratio(rgb(color), rgb(ground.back));
+                        assert!(
+                            contrast >= SEEN - 0.1,
+                            "{color:?} on {gray} with {:?}: {contrast:.2}",
+                            skin.tint
+                        );
+                    }
+                };
+                check(&IconSkin {
+                    tint: IconTint::Gradient,
+                    gradient: gradient.clone(),
+                    ..IconSkin::default()
+                });
+                check(&IconSkin {
+                    tint: IconTint::Theme,
+                    ..IconSkin::default()
+                });
+                for color in &stops {
+                    check(&IconSkin {
+                        tint: IconTint::Custom,
+                        color: *color,
+                        ..IconSkin::default()
+                    });
+                }
+            }
+        }
+        // What can be seen stays exactly as it was chosen.
+        let palette = Palette::new(Swatches::COASTAL, Mode::Light);
+        let pink = Rgba8([200, 0, 100, 255]);
+        let skin = IconSkin {
+            tint: IconTint::Custom,
+            color: pink,
+            ..IconSkin::default()
+        };
+        let colors = IconColors::adapted(&palette, &skin, white(), None);
+        assert_eq!(
+            colors
+                .tint(IconState::Ready, palette.hmd)
+                .unwrap()
+                .colors
+                .as_ref(),
+            [pink.color32()]
+        );
+    }
+
+    #[test]
+    fn tints_are_told_apart() {
+        let palette = Palette::new(Swatches::COASTAL, Mode::Light);
+        let skin = IconSkin {
+            tint: IconTint::Gradient,
+            ..IconSkin::default()
+        };
+        let turned = IconSkin {
+            gradient: Gradient {
+                angle: 200.0,
+                ..skin.gradient.clone()
+            },
+            ..skin.clone()
+        };
+        let key = |skin: &IconSkin, state| {
+            IconColors::new(&palette, skin, white(), None)
+                .tint(state, palette.hmd)
+                .unwrap()
+                .key()
+        };
+        assert_eq!(
+            key(&skin, IconState::Ready),
+            key(&skin, IconState::Searching)
+        );
+        assert_ne!(key(&skin, IconState::Ready), key(&skin, IconState::Off));
+        assert_ne!(key(&skin, IconState::Ready), key(&turned, IconState::Ready));
+        assert_eq!(
+            key(&skin, IconState::Off),
+            key(&turned, IconState::Off),
+            "one color has no direction"
+        );
+    }
+}

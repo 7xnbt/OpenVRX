@@ -1,0 +1,42 @@
+[package]
+name = "openvrx-brand"
+description = "OpenVRX brand system: logo geometry and rasterizer, palette, typography, motion and the shared egui widgets."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+name = "openvrx_brand"
+
+[[bin]]
+name = "openvrx-brandgen"
+path = "src/bin/brandgen.rs"
+required-features = ["png"]
+
+[features]
+default = ["egui"]
+# Theme, fonts, motion helpers and widgets for egui front-ends.
+egui = ["dep:egui", "dep:egui-phosphor", "dep:ab_glyph", "dep:windows"]
+# PNG/ICO encoding (asset generation, executable icons).
+png = ["dep:png"]
+# Windows `.res` writer for build scripts: icon, version info, manifest.
+winres = ["png"]
+
+[dependencies]
+serde.workspace = true
+egui = { workspace = true, optional = true }
+egui-phosphor = { version = "0.9", optional = true, default-features = false, features = ["regular"] }
+png = { version = "0.18", optional = true }
+# egui's own font parser, to check a font before egui gets it.
+ab_glyph = { version = "0.2", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+# Fonts by name.
+windows = { workspace = true, optional = true, features = ["Win32_Foundation", "Win32_Graphics_DirectWrite"] }
+
+[dev-dependencies]
+toml.workspace = true

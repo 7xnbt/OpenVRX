@@ -1,0 +1,21 @@
+[package]
+name = "openvrx-tracking"
+description = "Tracking filters, sensor fusion, pose prediction, quality metrics and benchmarks."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+name = "openvrx_tracking"
+
+[dependencies]
+openvrx-core.workspace = true
+glam.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true

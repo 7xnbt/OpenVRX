@@ -1,0 +1,193 @@
+//! The groups about colors.
+
+use egui::{Layout, RichText, Ui};
+use openvrx_brand::color::{Mode, Swatches};
+use openvrx_brand::look::{Look, RoleColors, StatusColors};
+use openvrx_brand::theme::{font, palette, Palette, Tone};
+use openvrx_brand::widgets::{self, Btn};
+use openvrx_brand::{icons, metrics};
+
+use super::{editors, PageCtx};
+use crate::platform;
+use crate::prefs::{AutoMode, Follow, Prefs, TimeOfDay};
+
+// ---------------------------------------------------------------------------
+// Light and dark
+
+pub fn reset_mode(prefs: &mut Prefs) {
+    prefs.auto_mode = AutoMode::default();
+    prefs.set_look(Look { mode: Look::default().mode, ..prefs.look.clone() });
+}
+
+pub fn show_mode(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
+    widgets::setting_row(ui, "Appearance", "", |ui| {
+        let mut mode = ctx.prefs.look.mode;
+        if widgets::segmented(ui, "mode", &mut mode, &[(Mode::Light, "Light"), (Mode::Dark, "Dark")]).changed() {
+            ctx.prefs.choose_mode(mode);
+        }
+    });
+    let auto = &mut ctx.prefs.auto_mode;
+    widgets::setting_row(ui, "Change by itself", "Choosing light or dark above turns this off", |ui| {
+        ui.add_enabled_ui(platform::AUTO_MODE_SUPPORTED, |ui| {
+            let options = Follow::ALL.map(|follow| (follow, follow.label()));
+            widgets::segmented(ui, "follow", &mut auto.follow, &options);
+        });
+    });
+    match auto.follow {
+        Follow::Off => {}
+        Follow::Windows => {
+            if platform::system_mode().is_none() {
+                widgets::callout(ui, icons::WARNING, Tone::Warn, "Windows doesn't say whether apps should be light or dark, so nothing changes.");
+            }
+        }
+        Follow::Schedule => {
+            time_row(ui, "Light from", &mut auto.light_from);
+            time_row(ui, "Dark from", &mut auto.dark_from);
+            if auto.light_from == auto.dark_from {
+                widgets::callout(ui, icons::INFO, Tone::Info, "Both are the same time, so nothing changes.");
+            }
+        }
+    }
+}
+
+/// A time of day in steps of a quarter of an hour.
+fn time_row(ui: &mut Ui, title: &str, time: &mut TimeOfDay) {
+    const STEP: i32 = 15;
+    widgets::setting_row(ui, title, "", |ui| {
+        widgets::control_line(ui, |ui| {
+            if widgets::icon_button(ui, icons::PLUS, "Later").clicked() {
+                *time = time.moved(STEP);
+            }
+            ui.label(RichText::new(time.to_string()).font(font::semibold(14.0)).color(palette().text_strong));
+            if widgets::icon_button(ui, icons::MINUS, "Earlier").clicked() {
+                *time = time.moved(-STEP);
+            }
+        });
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Accent
+
+pub fn reset_accent(prefs: &mut Prefs) {
+    prefs.look.accent = None;
+}
+
+pub fn show_accent(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
+    let look = &mut ctx.prefs.look;
+    let automatic = match look.mode {
+        Mode::Light => look.swatches.slate,
+        Mode::Dark => look.swatches.sky,
+    };
+    let detail = "Automatic: the palette's slate, or its sky in dark mode. It is changed a little where it couldn't be seen.";
+    editors::optional_color(ui, "Accent", detail, &mut look.accent, automatic);
+    // What it looks like in use; neither can be clicked.
+    let p = Palette::of(look);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Looks like").font(font::regular(12.5)).color(p.text_dim));
+        example_button(ui, &p, "Button");
+        ui.label(RichText::new("a link").color(p.accent_text));
+    });
+}
+
+/// The shape of a button in a palette's accent.
+fn example_button(ui: &mut Ui, p: &Palette, text: &str) {
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font::semibold(13.0), p.accent_ink);
+    let (rect, _) = ui.allocate_exact_size(galley.size() + egui::vec2(24.0, 10.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, metrics::corner(8), p.accent);
+    ui.painter().galley(rect.center() - galley.size() * 0.5, galley, p.accent_ink);
+}
+
+// ---------------------------------------------------------------------------
+// Palette
+
+pub fn reset_palette(prefs: &mut Prefs) {
+    prefs.set_look(Look { swatches: Swatches::COASTAL, ..prefs.look.clone() });
+}
+
+pub fn show_palette(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
+    const ROLES: [&str; 6] = ["warm highlights", "neutral surfaces", "soft accents", "backgrounds", "bright accents", "main accent and text"];
+    let p = palette();
+    let mut swatches = ctx.prefs.look.swatches;
+    for ((name, color), role) in swatches.named_mut().into_iter().zip(ROLES) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(name).font(font::semibold(13.0)).color(p.text_strong));
+            ui.label(RichText::new(role).font(font::regular(12.5)).color(p.text_dim));
+            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| editors::color_field(ui, name, color));
+        });
+    }
+    if swatches != ctx.prefs.look.swatches {
+        // The status window's stock colors come from these.
+        ctx.prefs.set_look(Look { swatches, ..ctx.prefs.look.clone() });
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Status
+
+pub fn reset_status(prefs: &mut Prefs) {
+    prefs.look.status_colors = StatusColors::STANDARD;
+}
+
+pub fn show_status(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
+    let p = palette();
+    let colors = &mut ctx.prefs.look.status_colors;
+    ui.horizontal_wrapped(|ui| {
+        for (name, set, hint) in [
+            ("Standard", StatusColors::STANDARD, "Green, amber, coral and blue"),
+            (
+                "Safe for color-blind people",
+                StatusColors::COLOR_BLIND_SAFE,
+                "Turquoise, yellow, dark red and violet, which also differ in brightness",
+            ),
+        ] {
+            let used = *colors == set;
+            let button = if used { Btn::secondary(name).icon(icons::CHECK) } else { Btn::secondary(name) };
+            if ui.add(button.small()).on_hover_text(hint).clicked() {
+                *colors = set;
+            }
+        }
+    });
+    ui.add_space(4.0);
+    for (name, meaning, color, shown) in [
+        ("Good", "connected, tracking", &mut colors.ok, p.ok),
+        ("Attention", "low battery, tracking lost", &mut colors.warn, p.warn),
+        ("Wrong", "errors", &mut colors.bad, p.bad),
+        ("Information", "everything else worth knowing", &mut colors.info, p.info),
+    ] {
+        ui.horizontal(|ui| {
+            // As it is used, which can be a little darker or lighter.
+            ui.label(RichText::new(icons::CIRCLE).font(font::icon(12.0)).color(shown));
+            ui.label(RichText::new(name).font(font::semibold(13.0)).color(shown));
+            ui.label(RichText::new(meaning).font(font::regular(12.5)).color(p.text_dim));
+            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| editors::color_field(ui, name, color));
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Devices
+
+pub fn reset_devices(prefs: &mut Prefs) {
+    prefs.look.role_colors = RoleColors::default();
+}
+
+pub fn show_devices(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
+    let look = &mut ctx.prefs.look;
+    let stock = Palette::of(&Look { role_colors: RoleColors::default(), ..look.clone() });
+    let roles = &mut look.role_colors;
+    for (name, color, automatic) in [
+        ("Headset", &mut roles.headset, stock.hmd),
+        ("Left controller", &mut roles.left, stock.left),
+        ("Right controller", &mut roles.right, stock.right),
+        ("Trackers", &mut roles.tracker, stock.tracker),
+        ("Base stations", &mut roles.station, stock.station),
+    ] {
+        editors::optional_color(ui, name, "", color, openvrx_brand::theme::rgb(automatic));
+    }
+    ui.label(
+        RichText::new("The device icons can have these colors too: Status window → Device icons → By device.")
+            .font(font::regular(12.5))
+            .color(palette().text_dim),
+    );
+}
