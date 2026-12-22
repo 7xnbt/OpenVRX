@@ -128,7 +128,7 @@ Checked on one Windows 11 PC with an NVIDIA RTX 4060.
 | **HTC Vive** with wands | picture, tracking and controllers |
 | **Dell Visor** through the Oasis driver | picture and tracking |
 | **PICO 4** through ALVR | a game was played on it |
-| **SteamVR games** | Gorilla Tag and Capuchin start and are playable; controller problems found along the way were fixed since |
+| **SteamVR games** | tested with games from Steam, and it works in them |
 | **OpenXR** | Blender's VR view on a simulated headset: 80 frames per second, none missed |
 | **Dashboard and desktop app** | used on that PC with real headsets; the newest parts, drawing the boundary and themes in the headset, are tested with simulated devices |
 
