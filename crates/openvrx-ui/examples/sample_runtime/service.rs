@@ -16,6 +16,7 @@ use openvrx_core::time::Timestamp;
 use openvrx_ipc::server::{ServerHub, Service};
 use openvrx_ipc::session::{AppApi, AppKind};
 use openvrx_ipc::shared::SessionState;
+use openvrx_ipc::switching::{ClosingStep, WaitingStart};
 use openvrx_ipc::status::{ApplicationEntry, ApplicationSource, CompositorStatus, RefreshTiming, SessionSummary};
 use openvrx_ipc::{BenchmarkLine, NativeDriverSummary, ProviderSummary, RuntimeInfo, TimingSample};
 use openvrx_room_setup::RoomSetup;
@@ -32,6 +33,8 @@ pub struct SampleRuntime {
     started: Instant,
     hub: ServerHub,
     state: Mutex<State>,
+    /// The number of the process it says it is.
+    pub process: u32,
     /// Told to end.
     pub ended: tokio::sync::watch::Sender<bool>,
 }
@@ -42,6 +45,8 @@ struct State {
     sessions: Vec<SessionSummary>,
     /// Keys of what was started.
     launched: Vec<String>,
+    /// What waits until the game that runs has quit.
+    waiting: Option<WaitingStart>,
 }
 
 impl SampleRuntime {
@@ -54,8 +59,9 @@ impl SampleRuntime {
             room: toml::to_string(&RoomSetup::default()).expect("the stock room can be written"),
             sessions: if filled { sessions() } else { Vec::new() },
             launched: Vec::new(),
+            waiting: None,
         };
-        SampleRuntime { filled, pictures, started: Instant::now(), hub, state: Mutex::new(state), ended: tokio::sync::watch::channel(false).0 }
+        SampleRuntime { filled, pictures, started: Instant::now(), hub, state: Mutex::new(state), process: 0, ended: tokio::sync::watch::channel(false).0 }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -83,6 +89,7 @@ fn refresh(seq: u64) -> RefreshTiming {
         session: 11,
         fresh: !late,
         missed: u32::from(seq % 811 == 0),
+        mistimed: 0,
         app_cpu_ms: 4.2 + wave * 0.8 + noise * 0.9,
         app_gpu_ms: 7.1 + wave * 1.2 + noise * 1.4 + if seq % 97 == 2 { 9.0 } else { 0.0 },
         compositor_cpu_ms: 0.4 + noise * 0.1,
@@ -260,6 +267,7 @@ impl Service for SampleRuntime {
         RuntimeInfo {
             runtime_name: "Sample".into(),
             build_id: "sample".into(),
+            pid: self.process,
             providers: if self.filled { vec![provider("lighthouse", "lighthouse (SteamVR driver)", 3)] } else { Vec::new() },
             native_drivers: if self.filled { drivers() } else { Vec::new() },
             native_drivers_enabled: true,
@@ -305,10 +313,17 @@ impl Service for SampleRuntime {
         self.state().sessions.clone()
     }
 
+    async fn waiting_start(&self) -> Option<WaitingStart> {
+        self.state().waiting.clone()
+    }
+
     async fn quit_session(&self, session: u32) -> Result<(), String> {
         let mut state = self.state();
         let before = state.sessions.len();
         state.sessions.retain(|s| s.session != session);
+        if !state.sessions.iter().any(|s| s.kind == AppKind::Scene) {
+            state.waiting = None;
+        }
         if state.sessions.len() < before {
             Ok(())
         } else {
@@ -350,8 +365,16 @@ impl Service for SampleRuntime {
         if !key.starts_with("sample.") {
             return Err(format!("no application is called {key}"));
         }
-        self.state().launched.push(key.to_owned());
+        let mut state = self.state();
+        state.launched.push(key.to_owned());
+        // The game that runs stays until somebody quits it.
+        let closing = state.sessions.iter().find(|s| s.kind == AppKind::Scene).map(|s| s.name.clone());
+        state.waiting = closing.map(|closing| WaitingStart { key: key.to_owned(), name: key.to_owned(), closing, step: ClosingStep::Asked });
         Ok(())
+    }
+
+    async fn cancel_launch(&self, key: &str) -> Result<(), String> {
+        self.state().waiting.take_if(|waiting| waiting.key == key).map(|_| ()).ok_or("It isn't being started any more.".into())
     }
 
     async fn show_dashboard(&self, visible: bool) -> Result<(), String> {

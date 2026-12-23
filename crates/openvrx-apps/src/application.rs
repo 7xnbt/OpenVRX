@@ -28,6 +28,8 @@ pub struct Application {
     /// [`AppKind::Scene`] for a world of its own, [`AppKind::Overlay`] for
     /// panels in front of other applications.
     pub kind: AppKind,
+    /// Steam says that it is a game, and not a tool.
+    pub is_game: bool,
     /// The Steam app it belongs to.
     pub steam_id: Option<u32>,
     /// What is started.
@@ -58,6 +60,15 @@ impl Application {
     /// True when a program that calls itself `key` is this application.
     pub fn is_called(&self, key: &str) -> bool {
         self.key == key || self.other_keys.iter().any(|other| other == key)
+    }
+
+    /// True when a process that calls itself `key` and runs `program` is this
+    /// application.  Programs that nobody told a key are called like their
+    /// file, and other files may have the same name.
+    pub fn runs_as(&self, key: &str, program: Option<&Path>) -> bool {
+        let Some(program) = program.filter(|program| program_key(program) == key.to_lowercase()) else { return self.is_called(key) };
+        let is_file = self.program.as_deref().is_some_and(|own| same_path(own, program));
+        is_file || self.is_called(key) && self.working_folder.as_deref().is_some_and(|folder| is_inside(program, folder))
     }
 
     /// What the runtime tells other programs about it.  `auto_launch`: it
@@ -169,6 +180,7 @@ mod tests {
             name: "One".into(),
             source: ApplicationSource::Steam,
             kind: AppKind::Scene,
+            is_game: true,
             steam_id: Some(1),
             program: Some(r"C:\one.exe".into()),
             arguments: "-vr".into(),
@@ -187,5 +199,36 @@ mod tests {
         assert_eq!((entry.executable.as_deref(), entry.image.as_deref()), (Some(r"C:\one.exe"), Some(r"C:\one.jpg")));
         assert_eq!((entry.apis, entry.running, entry.problem.as_deref()), (vec![AppApi::OpenXr], true, Some("broken")));
         assert!(!app.entry(false, false).running);
+    }
+
+    #[test]
+    fn a_program_with_the_same_file_name_elsewhere_is_another_one() {
+        let app = Application {
+            key: "cube.exe".into(),
+            other_keys: Vec::new(),
+            name: "Cube".into(),
+            source: ApplicationSource::User,
+            kind: AppKind::Scene,
+            is_game: false,
+            steam_id: None,
+            program: Some(r"C:\Cube\cube.exe".into()),
+            arguments: String::new(),
+            working_folder: Some(r"C:\Cube".into()),
+            image: None,
+            art: Default::default(),
+            apis: Vec::new(),
+            guess: false,
+            problem: None,
+            notes: Vec::new(),
+            starts_with_steamvr: false,
+        };
+        assert!(app.runs_as("cube.exe", Some(Path::new(r"c:\cube\CUBE.exe"))));
+        assert!(app.runs_as("cube.exe", Some(Path::new(r"C:\Cube\bin\Cube.exe"))));
+        assert!(!app.runs_as("cube.exe", Some(Path::new(r"D:\Old\Cube.exe"))));
+        assert!(app.runs_as("cube.exe", None), "nobody knows better");
+        let app = Application { key: "steam.app.1".into(), ..app };
+        assert!(app.runs_as("steam.app.1", Some(Path::new(r"D:\Launcher.exe"))), "it was told the key");
+        assert!(app.runs_as("cube.exe", Some(Path::new(r"C:\Cube\cube.exe"))), "started by hand");
+        assert!(!app.runs_as("other.exe", Some(Path::new(r"C:\Cube\other.exe"))));
     }
 }

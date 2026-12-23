@@ -15,6 +15,7 @@ use openvrx_config::{CameraConfig, CameraEyes, CameraView};
 use openvrx_ipc::protocol::CameraStatus;
 
 use super::{runtime_required, two_columns, PageCtx};
+use crate::app::{AppAction, WindowKind};
 use crate::backend::Command;
 
 /// The buttons in the page header.
@@ -25,6 +26,10 @@ pub fn header(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     let (text, icon) = if shown { ("Hide in headset", icons::EYE_SLASH) } else { ("Show in headset", icons::VIDEO_CAMERA) };
     if ui.add_enabled(usable, Btn::secondary(text).icon(icon)).clicked() {
         ctx.send(Command::ShowCamera(!shown));
+    }
+    let window = Btn::secondary("Show in a window").icon(icons::MONITOR);
+    if ui.add(window).on_hover_text("On this PC's screen. The camera is on while the window is open.").clicked() {
+        ctx.actions.push(AppAction::Open(WindowKind::Camera));
     }
 }
 
@@ -85,7 +90,8 @@ fn status_card(ui: &mut Ui, camera: Option<&Result<CameraStatus, String>>) {
         let cameras = match status.cameras {
             0 => "Not known yet".to_owned(),
             1 => "One".to_owned(),
-            n => format!("{n}, side by side in each picture"),
+            2 => "Two".to_owned(),
+            n => n.to_string(),
         };
         widgets::kv(ui, "Cameras", cameras);
         if status.streaming && !status.knows_view {
@@ -116,7 +122,9 @@ fn use_card(ui: &mut Ui, camera: &mut CameraConfig) {
             }
         });
         ui.add_space(4.0);
-        widgets::setting_row(ui, "Enable the camera", "Off, nothing turns it on", |ui| widgets::toggle(ui, &mut camera.enabled));
+        widgets::setting_row(ui, "Enable the camera", "Off, nothing turns it on, not even the window on the desktop", |ui| {
+            widgets::toggle(ui, &mut camera.enabled)
+        });
         ui.add_enabled_ui(camera.enabled, |ui| {
             widgets::setting_row(ui, "Double-click the system button", "Shows or hides it; one click still opens the dashboard", |ui| {
                 widgets::toggle(ui, &mut camera.double_click)
@@ -155,7 +163,7 @@ fn look_card(ui: &mut Ui, camera: &mut CameraConfig) {
         ui.add_space(4.0);
         ui.add_enabled_ui(camera.enabled, |ui| {
             let views = [(CameraView::Full, "All around"), (CameraView::Panel, "On a screen")];
-            widgets::setting_row(ui, "Show it", "All around turns with your head, like SteamVR's room view", |ui| {
+            widgets::setting_row(ui, "Show it", "All around, everything is where it really is, like in SteamVR's room view", |ui| {
                 widgets::segmented(ui, "camera-view", &mut camera.view, &views)
             });
             let eyes = [(CameraEyes::Both, "Each its own"), (CameraEyes::Left, "Left camera"), (CameraEyes::Right, "Right camera")];

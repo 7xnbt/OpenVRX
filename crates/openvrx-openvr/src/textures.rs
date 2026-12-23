@@ -22,7 +22,7 @@ use openvrx_client::graphics::{GraphicsDevice, OpenSwapchain, Source, SourceInfo
 use openvrx_client::{ClientError, Session, Swapchain};
 use openvrx_core::display::PixelRect;
 use openvrx_ipc::formats::{self, Format};
-use openvrx_ipc::session::{AppErrorCode, SwapchainRequest};
+use openvrx_ipc::session::{AppErrorCode, SwapchainRequest, FRAME_IMAGES};
 use openvrx_ipc::shared::{ImageRef, LAYER_FLIPPED, LAYER_GAMMA};
 use windows::core::{IUnknown, Interface};
 use windows::Win32::Graphics::Direct3D11::{ID3D11Texture2D, D3D11_TEXTURE2D_DESC};
@@ -477,6 +477,11 @@ impl Default for Canvas {
 }
 
 impl Canvas {
+    /// For what a program draws at every refresh.
+    pub fn for_frames() -> Self {
+        Self { images: FRAME_IMAGES, open: None }
+    }
+
     /// For a picture that is shown once and never changes.
     pub fn still() -> Self {
         Self { images: 1, open: None }

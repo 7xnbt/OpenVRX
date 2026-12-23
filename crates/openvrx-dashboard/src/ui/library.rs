@@ -314,7 +314,7 @@ fn tile(ui: &Ui, state: &State, entry: &ApplicationEntry, rect: Rect, kind: &str
 }
 
 /// While a game starts: its own art across the page, its logo on it, and
-/// how long it has been starting.  The rest of the dashboard stays where it
+/// how long it has been starting, or what it waits for.  The rest of the dashboard stays where it
 /// is, so the user can go elsewhere meanwhile.
 fn launch(ui: &Ui, state: &State, starting: &Starting, page: Rect, act: &mut Vec<Action>) {
     let p = palette();
@@ -343,7 +343,11 @@ fn launch(ui: &Ui, state: &State, starting: &Starting, page: Rect, act: &mut Vec
     let status_y = name_y + 34.0;
     widgets::spinner(ui, pos2(page.left() + 10.0, status_y), 9.0);
     let seconds = starting.since.elapsed().as_secs();
-    let words = if seconds < 2 { "Starting".to_owned() } else { format!("Starting · {seconds} s") };
+    let words = match state.waits_for() {
+        Some(waits) => waits,
+        None if seconds < 2 => "Starting".to_owned(),
+        None => format!("Starting · {seconds} s"),
+    };
     line(ui, pos2(page.left() + 32.0, status_y), Align2::LEFT_CENTER, &words, font::regular(SMALL + 1.0), p.text_dim, page.width() - 40.0);
     if let Some(problem) = entry.and_then(|e| e.notes.first()) {
         line(ui, pos2(page.left(), status_y + 30.0), Align2::LEFT_CENTER, problem, font::regular(SMALL), p.text_dim, page.width() - 8.0);

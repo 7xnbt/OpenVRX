@@ -4,27 +4,30 @@ use std::time::Duration;
 
 use egui::ViewportCommand;
 use openvrx_brand::theme::Tone;
+use openvrx_core::runtime::RuntimeState;
 
+use super::ending::{LONGEST_STOP, LONGEST_STOP_UNASKED};
 use super::{Action, App, RuntimeView, WindowKind};
 use crate::backend::{Command, Conn};
 use crate::daemon::Exit;
 use crate::model::Notice;
 
-/// How long the runtime may take to stop once it was asked to, in seconds.
-/// It puts the base stations to rest and saves the room meanwhile, and ends
-/// itself by force after 20 s (`LONGEST_END` in openvrxd), so this is longer.
-const LONGEST_STOP: f64 = 22.0;
-/// The same for a runtime that couldn't be asked, because it never accepted
-/// a connection.
-const LONGEST_STOP_UNASKED: f64 = 6.0;
+/// After this many seconds, a runtime that was found is there to stay.  One
+/// that ends before belongs to an OpenVRX that was just closed.
+const SETTLED: f64 = 5.0;
 
 impl App {
     pub(super) fn view(&self) -> RuntimeView {
         if self.model.connected() {
-            return if matches!(self.action, Action::Stopping(_) | Action::Restarting(_)) || self.closing.is_some() {
+            return if matches!(self.action, Action::Stopping(_) | Action::Restarting(_)) {
                 RuntimeView::Stopping
-            } else {
+            } else if self.model.state != Some(RuntimeState::Stopping) {
                 RuntimeView::Running
+            } else if self.autostart_pending {
+                // The next one starts as soon as this one has ended.
+                RuntimeView::Starting
+            } else {
+                RuntimeView::Stopping
             };
         }
         match self.action {
@@ -64,6 +67,8 @@ impl App {
     }
 
     pub(super) fn stop_runtime(&mut self, now: f64, restart: bool) {
+        self.autostart_pending = false;
+        self.autostart_again = false;
         if self.model.connected() {
             self.ask_to_stop(now);
         }
@@ -79,8 +84,8 @@ impl App {
     /// `since`: when the user wanted it to stop.
     fn stop_overdue(&self, since: f64, now: f64) -> Option<f64> {
         let (since, longest) = match self.stop_asked {
-            Some(asked) => (asked, LONGEST_STOP),
-            None => (since, LONGEST_STOP_UNASKED),
+            Some(asked) => (asked, LONGEST_STOP.as_secs_f64()),
+            None => (since, LONGEST_STOP_UNASKED.as_secs_f64()),
         };
         (now - since > longest).then_some(longest)
     }
@@ -93,7 +98,7 @@ impl App {
 
     pub(super) fn supervise(&mut self, now: f64) {
         if let Some(exit) = self.daemon.poll() {
-            let expected = matches!(self.action, Action::Stopping(_) | Action::Restarting(_)) || self.closing.is_some();
+            let expected = matches!(self.action, Action::Stopping(_) | Action::Restarting(_));
             match exit {
                 Exit::Failed(why) if !expected => {
                     let log = openvrx_core::logging::daemon_log_path();
@@ -102,19 +107,26 @@ impl App {
                     self.action = Action::None;
                 }
                 // It ends itself when something in it doesn't stop.
-                Exit::Failed(why) if self.closing.is_none() => {
+                Exit::Failed(why) => {
                     let log = openvrx_core::logging::daemon_log_path();
                     let text = format!("{why}. Base stations or controllers may still be on. Its log is at {}.", log.display());
                     self.notify(Notice::new(Tone::Warn, "The runtime didn't stop cleanly", text), now);
                 }
-                Exit::AlreadyRunning => self.backend.send(Command::Refresh),
-                _ => {}
+                Exit::AlreadyRunning => {
+                    // It may be the one of an OpenVRX that was just closed,
+                    // and end any moment.
+                    self.autostart_pending |= std::mem::take(&mut self.autostart_again);
+                    self.found = None;
+                    self.backend.send(Command::Refresh);
+                }
+                Exit::Clean => {}
             }
         }
 
         if self.autostart_pending {
             match &self.model.conn {
-                Conn::Connected => self.autostart_pending = false,
+                Conn::Connected if self.model.state == Some(RuntimeState::Stopping) => self.found = None,
+                Conn::Connected => self.autostart_pending = now - *self.found.get_or_insert(now) < SETTLED,
                 Conn::Down(_) => {
                     self.autostart_pending = false;
                     self.start_runtime(now);
@@ -173,39 +185,31 @@ impl App {
         }
     }
 
-    pub(super) fn handle_close(&mut self, ctx: &egui::Context, now: f64) {
-        if self.tour.is_some() {
+    /// Close the app when the runtime ends because somebody else wants it to,
+    /// such as "Close OpenVRX" in the headset: that means all of OpenVRX.
+    pub(super) fn leave_with_the_runtime(&mut self, ctx: &egui::Context) {
+        if !std::mem::take(&mut self.runtime_leaves) {
             return;
         }
+        // Ones that have to do with this app's own wishes, with an OpenVRX
+        // that was just closed, or with an update that must finish.
+        let expected = self.action != Action::None || self.autostart_pending || self.tour.is_some() || self.state.tools.firmware.busy();
+        let settled = self.model.connected_since.is_some_and(|since| since.elapsed().as_secs_f64() > SETTLED);
+        if !expected && settled && self.prefs.stop_runtime_on_exit {
+            tracing::info!("the runtime was told to end, so OpenVRX closes");
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+    }
+
+    /// Keep the window from closing while that would break something.
+    /// Otherwise it closes with this frame, and `App::on_exit` sees to the
+    /// runtime.
+    pub(super) fn handle_close(&mut self, ctx: &egui::Context, now: f64) {
         let requested = ctx.input(|i| i.viewport().close_requested());
         // An update must finish: its remaining parts run in this program.
         if requested && self.state.tools.firmware.busy() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.point_to_update("OpenVRX can be closed when the update is done.", now);
-            return;
-        }
-        let runtime_up = self.model.connected() || self.daemon.running();
-        if requested && self.closing.is_none() {
-            self.save_prefs_on_exit();
-            if self.prefs.stop_runtime_on_exit && runtime_up {
-                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-                self.closing = Some(now);
-                self.stop_runtime(now, false);
-            }
-            return;
-        }
-        if let Some(since) = self.closing {
-            if requested {
-                self.daemon.wait_or_kill(Duration::from_millis(300));
-                return;
-            }
-            let done = !runtime_up;
-            if done || self.stop_overdue(since, now).is_some() {
-                self.daemon.wait_or_kill(Duration::from_millis(500));
-                self.closing = None;
-                ctx.send_viewport_cmd(ViewportCommand::Close);
-            }
-            ctx.request_repaint_after(Duration::from_millis(50));
         }
     }
 }

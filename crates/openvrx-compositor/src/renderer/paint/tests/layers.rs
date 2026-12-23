@@ -48,6 +48,37 @@ fn the_graphics_card_keeps_every_number_too() {
     }
 }
 
+/// As in a Valve Index: the panels are turned outwards, programs draw as if
+/// they weren't, and what is far ahead has to be in the same direction for
+/// both eyes.
+#[test]
+fn a_straight_picture_is_turned_for_panels_that_are_not() {
+    let turn = 5.0f32.to_radians();
+    let mut geometry = super::bench::display();
+    geometry.straight_cameras = true;
+    for (eye, side) in geometry.eyes.iter_mut().zip([1.0, -1.0]) {
+        eye.eye_to_head = facing(side * turn, 0.0).rows();
+    }
+    let mut bench = Bench::with(geometry.clone());
+    let head = facing(0.3, -0.1);
+    bench.picture.eyes = Some(crate::renderer::plan::eyes_of(&geometry, &head));
+    for eye in 0..2 {
+        let camera = geometry.camera(eye);
+        // A white dot straight ahead of the head, in the picture a program
+        // draws with the view it is given.
+        let across = |x: f32, from: f32, to: f32| ((x - from) / (to - from) * SIDE as f32).round() as u32;
+        let image = dot(&bench, across(0.0, camera.fov.left, camera.fov.right), across(0.0, camera.fov.up, camera.fov.down));
+        let drawn_for = head.then(&Placement::from_rows(&camera.eye_to_head));
+        bench.picture.world.push(Drawn { eye: Some(eye), shape: Shape::View { fov: camera.fov, drawn_for }, ..Bench::view(image, drawn_for) });
+    }
+    for (eye, side) in bench.draw().iter().zip([1.0, -1.0]) {
+        let [x, y] = eye.center().expect("the dot is seen");
+        // The left panel looks to the left, so ahead is on its right.
+        let expected = MIDDLE + side * MIDDLE * turn.tan();
+        assert!((x - expected).abs() < 1.0 && (y - MIDDLE).abs() < 1.0, "{x}, {y} instead of {expected}, {MIDDLE}");
+    }
+}
+
 #[test]
 fn turning_the_head_moves_the_image_by_the_right_number_of_pixels() {
     let mut bench = Bench::new();

@@ -34,7 +34,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::AtomicPtr;
 use std::sync::{Arc, Weak};
 
-pub(crate) use block_queue::{forget_queues, Block as QueueBlock, Reader as QueueReader};
+pub(crate) use block_queue::{forget_queues, Bell, Block as QueueBlock, Described, Reader as QueueReader};
 pub(crate) use paths::{PathValues, Root as PathRoot};
 
 use crate::driver::{Driver, Shared};

@@ -306,6 +306,7 @@ mod tests {
             key: None,
             kind: IconKind::Headset,
             state: IconState::Ready,
+            named: Vec::new(),
         };
         let _ = lib.icon(&req, 64);
         rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();

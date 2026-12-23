@@ -106,6 +106,11 @@ impl Finish {
         Ok(Self { gpu: gpu.clone(), fence: fence.ok_or_else(missing)?, value: 0 })
     }
 
+    /// Reaches the numbers of finished work ([`Work::number`]).
+    pub fn fence(&self) -> &ID3D11Fence {
+        &self.fence
+    }
+
     /// Send everything that was drawn until now on its way to the card.
     pub fn send(&mut self) -> Result<Work> {
         self.value += 1;
@@ -127,6 +132,11 @@ pub struct Work {
 impl Work {
     /// More than a card that still works ever needs.
     const PATIENCE: Duration = Duration::from_secs(1);
+
+    /// Its number.
+    pub fn number(&self) -> u64 {
+        self.value
+    }
 
     /// Sleep until the card has finished it.  `false` if it doesn't, or if
     /// the device is lost.  Not for the frame loop, which never waits.

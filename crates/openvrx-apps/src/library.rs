@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
-use openvrx_ipc::session::RegisteredApplication;
+use openvrx_ipc::session::{AppApi, AppKind, RegisteredApplication};
 use openvrx_ipc::status::ApplicationSource;
 
 use crate::application::{comparable, same_path, steam_key, steam_overlay_key, Application};
@@ -391,6 +391,64 @@ impl AppLibrary {
             None => return Err(AppError::Invalid("Only an application made from a template can have other properties.".into())),
         };
         let view = self.view();
+        let (application, mut launched) = self.with_order(&view, key, arguments, |order| launch::start(order, runtime))?;
+        launched.notes.splice(0..0, application.notes.iter().cloned());
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |time| time.as_secs());
+        let noted = lock(&self.store).change(|content| {
+            content.last_launch.insert(application.key.clone(), now);
+        });
+        if let Err(error) = noted {
+            tracing::warn!(key, %error, "the time of this start isn't remembered");
+        }
+        Ok(launched)
+    }
+
+    /// Whether an application could be started now, for somebody who gives
+    /// something up for it.  Windows may still refuse.
+    pub fn check(&self, key: &str, runtime: &RuntimeFiles) -> Result<(), AppError> {
+        self.with_order(&self.view(), key, "", |order| launch::check(&order, runtime)).map(|_| ())
+    }
+
+    /// Whether an application is known to draw a world of its own.  False for
+    /// overlays and tools, and for those that nobody knows anything about
+    /// before they have used OpenVRX once.
+    pub fn expects_world(&self, key: &str) -> bool {
+        let view = self.view();
+        let Some(record) = view.find(key) else { return false };
+        let application = &record.application;
+        let remembered = lock(&self.store).content().draws_world.get(&application.key).copied();
+        remembered.unwrap_or(application.kind == AppKind::Scene && (application.is_game || application.apis == [AppApi::OpenXr]))
+    }
+
+    /// Whether an application may turn out to draw a world of its own: false
+    /// for those that are known to be overlays or tools.
+    pub fn may_draw_world(&self, key: &str) -> bool {
+        let view = self.view();
+        let Some(record) = view.find(key) else { return false };
+        let remembered = lock(&self.store).content().draws_world.get(&record.application.key).copied();
+        remembered.unwrap_or(record.application.kind == AppKind::Scene)
+    }
+
+    /// Remember what an application turned out to be.
+    pub fn remember_world(&self, key: &str, draws: bool) {
+        let Some(application) = self.application(key) else { return };
+        let noted = lock(&self.store).change(|content| {
+            content.draws_world.insert(application.key.clone(), draws);
+        });
+        if let Err(error) = noted {
+            tracing::warn!(key, %error, "what kind of application it is isn't remembered");
+        }
+    }
+
+    /// Put together what starting an application takes, and do something with
+    /// that.
+    fn with_order<'v, T>(
+        &self,
+        view: &'v View,
+        key: &str,
+        arguments: &str,
+        act: impl FnOnce(Order<'_>) -> Result<T, String>,
+    ) -> Result<(&'v Application, T), AppError> {
         let record = view.find(key).ok_or_else(|| AppError::UnknownKey { key: key.to_owned() })?;
         let application = &record.application;
         let name = || application.name.clone();
@@ -421,16 +479,8 @@ impl AppLibrary {
             steam: application.steam_id.zip(record.install.as_deref()),
             apis: &application.apis,
         };
-        let mut launched = launch::start(order, runtime).map_err(|reason| AppError::CannotStart { name: name(), reason })?;
-        launched.notes.splice(0..0, application.notes.iter().cloned());
-        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |time| time.as_secs());
-        let noted = lock(&self.store).change(|content| {
-            content.last_launch.insert(application.key.clone(), now);
-        });
-        if let Err(error) = noted {
-            tracing::warn!(key, %error, "the time of this start isn't remembered");
-        }
-        Ok(launched)
+        let done = act(order).map_err(|reason| AppError::CannotStart { name: name(), reason })?;
+        Ok((application, done))
     }
 
     /// Make an application from a template and register it.

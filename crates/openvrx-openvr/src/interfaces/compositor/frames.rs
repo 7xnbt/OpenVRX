@@ -116,7 +116,6 @@ struct Picture {
     head: Option<Placement>,
 }
 
-#[derive(Default)]
 struct Drawing {
     ticket: FrameTicket,
     /// Where the headset really is when the picture lights up.
@@ -129,6 +128,20 @@ struct Drawing {
     problem: Option<Problem>,
     /// What became of fixed foveated rendering.
     foveation: Report,
+}
+
+impl Default for Drawing {
+    fn default() -> Self {
+        Self {
+            ticket: FrameTicket::default(),
+            head: Placement::default(),
+            canvases: [Canvas::for_frames(), Canvas::for_frames()],
+            submitted: [false; 2],
+            pictures: [None, None],
+            problem: None,
+            foveation: Report::default(),
+        }
+    }
 }
 
 /// What the frame loop remembers.

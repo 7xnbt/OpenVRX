@@ -150,8 +150,14 @@ impl Launched {
     }
 }
 
-/// Start something.  The error is a reason for the user.
-pub(crate) fn start(order: Order, runtime: &RuntimeFiles) -> Result<Launched, String> {
+/// Whether something can be started, as far as that shows before.  The error
+/// is a reason for the user.
+pub(crate) fn check(order: &Order, runtime: &RuntimeFiles) -> Result<(), String> {
+    prepare(order, runtime, &mut Vec::new()).map(|_| ())
+}
+
+/// What the environment needs, once everything is there that is needed.
+fn prepare(order: &Order, runtime: &RuntimeFiles, notes: &mut Vec<String>) -> Result<Vec<(&'static str, Option<OsString>)>, String> {
     if order.key.is_empty() || order.key.len() > MAX_KEY {
         return Err(format!("Its key has to have between 1 and {MAX_KEY} characters."));
     }
@@ -161,8 +167,13 @@ pub(crate) fn start(order: Order, runtime: &RuntimeFiles) -> Result<Launched, St
     if !order.folder.is_dir() {
         return Err(format!("The folder {} that it starts in is missing.", order.folder.display()));
     }
+    changes(order, runtime, notes)
+}
+
+/// Start something.  The error is a reason for the user.
+pub(crate) fn start(order: Order, runtime: &RuntimeFiles) -> Result<Launched, String> {
     let mut notes = Vec::new();
-    let changes = changes(&order, runtime, &mut notes)?;
+    let changes = prepare(&order, runtime, &mut notes)?;
     if order.steam.is_some() && !steam::is_running() {
         notes.push("Steam isn't running, and some games don't start without it.".into());
     }

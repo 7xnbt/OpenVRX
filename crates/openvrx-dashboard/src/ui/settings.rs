@@ -9,6 +9,7 @@
 use std::ops::RangeInclusive;
 
 use egui::{pos2, vec2, Align2, Color32, Id, Rect, Ui};
+use openvrx_assets::backgrounds::{self, Background};
 use openvrx_brand::icons;
 use openvrx_brand::theme::{font, mix, palette};
 use openvrx_brand::widgets as drawn;
@@ -178,26 +179,40 @@ fn own_frame_caps(state: &State) -> Vec<String> {
     names
 }
 
+/// The refresh rates there is room for: the fastest, and the `chosen` one
+/// (0 when none is) in place of the slowest of them.
+fn offered_rates(rates: &[u32], chosen: u32) -> Vec<u32> {
+    let mut offered = rates[rates.len().saturating_sub(6)..].to_vec();
+    if !offered.is_empty() && chosen != 0 && !offered.contains(&chosen) {
+        if offered.len() == 6 {
+            offered.remove(0);
+        }
+        offered.push(chosen);
+        offered.sort_unstable();
+    }
+    offered
+}
+
 fn video(ui: &mut Ui, state: &State, act: &mut Vec<Action>) {
     let config = &state.config.compositor;
     let hz = if state.compositor.refresh_hz > 0.0 { state.compositor.refresh_hz } else { 90.0 };
     output(ui, state, act);
     group(ui, "For all applications", |ui, rows| {
-        let rates = &state.refresh_rates;
+        let forced = config.forced_refresh_hz;
+        let rates = offered_rates(&state.refresh_rates, forced);
         if rates.len() > 1 {
-            let names: Vec<String> = std::iter::once("Auto".to_owned()).chain(rates.iter().take(6).map(|r| format!("{r:.0}"))).collect();
+            let names: Vec<String> = std::iter::once("Auto".to_owned()).chain(rates.iter().map(u32::to_string)).collect();
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
-            let forced = config.forced_refresh_hz;
-            let selected = if forced == 0 { Some(0) } else { rates.iter().take(6).position(|r| r.round() as u32 == forced).map(|i| i + 1) };
+            let selected = if forced == 0 { Some(0) } else { rates.iter().position(|r| *r == forced).map(|i| i + 1) };
             let detail = format!("{:.0} Hz at the moment", state.compositor.refresh_hz);
             if let Some(index) = rows.choice(ui, "refresh", "Refresh rate", &detail, &names, selected) {
-                let rate = if index == 0 { 0 } else { rates[index - 1].round() as u32 };
+                let rate = if index == 0 { 0 } else { rates[index - 1] };
                 act.push(configure("refresh", rate, |c, v| c.compositor.forced_refresh_hz = v));
             }
         }
         let size = pixels(state.compositor.render_size, config.render_scale);
         number!(ui, rows, state, act, "resolution", "Resolution", &size, compositor.render_scale, RESOLUTION, percent);
-        if let Some(cap) = frame_cap(ui, rows, config.frame_rate_cap, hz) {
+        if let Some(cap) = frame_cap(ui, rows, config.frame_rate_cap, hz, |text| text) {
             act.push(configure("cap", cap, |c, v| c.compositor.frame_rate_cap = v));
         }
         // A game's own limit counts in place of this one.
@@ -334,11 +349,14 @@ fn dashboard(ui: &mut Ui, state: &State, act: &mut Vec<Action>) {
         let detail = "Where it points at nothing";
         number!(ui, rows, state, act, "laser", "Length of the pointer", detail, dashboard.laser_length, span(LASER_LENGTH_RANGE, 0.1), metres);
     });
+    group(ui, "Games", |ui, rows| {
+        let detail = "Off: it is only asked to quit, and may stay open";
+        switch!(ui, rows, state, act, "close-running", "Close the game that is running when another starts", detail, games.close_running);
+    });
     note(ui, "Themes are chosen in the OpenVRX app on the PC. Buttons and the bar are under Customize.");
 }
 
-/// Colours of the surroundings: horizon (the drawn sky has its colour too),
-/// ground and grid.
+/// Colours of surroundings without a picture: horizon, ground and grid.
 type PlaceColors = [[u8; 3]; 3];
 
 const PLACES: [(&str, PlaceColors); 5] = [
@@ -366,31 +384,50 @@ fn color_parts() -> [(&'static str, &'static str, SetColor); 3] {
     ]
 }
 
+/// Which colours of `place` can be seen: none behind a picture, only the
+/// first, the horizon's, while the surroundings are off, and all of them
+/// where SteamVR has no backgrounds.
+fn colors_seen(place: &EnvironmentConfig, found: &[Background]) -> usize {
+    match place.enabled {
+        false => 1,
+        true if place.panorama.is_some() || backgrounds::shown(found, &place.steamvr_background).is_some() => 0,
+        true => 3,
+    }
+}
+
 fn surroundings(ui: &mut Ui, state: &State, act: &mut Vec<Action>) {
     let place = &state.config.environment;
+    let found = steamvr_backgrounds();
+    let seen = colors_seen(place, &found);
     group(ui, "While no application runs", |ui, rows| {
         switch!(ui, rows, state, act, "place", "Show the surroundings", "Otherwise there is only one color", environment.enabled);
-        if let Some(panorama) = &place.panorama {
+        if let Some(panorama) = place.panorama.as_ref().filter(|_| place.enabled) {
             let name = panorama.file_name().unwrap_or_default().to_string_lossy();
             if rows.button(ui, "panorama", "Your own picture", &name, Weight::Plain, "Remove", true) {
                 act.push(configure("panorama", (), |c, ()| c.environment.panorama = None));
             }
         }
-        background(ui, rows, place, act);
-        let names = PLACES.map(|(name, _)| name);
-        let selected = PLACES.iter().position(|(_, colors)| *colors == colors_of(place));
-        if let Some(index) = rows.choice(ui, "time", "Colors", "", &names, selected) {
-            act.push(configure("time", PLACES[index].1, |c, [horizon, ground, grid]| {
-                let e = &mut c.environment;
-                (e.horizon, e.ground, e.grid) = (HexColor(horizon), HexColor(ground), HexColor(grid));
-            }));
+        if place.enabled {
+            background(ui, rows, place, &found, act);
+        }
+        if seen == 3 {
+            let names = PLACES.map(|(name, _)| name);
+            let selected = PLACES.iter().position(|(_, colors)| *colors == colors_of(place));
+            if let Some(index) = rows.choice(ui, "time", "Colors", "", &names, selected) {
+                act.push(configure("time", PLACES[index].1, |c, [horizon, ground, grid]| {
+                    let e = &mut c.environment;
+                    (e.horizon, e.ground, e.grid) = (HexColor(horizon), HexColor(ground), HexColor(grid));
+                }));
+            }
         }
         number!(ui, rows, state, act, "brightness", "Brightness", "", environment.brightness, BRIGHTNESS, percent);
-        switch!(ui, rows, state, act, "grid", "Grid on the floor", "", environment.floor_grid);
+        if seen == 3 {
+            switch!(ui, rows, state, act, "grid", "Grid on the floor", "", environment.floor_grid);
+        }
     });
-    group(ui, "Each color", |ui, rows| {
+    let colors = |ui: &mut Ui, rows: &mut Rows| {
         let now = colors_of(place);
-        for (part, (name, title, set)) in color_parts().into_iter().enumerate() {
+        for (part, (name, title, set)) in color_parts().into_iter().enumerate().take(seen) {
             // The colours this part has in each of the places above.
             let choices = PLACES.map(|(_, colors)| colors[part]);
             let colors = choices.map(|[r, g, b]| Color32::from_rgb(r, g, b));
@@ -399,50 +436,43 @@ fn surroundings(ui: &mut Ui, state: &State, act: &mut Vec<Action>) {
                 act.push(configure(name, choices[index], set));
             }
         }
-    });
+    };
+    match seen {
+        0 => {}
+        1 => group(ui, "The one color", colors),
+        _ => group(ui, "Each color", colors),
+    }
     note(ui, "A panorama of your own is chosen in the OpenVRX app on the PC.");
 }
 
 /// SteamVR's backgrounds, read from its folder at most every few seconds:
 /// the panel is drawn for every frame of the headset, and a folder read
 /// there costs frame time.
-fn steamvr_backgrounds() -> Vec<openvrx_assets::backgrounds::Background> {
+fn steamvr_backgrounds() -> Vec<Background> {
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
-    static FOUND: Mutex<Option<(Instant, Vec<openvrx_assets::backgrounds::Background>)>> = Mutex::new(None);
+    static FOUND: Mutex<Option<(Instant, Vec<Background>)>> = Mutex::new(None);
     let mut found = FOUND.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     match &*found {
         Some((when, backgrounds)) if when.elapsed() < Duration::from_secs(5) => backgrounds.clone(),
         _ => {
-            let backgrounds = openvrx_assets::backgrounds::steamvr_backgrounds();
+            let backgrounds = backgrounds::steamvr_backgrounds();
             *found = Some((Instant::now(), backgrounds.clone()));
             backgrounds
         }
     }
 }
 
-/// SteamVR's backgrounds, or the drawn place.
-fn background(ui: &mut Ui, rows: &mut rows::Rows, place: &EnvironmentConfig, act: &mut Vec<Action>) {
-    let found = steamvr_backgrounds();
+/// The choice between SteamVR's backgrounds, `found`, if there are any.
+fn background(ui: &mut Ui, rows: &mut Rows, place: &EnvironmentConfig, found: &[Background], act: &mut Vec<Action>) {
     if found.is_empty() {
         return;
     }
-    let mut names: Vec<&str> = found.iter().map(|b| b.title.as_str()).collect();
-    names.push("Drawn");
-    let selected = match (&place.panorama, place.drawn) {
-        (Some(_), _) => None,
-        (None, true) => Some(found.len()),
-        (None, false) => found.iter().position(|b| b.name.eq_ignore_ascii_case(&place.steamvr_background)),
-    };
-    if let Some(index) = rows.choice(ui, "background", "Background", "SteamVR's, or the place OpenVRX draws", &names, selected) {
-        let name = found.get(index).map(|b| b.name.clone());
-        act.push(configure("background", name, |c, name| {
-            let e = &mut c.environment;
-            e.panorama = None;
-            match name {
-                Some(name) => (e.drawn, e.steamvr_background) = (false, name),
-                None => e.drawn = true,
-            }
+    let names: Vec<&str> = found.iter().map(|b| b.title.as_str()).collect();
+    let selected = if place.panorama.is_some() { None } else { backgrounds::shown(found, &place.steamvr_background) };
+    if let Some(index) = rows.choice(ui, "background", "Background", "The ones of your SteamVR", &names, selected) {
+        act.push(configure("background", found[index].name.clone(), |c, name| {
+            (c.environment.panorama, c.environment.steamvr_background) = (None, name);
         }));
     }
 }
@@ -653,7 +683,7 @@ fn timing(ui: &mut Ui, state: &State) {
         let application = format!("{:.1} ms CPU, {:.1} ms GPU", mean(|r| r.app_cpu_ms), mean(|r| r.app_gpu_ms));
         rows.value(ui, "Application", &application);
         rows.value(ui, "OpenVRX", &format!("{:.1} ms GPU", mean(|r| r.compositor_gpu_ms)));
-        rows.value(ui, "Repeated or missed", &format!("{} of {}", repeated + missed as usize, refreshes.len()));
+        rows.value(ui, "Repeated or missed", &format!("{} of {}", repeated + missed as usize, refreshes.len() + missed as usize));
     });
 }
 

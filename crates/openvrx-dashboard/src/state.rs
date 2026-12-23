@@ -18,10 +18,12 @@ use openvrx_assets::IconRequest;
 use openvrx_core::device::{DeviceClass, DeviceSnapshot, Handedness};
 use openvrx_ipc::turn_off::TurningOff;
 use openvrx_ipc::protocol::{CameraStatus, RuntimeInfo};
+use openvrx_ipc::room::RoomStatus;
 use openvrx_ipc::session::{AppKind, DashboardPage};
 use openvrx_ipc::shared::SessionState;
 use openvrx_ipc::status::{ApplicationEntry, CompositorStatus, RefreshTiming, SessionSummary};
-use openvrx_room_setup::{Drawing, Flaw, Lying, RoomSetup};
+use openvrx_ipc::switching::WaitingStart;
+use openvrx_room_setup::{Here, Lying, Method, RoomSetup, Seen, SetupPlace, SpaceKind, Warning, Wizard};
 
 use crate::desktop::keymap::{Key, Keyboard, Purpose};
 
@@ -329,7 +331,8 @@ impl DesktopView {
     }
 }
 
-/// How measuring the floor with a controller is going.
+/// How measuring the floor with a controller, or with the headset itself, is
+/// going.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum Floor {
     /// Nobody is doing it.
@@ -340,6 +343,13 @@ pub enum Floor {
     /// A controller lies still, but perhaps not on the floor: the user is
     /// asked.
     Unsure(Lying),
+    /// The headset has to be laid on the floor within so many seconds.
+    LayDown(u32),
+    /// It has to lie there a little longer.
+    Lies,
+    /// The headset lay still at a place whose floor would be this high, but
+    /// perhaps not on the floor: the question to the user.
+    UnsureHeadset(f32, String),
     /// It didn't work, and why.
     Failed(String),
 }
@@ -349,53 +359,79 @@ pub enum Floor {
 pub struct Room {
     /// The room, once it was read.
     pub setup: Option<RoomSetup>,
+    /// Who sets it up, and which tracking space it belongs to.
+    pub status: RoomStatus,
+    /// Where it is being set up, if that isn't here.
+    pub elsewhere: Option<SetupPlace>,
     /// What it was before the last change made here.
     pub undo: Option<RoomSetup>,
-    /// Where the user is (x and z in the tracking space) and the heading.
-    pub user: Option<(Vec2, f32)>,
-    /// How high their eyes are in the tracking space, to 5 cm.
-    pub eyes: Option<f32>,
-    /// Where the controllers are.
+    /// What is known of the user: headset, place and controllers.
+    pub seen: Seen,
+    /// Where the controllers are (x and z in the tracking space).
     pub hands: Vec<Vec2>,
+    /// How high they are, to 2 cm.
+    pub heights: Vec<f32>,
     /// The floor.
     pub floor: Floor,
-    /// What the floor is measured for.
-    pub after_floor: Option<AfterFloor>,
-    /// The boundary, while it is being drawn.
-    pub drawing: Option<Drawing>,
-    /// One that was interrupted, to go on with it.
-    pub parked: Option<Drawing>,
-    /// Why the line that was drawn can't be used.
-    pub flaw: Option<Flaw>,
+    /// The setup, while it goes on.
+    pub wizard: Option<Wizard>,
+    /// The place on the floor a controller points at, for the setup.
+    pub pointed: Option<Vec2>,
 }
 
-/// What comes after the floor was measured.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AfterFloor {
-    /// A standing-only play area around the user.
-    StandingOnly,
-    /// Drawing the boundary, for which the floor has to be known.
-    Draw,
+impl State {
+    /// What counts for the setup of a play area in the headset.
+    pub fn here(&self) -> Here {
+        let boundary = &self.config.boundary;
+        Here {
+            place: SetupPlace::Headset,
+            boundary: Warning::new(boundary.enabled, boundary.headset, boundary.controllers, boundary.stays_away()),
+            dashboard: true,
+            headset_lies: matches!(self.room.floor, Floor::LayDown(_) | Floor::Lies | Floor::UnsureHeadset(..)),
+        }
+    }
 }
 
-/// Drawing the boundary, step by step.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DrawStep {
-    /// Begin.
-    Start,
-    /// Go on with the line that was interrupted.
-    Resume,
-    /// Take back what was drawn since the trigger was pulled the last time,
-    /// or since shortly before the line crossed itself.
+/// What can be clicked in the setup of a play area.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SetupStep {
+    /// Begin, or only make the edge again on the floor that is there.
+    Start {
+        /// The floor stays as it is.
+        only_edge: bool,
+    },
+    /// To the next page; on the last one the play area is saved.
+    Next,
+    /// To the page before.
+    Back,
+    /// Give up, or close it when it is done.
+    End,
+    /// Room scale or stationary.
+    Choose(SpaceKind),
+    /// How the edge is made.
+    Use(Method),
+    /// The width and depth of the area.
+    Size(Vec2),
+    /// The radius of the circle.
+    Radius(f32),
+    /// Correct the floor by this many metres.
+    MoveFloor(f32),
+    /// Use the floor that is known already.
+    KeepFloor,
+    /// Measure it again.
+    FloorAgain,
+    /// Measure it with the headset, which is about to be laid down.
+    HeadsetOnFloor,
+    /// The area around the user follows them again.
+    Free,
+    /// Go on here with what somebody has begun on the PC.
+    TakeOver,
+    /// Take back the last part of the line, or the last corner.
     Undo,
-    /// Take back everything.
-    Again,
-    /// Close the line and use it.
-    Finish,
-    /// Forget the line and make a standing-only play area instead.
-    StandInstead,
-    /// Forget the line; the room stays as it was.
-    Cancel,
+    /// Take back all of it.
+    Clear,
+    /// The front is where the user looks.
+    Front,
 }
 
 /// What the keyboard that is open is for.
@@ -545,6 +581,8 @@ pub struct State {
     pub sessions: Vec<SessionSummary>,
     /// What was told to start and hasn't appeared.
     pub starting: Option<Starting>,
+    /// What waits until the game before it is gone, whoever told it to start.
+    pub waiting: Option<WaitingStart>,
     /// What went wrong last, for the main panel.
     pub problem: Option<String>,
     /// The compositor.
@@ -554,8 +592,9 @@ pub struct State {
     /// What the runtime runs: its drivers above all.  Only asked for while
     /// the settings of the drivers are shown.
     pub runtime: Option<RuntimeInfo>,
-    /// The refresh rates the headset can do.
-    pub refresh_rates: Vec<f32>,
+    /// The refresh rates the headset can do, in whole hertz as the setting
+    /// has them, each once and in order.
+    pub refresh_rates: Vec<u32>,
     /// The last refreshes.
     pub refreshes: VecDeque<RefreshTiming>,
     /// The devices.
@@ -614,6 +653,12 @@ impl State {
     /// Whether an application is being started or runs.
     pub fn is_busy(&self, key: &str) -> bool {
         self.starting.as_ref().is_some_and(|s| s.key == key)
+    }
+
+    /// What the application that is being started waits for.
+    pub fn waits_for(&self) -> Option<String> {
+        let starting = self.starting.as_ref()?;
+        self.waiting.as_ref().filter(|waiting| waiting.key == starting.key).map(WaitingStart::words)
     }
 
     /// The page of another program that is shown.
@@ -719,15 +764,12 @@ pub enum Action {
     MeasureFloor(bool),
     /// The controller that was asked about is on the floor.
     ConfirmFloor,
-    /// Start or stop setting up a standing-only play area: the floor is
-    /// measured, and a small square around the user becomes the play area.
-    StandingOnly(bool),
     /// Put the middle of the play area where the user is.
     CenterRoom,
     /// Undo the last change of the room.
     RestoreRoom,
-    /// Draw the boundary with a controller.
-    DrawRoom(DrawStep),
+    /// Set up a play area step by step.
+    SetUpRoom(SetupStep),
     /// Turn the front of the play area to where the user looks.
     TurnFront,
     /// Make the play area the largest rectangle between the walls.

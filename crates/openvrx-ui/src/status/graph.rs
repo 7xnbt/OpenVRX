@@ -1,8 +1,6 @@
 //! The performance graph docked in the status window: the application's
 //! frames, or how regularly the runtime's loop runs.
 
-use std::time::Duration;
-
 use egui::text::{LayoutJob, TextFormat};
 use egui::{pos2, Align2, Color32, CornerRadius, Id, Painter, Rect, Sense, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType};
 use openvrx_brand::theme::{font, palette, with_alpha};
@@ -122,7 +120,6 @@ pub fn show(ui: &mut Ui, sc: &mut StatusCtx<'_>, plot: Rect, text: Rect, ink: In
         painter.galley(pos2(text.left(), y - label.size().y * 0.5), label, ink.dim);
         painter.text(pos2(text.right(), y), Align2::RIGHT_CENTER, format!("max {max_ms:.1} ms"), small, ink.dim);
     }
-    ui.ctx().request_repaint_after(Duration::from_millis(100));
 }
 
 /// An empty graph, to show where it goes.

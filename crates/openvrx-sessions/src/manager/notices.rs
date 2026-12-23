@@ -91,6 +91,15 @@ impl SessionManager {
     /// [`remove_runtime_notice`](Self::remove_runtime_notice) takes it away.
     /// Returns its number, or `None` when no dashboard runs to show it.
     pub fn runtime_notice(&self, from: &str, text: &str) -> Option<u32> {
+        self.add_runtime_notice(from, text, true)
+    }
+
+    /// The same, but the dashboard takes it away itself after some seconds.
+    pub(super) fn passing_notice(&self, from: &str, text: &str) -> Option<u32> {
+        self.add_runtime_notice(from, text, false)
+    }
+
+    fn add_runtime_notice(&self, from: &str, text: &str, lasting: bool) -> Option<u32> {
         let text: String = text.chars().take(MAX_TEXT / 4).collect();
         let mut inner = lock(&self.inner);
         if !has_dashboard(&inner) || text.trim().is_empty() {
@@ -98,7 +107,7 @@ impl SessionManager {
         }
         inner.last_notice += 1;
         let notice = inner.last_notice;
-        let record = Notice { notice, session: 0, from: from.to_owned(), text, lasting: true };
+        let record = Notice { notice, session: 0, from: from.to_owned(), text, lasting };
         inner.notices.insert(notice, NoticeRecord { notice: record, user_value: 0 });
         self.tell_dashboard(&inner, events::NOTICES_CHANGED, notice);
         Some(notice)

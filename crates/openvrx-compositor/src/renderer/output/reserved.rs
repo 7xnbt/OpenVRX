@@ -9,7 +9,7 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use openvrx_core::display::{DisplayGeometry, EdidId};
@@ -19,20 +19,28 @@ use windows::Devices::Display::Core::*;
 use windows::Devices::Display::{DisplayMonitorDescriptorKind, DisplayMonitorUsageKind};
 use windows::Foundation::Collections::IIterable;
 use windows::Graphics::DirectX::Direct3D11::Direct3DMultisampleDescription;
-use windows::Graphics::DirectX::{DirectXColorSpace, DirectXPixelFormat};
+use windows::Graphics::DirectX::DirectXColorSpace;
 use windows::Win32::Foundation::{CloseHandle, E_NOINTERFACE, GENERIC_ALL, HANDLE};
-use windows::Win32::Graphics::Direct3D11::{ID3D11Device1, ID3D11RenderTargetView, ID3D11Texture2D, D3D11_BIND_RENDER_TARGET, D3D11_TEXTURE2D_DESC};
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Direct3D11::{
+    ID3D11Device1, ID3D11RenderTargetView, ID3D11Texture2D, D3D11_BIND_RENDER_TARGET, D3D11_TEXTURE2D_DESC,
+};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
 use windows::Win32::System::WinRT::Display::IDisplayDeviceInterop;
 
-use super::{Feedback, Moment, Output, Refused, Shown};
-use crate::gpu::{handle, Gpu, SharedFence};
+use super::queue::{Queue, Stopwatch};
+use super::scanout::{self, Mode, Pixels};
+use super::{distinct_rates, Feedback, Moment, Output, Refused, Shown};
+use crate::gpu::{handle, Gpu, Rank, SharedFence};
 use crate::renderer::paint::tools::target_view;
 use crate::renderer::paint::{Canvas, Painter};
+use crate::renderer::wait::Precedence;
 
 /// Images of the display: one is on it, one waits for the next refresh, and
 /// one is drawn to.
 const IMAGES: usize = 3;
+/// Pictures that can be on their way at the same time: all images but the one
+/// on the display.
+const DEEPEST: u32 = IMAGES as u32 - 1;
 /// Without a refresh for this long, the panel is off or gone.
 pub(super) const SILENCE_NS: u64 = 1_000_000_000;
 
@@ -78,31 +86,22 @@ fn panels(manager: &DisplayManager) -> windows::core::Result<Vec<Panel>> {
     Ok(found)
 }
 
-/// Which of the displays is the headset's: the one with its identification,
-/// else the only one that has its size or doesn't tell.
+/// Which of the displays is the headset's: the only one with its
+/// identification, else the only one that has its size or doesn't tell.
+///
+/// The size of a display is the one it prefers.  A headset can prefer another
+/// one than its driver asks for, so it only counts between displays that the
+/// identification doesn't tell apart; [`scanout::best`] looks for the mode.
 fn choose(panels: &[(Option<EdidId>, Option<[u32; 2]>)], geometry: &DisplayGeometry) -> Option<usize> {
     let wanted = [geometry.window.width, geometry.window.height];
     let fits = |size: &Option<[u32; 2]>| size.is_none_or(|s| s == wanted || s == [wanted[1], wanted[0]]);
-    let only = |test: &dyn Fn(&Option<EdidId>) -> bool| {
-        let mut like_it = panels.iter().enumerate().filter(|(_, (edid, size))| fits(size) && test(edid));
+    type Panel = (Option<EdidId>, Option<[u32; 2]>);
+    let only = |test: &dyn Fn(&Panel) -> bool| {
+        let mut like_it = panels.iter().enumerate().filter(|(_, panel)| test(panel));
         like_it.next().map(|(i, _)| i).filter(|_| like_it.next().is_none())
     };
-    only(&|edid| edid.is_some() && *edid == geometry.edid).or_else(|| only(&|_| true))
-}
-
-/// A way to run the panel.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Mode {
-    size: [u32; 2],
-    hz: f64,
-    /// Every line at every refresh, one picture for both eyes, no scaling.
-    plain: bool,
-}
-
-/// The mode with the panel's size whose rate is nearest to the wanted one.
-fn best(modes: &[Mode], size: [u32; 2], hz: f64) -> Option<usize> {
-    let fitting = modes.iter().enumerate().filter(|(_, m)| m.plain && m.size == size && m.hz > 1.0);
-    fitting.min_by(|(_, a), (_, b)| (a.hz - hz).abs().total_cmp(&(b.hz - hz).abs())).map(|(i, _)| i)
+    let its_own = |(edid, _): &Panel| edid.is_some() && *edid == geometry.edid;
+    only(&its_own).or_else(|| only(&|panel| its_own(panel) && fits(&panel.1))).or_else(|| only(&|panel| fits(&panel.1)))
 }
 
 fn read_mode(mode: &DisplayModeInfo) -> windows::core::Result<Mode> {
@@ -116,84 +115,89 @@ fn read_mode(mode: &DisplayModeInfo) -> windows::core::Result<Mode> {
     })
 }
 
-/// What is known about the refreshes and the pictures that wait for one.
+/// What the frame loop and the thread that waits for the refreshes share.
 #[derive(Default)]
-pub(super) struct Queue {
-    refreshes: u64,
-    last_ns: u64,
-    reported: u64,
-    /// The picture that waits: its number and the refresh it is meant for.
-    waiting: VecDeque<(u64, u64)>,
-    late: bool,
+struct Traffic {
+    queue: Queue,
+    /// Pictures that go to the display once the one before is on it, which
+    /// they would replace otherwise, and the next refresh is theirs: the number,
+    /// and what shows them.
+    held: VecDeque<(u64, DisplayTask)>,
+    /// The last picture that was given to the display.
+    given: u64,
 }
 
-impl Queue {
-    /// The display starts over.  `finished` is the last picture the graphics
-    /// card has completed.
-    pub(super) fn refresh(&mut self, now_ns: u64, finished: u64) {
-        let period = now_ns.saturating_sub(self.last_ns);
-        self.refreshes += 1;
-        self.last_ns = now_ns;
-        match self.waiting.front() {
-            Some((number, _)) if *number <= finished => {
-                self.waiting.pop_front();
-            }
-            // Not ready at the refresh it was drawn for.
-            Some((_, planned_ns)) if *planned_ns < now_ns + period.min(50_000_000) / 2 => self.late = true,
-            _ => {}
+/// Gives the display its tasks.
+#[derive(Clone)]
+struct Giver {
+    headset: String,
+    tasks: DisplayTaskPool,
+}
+
+impl Giver {
+    /// Give the display its task.  Windows 10 doesn't say what became of it.
+    fn execute(&self, task: &DisplayTask) -> Result<(), Refused> {
+        let result = match self.tasks.TryExecuteTask(task) {
+            Err(error) if error.code() == E_NOINTERFACE => return Ok(self.tasks.ExecuteTask(task)?),
+            result => result?,
+        };
+        let (present, source) = (result.PresentStatus()?, result.SourceStatus()?);
+        if present == DisplayPresentStatus::Success {
+            return Ok(());
         }
-    }
-
-    /// The last refresh, 0 before the first one.
-    pub(super) fn last_ns(&self) -> u64 {
-        self.last_ns
-    }
-
-    pub(super) fn has_room(&self) -> bool {
-        self.waiting.is_empty()
-    }
-
-    pub(super) fn hand_over(&mut self, number: u64, planned_ns: u64) {
-        self.waiting.push_back((number, planned_ns));
-    }
-
-    pub(super) fn feedback(&mut self) -> Option<Feedback> {
-        if self.refreshes == self.reported {
-            return None;
-        }
-        self.reported = self.refreshes;
-        Some(Feedback { vsync_ns: Some(self.last_ns), late: std::mem::take(&mut self.late), behind: 0 })
+        Err(Refused::for_now(match source {
+            DisplaySourceStatus::PoweredOff => format!("The display of the {} is off.", self.headset),
+            DisplaySourceStatus::OwnedByAnotherDevice => format!("Another program has taken the display of the {}.", self.headset),
+            _ => format!("The display of the {} took no picture (results {} and {}).", self.headset, present.0, source.0),
+        }))
     }
 }
 
 /// The thread that waits for the panel's refreshes.
 struct Watch {
-    queue: Arc<Mutex<Queue>>,
+    traffic: Arc<Mutex<Traffic>>,
     stop: Arc<AtomicBool>,
     /// Says why, when the display has gone; closed when the thread ends.
-    gone: Receiver<windows::core::Error>,
+    gone: Receiver<Refused>,
+}
+
+fn locked(traffic: &Mutex<Traffic>) -> MutexGuard<'_, Traffic> {
+    traffic.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Watch {
-    fn start(device: DisplayDevice, source: DisplaySource, fence: &SharedFence) -> std::io::Result<Self> {
-        let queue = Arc::new(Mutex::new(Queue::default()));
+    fn start(device: DisplayDevice, source: DisplaySource, fence: &SharedFence, giver: Giver) -> std::io::Result<Self> {
+        let traffic = Arc::new(Mutex::new(Traffic::default()));
         let stop = Arc::new(AtomicBool::new(false));
         let (tell, gone) = channel();
-        let (shared, stopped, fence) = (queue.clone(), stop.clone(), fence.fence.clone());
+        let (shared, stopped, fence) = (traffic.clone(), stop.clone(), fence.fence.clone());
         std::thread::Builder::new().name("headset-refreshes".into()).spawn(move || {
+            let _precedence = Precedence::take();
+            // Nobody listens any more once the output is closed.
             while !stopped.load(Ordering::Relaxed) {
                 if let Err(error) = device.WaitForVBlank(&source) {
-                    // Nobody listens any more once the output is closed.
-                    let _ = tell.send(error);
+                    let _ = tell.send(Refused::for_now(format!("The display of the {} has gone: {error}", giver.headset)));
                     return;
                 }
                 let now_ns = shared_now_ns();
                 // SAFETY: plain COM call; fences may be asked by any thread.
                 let finished = unsafe { fence.GetCompletedValue() };
-                shared.lock().unwrap_or_else(PoisonError::into_inner).refresh(now_ns, finished);
+                let mut traffic = locked(&shared);
+                let landed = finished.min(traffic.given);
+                traffic.queue.refresh(now_ns, 1, landed);
+                if let Some((number, _)) = traffic.held.front() {
+                    if traffic.queue.is_due(*number, now_ns) {
+                        let Some((number, task)) = traffic.held.pop_front() else { continue };
+                        if let Err(refused) = giver.execute(&task) {
+                            let _ = tell.send(refused);
+                            return;
+                        }
+                        traffic.given = number;
+                    }
+                }
             }
         })?;
-        Ok(Self { queue, stop, gone })
+        Ok(Self { traffic, stop, gone })
     }
 }
 
@@ -210,6 +214,16 @@ impl Drop for Watch {
 struct Image {
     texture: ID3D11Texture2D,
     scanout: DisplayScanout,
+}
+
+/// The panel, switched on, with what shows pictures on it.
+struct Lit {
+    pixels: Pixels,
+    hz: f64,
+    rates: Vec<f32>,
+    device: DisplayDevice,
+    source: DisplaySource,
+    images: Vec<Image>,
 }
 
 /// Holds the display.  Windows gets it back when this is dropped.
@@ -231,6 +245,7 @@ pub struct Reserved {
     headset: String,
     size: [u32; 2],
     hz: f64,
+    rates: Vec<f32>,
     // In the order in which things have to go.
     watch: Watch,
     images: Vec<Image>,
@@ -239,9 +254,12 @@ pub struct Reserved {
     drawn: ID3D11Texture2D,
     view: ID3D11RenderTargetView,
     next: usize,
+    /// The picture that was drawn last is in there.
+    has_drawn: bool,
     number: u64,
     started_ns: u64,
-    tasks: DisplayTaskPool,
+    giver: Giver,
+    stopwatch: Stopwatch,
     ready: DisplayFence,
     fence: SharedFence,
     gpu: Gpu,
@@ -305,6 +323,62 @@ impl Reserved {
             other => return Err(Refused::for_now(format!("Windows doesn't hand over the display of the {headset} (result {})", other.0))),
         }
         let held = Held { manager, target };
+        let wanted = [geometry.window.width, geometry.window.height];
+        let lit = scanout::first_that_runs(|pixels| Self::light_up(gpu, headset, &held, wanted, geometry.mode_hz().into(), pixels))?;
+        let Lit { pixels, hz, rates, device, source, images } = lit;
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: wanted[0],
+            Height: wanted[1],
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: pixels.drawn,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+            ..Default::default()
+        };
+        let mut drawn = None;
+        // SAFETY: plain COM call that fills in `drawn`.
+        unsafe { gpu.device.CreateTexture2D(&desc, None, Some(&mut drawn))? };
+        let drawn = drawn.ok_or_else(|| Refused::for_now("the graphics driver made no image"))?;
+        let view = target_view(gpu, &drawn, pixels.drawn, 1)?;
+
+        let fence = gpu.create_shared_fence()?;
+        let interop: IDisplayDeviceInterop = device.cast()?;
+        // SAFETY: the handle belongs to `fence` and stays open; the call
+        // returns a reference that is ours.
+        let ready: DisplayFence = unsafe {
+            let opened = interop.OpenSharedHandle(HANDLE(handle(fence.handle()).0), IInspectable::IID)?;
+            IInspectable::from_raw(opened).cast()?
+        };
+        let giver = Giver { headset: headset.to_owned(), tasks: device.CreateTaskPool()? };
+        let no_thread = |e: std::io::Error| Refused::for_now(format!("no thread can be started: {e}"));
+        let stopwatch = Stopwatch::new(fence.fence.clone()).map_err(no_thread)?;
+        let watch = Watch::start(device, source, &fence, giver.clone()).map_err(no_thread)?;
+        tracing::info!(headset, hz, size = ?wanted, "drawing on the headset's own panel");
+        Ok(Self {
+            headset: headset.to_owned(),
+            size: wanted,
+            hz,
+            rates,
+            watch,
+            images,
+            drawn,
+            view,
+            next: 0,
+            has_drawn: false,
+            number: 0,
+            started_ns: shared_now_ns(),
+            giver,
+            stopwatch,
+            ready,
+            fence,
+            gpu: gpu.clone(),
+            _held: held,
+        })
+    }
+
+    /// Switch the panel on and make its images, with this kind of pixels.
+    fn light_up(gpu: &Gpu, headset: &str, held: &Held, wanted: [u32; 2], hz: f64, pixels: Pixels) -> Result<Lit, Refused> {
         let (manager, target) = (&held.manager, &held.target);
         let only: IIterable<DisplayTarget> = vec![Some(target.clone())].try_into()?;
         let asked = manager.TryAcquireTargetsAndCreateEmptyState(&only)?;
@@ -316,15 +390,15 @@ impl Reserved {
         let state = asked.State()?;
         let path = state.ConnectTarget(target)?;
         path.SetScaling(DisplayPathScaling::Identity)?;
-        path.SetSourcePixelFormat(DirectXPixelFormat::R8G8B8A8UIntNormalized)?;
+        path.SetSourcePixelFormat(pixels.shown)?;
         let offered: Vec<DisplayModeInfo> = path.FindModes(DisplayModeQueryOptions::None)?.into_iter().collect();
         let modes = offered.iter().map(read_mode).collect::<windows::core::Result<Vec<_>>>()?;
-        let wanted = [geometry.window.width, geometry.window.height];
-        let Some(chosen) = best(&modes, wanted, f64::from(geometry.refresh_hz)) else {
-            tracing::debug!(?modes, "modes of the headset's display");
+        let Some(chosen) = scanout::best(&modes, wanted, hz) else {
+            tracing::debug!(?modes, ?pixels, "modes of the headset's display");
             return Err(Refused::no_mode(headset, wanted));
         };
         let (mode, hz) = (&offered[chosen], modes[chosen].hz);
+        let rates = distinct_rates(modes.iter().filter(|m| m.plain && m.size == wanted).map(|m| m.hz));
         path.ApplyPropertiesFromMode(mode)?;
         let applied = state.TryApply(DisplayStateApplyOptions::None)?;
         if applied.Status()? != DisplayStateOperationStatus::Success {
@@ -338,7 +412,7 @@ impl Reserved {
         let kind = DisplayPrimaryDescription::CreateInstance(
             wanted[0],
             wanted[1],
-            DirectXPixelFormat::R8G8B8A8UIntNormalized,
+            pixels.shown,
             DirectXColorSpace::RgbFullG22NoneP709,
             false,
             Direct3DMultisampleDescription { Count: 1, Quality: 0 },
@@ -357,66 +431,7 @@ impl Reserved {
             };
             images.push(Image { texture, scanout: device.CreateSimpleScanout(&source, &surface, 0, 1)? });
         }
-        let desc = D3D11_TEXTURE2D_DESC {
-            Width: wanted[0],
-            Height: wanted[1],
-            MipLevels: 1,
-            ArraySize: 1,
-            Format: DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
-            ..Default::default()
-        };
-        let mut drawn = None;
-        // SAFETY: plain COM call that fills in `drawn`.
-        unsafe { gpu.device.CreateTexture2D(&desc, None, Some(&mut drawn))? };
-        let drawn = drawn.ok_or_else(|| Refused::for_now("the graphics driver made no image"))?;
-        let view = target_view(gpu, &drawn, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, 1)?;
-
-        let fence = gpu.create_shared_fence()?;
-        // SAFETY: the handle belongs to `fence` and stays open; the call
-        // returns a reference that is ours.
-        let ready: DisplayFence = unsafe {
-            let opened = interop.OpenSharedHandle(HANDLE(handle(fence.handle()).0), IInspectable::IID)?;
-            IInspectable::from_raw(opened).cast()?
-        };
-        let tasks = device.CreateTaskPool()?;
-        let watch = Watch::start(device, source, &fence).map_err(|e| Refused::for_now(format!("no thread can be started: {e}")))?;
-        tracing::info!(headset, hz, size = ?wanted, "drawing on the headset's own panel");
-        Ok(Self {
-            headset: headset.to_owned(),
-            size: wanted,
-            hz,
-            watch,
-            images,
-            drawn,
-            view,
-            next: 0,
-            number: 0,
-            started_ns: shared_now_ns(),
-            tasks,
-            ready,
-            fence,
-            gpu: gpu.clone(),
-            _held: held,
-        })
-    }
-
-    /// Give the display its task.  Windows 10 doesn't say what became of it.
-    fn execute(&self, task: &DisplayTask) -> Result<(), Refused> {
-        let result = match self.tasks.TryExecuteTask(task) {
-            Err(error) if error.code() == E_NOINTERFACE => return Ok(self.tasks.ExecuteTask(task)?),
-            result => result?,
-        };
-        let (present, source) = (result.PresentStatus()?, result.SourceStatus()?);
-        if present == DisplayPresentStatus::Success {
-            return Ok(());
-        }
-        Err(Refused::for_now(match source {
-            DisplaySourceStatus::PoweredOff => format!("The display of the {} is off.", self.headset),
-            DisplaySourceStatus::OwnedByAnotherDevice => format!("Another program has taken the display of the {}.", self.headset),
-            _ => format!("The display of the {} took no picture (results {} and {}).", self.headset, present.0, source.0),
-        }))
+        Ok(Lit { pixels, hz, rates, device, source, images })
     }
 }
 
@@ -429,7 +444,24 @@ impl Output for Reserved {
         Some((1e9 / self.hz) as u64)
     }
 
-    fn draw(&mut self, painter: &Painter, canvas: &Canvas, _: &Moment) -> Result<(), Refused> {
+    fn rates(&self) -> Vec<f32> {
+        self.rates.clone()
+    }
+
+    fn deepest(&self) -> u32 {
+        DEEPEST
+    }
+
+    fn rank(&self) -> Rank {
+        Rank::Realtime
+    }
+
+    fn draw(&mut self, painter: &Painter, canvas: &Canvas, moment: &Moment) -> Result<(), Refused> {
+        // Without room for it, its image may still be on the display.
+        self.has_drawn = locked(&self.watch.traffic).queue.has_room(moment.under_way, moment.vsync.time_ns);
+        if !self.has_drawn {
+            return Ok(());
+        }
         painter.show(canvas, &self.view, self.size)?;
         // SAFETY: both are images of the same size and the same kind of
         // pixels, and this is the thread that draws.
@@ -438,17 +470,15 @@ impl Output for Reserved {
     }
 
     fn present(&mut self, moment: &Moment) -> Result<Shown, Refused> {
-        if let Ok(error) = self.watch.gone.try_recv() {
-            return Err(Refused::for_now(format!("The display of the {} has gone: {error}", self.headset)));
+        if let Ok(refused) = self.watch.gone.try_recv() {
+            return Err(refused);
         }
-        {
-            let queue = self.watch.queue.lock().unwrap_or_else(PoisonError::into_inner);
-            if shared_now_ns().saturating_sub(queue.last_ns.max(self.started_ns)) > SILENCE_NS {
-                return Err(Refused::for_now(format!("The display of the {} doesn't refresh any more.", self.headset)));
-            }
-            if !queue.has_room() {
-                return Ok(Shown::Busy);
-            }
+        let last_ns = locked(&self.watch.traffic).queue.last_ns();
+        if shared_now_ns().saturating_sub(last_ns.max(self.started_ns)) > SILENCE_NS {
+            return Err(Refused::for_now(format!("The display of the {} doesn't refresh any more.", self.headset)));
+        }
+        if !std::mem::take(&mut self.has_drawn) {
+            return Ok(Shown::Busy);
         }
         self.number += 1;
         // SAFETY: plain COM calls on the thread that draws.
@@ -456,17 +486,27 @@ impl Output for Reserved {
             self.gpu.context.Signal(&self.fence.fence, self.number)?;
             self.gpu.context.Flush();
         }
-        let task = self.tasks.CreateTask()?;
+        let task = self.giver.tasks.CreateTask()?;
         task.SetScanout(&self.images[self.next].scanout)?;
         task.SetWait(&self.ready, self.number)?;
-        self.execute(&task)?;
-        self.watch.queue.lock().unwrap_or_else(PoisonError::into_inner).hand_over(self.number, moment.vsync.time_ns);
+        {
+            let mut traffic = locked(&self.watch.traffic);
+            traffic.queue.hand_over(self.number, moment.vsync.time_ns);
+            if traffic.queue.is_due(self.number, shared_now_ns()) {
+                self.giver.execute(&task)?;
+                traffic.given = self.number;
+            } else {
+                traffic.held.push_back((self.number, task));
+            }
+        }
+        self.stopwatch.start(self.number);
         self.next = (self.next + 1) % self.images.len();
         Ok(Shown::Yes)
     }
 
     fn feedback(&mut self, _: u64) -> Option<Feedback> {
-        self.watch.queue.lock().unwrap_or_else(PoisonError::into_inner).feedback()
+        let way_ns = self.stopwatch.take();
+        locked(&self.watch.traffic).queue.feedback(way_ns)
     }
 }
 
@@ -492,17 +532,11 @@ mod tests {
         assert_eq!(choose(&[(None, Some([1200, 2160]))], &geometry), Some(0));
         // Two that could be it: nobody knows, so none is taken.
         assert_eq!(choose(&[(Some(ANOTHER), size), (None, size)], &geometry), None);
-        assert_eq!(choose(&[(Some(ITS_OWN), Some([1920, 1080]))], &geometry), None);
-    }
-
-    #[test]
-    fn the_mode_fits_the_panel_and_the_wanted_rate() {
-        let mode = |size, hz, plain| Mode { size, hz, plain };
-        let modes = [mode([2880, 1440], 89.95, true), mode([2880, 1440], 60.0, true), mode([1440, 1440], 90.0, true), mode([2880, 1440], 90.0, false)];
-        assert_eq!(best(&modes, [2880, 1440], 90.0), Some(0));
-        assert_eq!(best(&modes, [2880, 1440], 60.0), Some(1));
-        assert_eq!(best(&modes, [2160, 1200], 90.0), None);
-        assert_eq!(best(&modes[3..], [2880, 1440], 90.0), None);
+        // It prefers another size than its driver asks for.
+        let prefers = Some([1920, 1080]);
+        assert_eq!(choose(&[(Some(ANOTHER), size), (Some(ITS_OWN), prefers)], &geometry), Some(1));
+        assert_eq!(choose(&[(Some(ITS_OWN), prefers), (Some(ITS_OWN), size)], &geometry), Some(1));
+        assert_eq!(choose(&[(Some(ANOTHER), prefers)], &geometry), None);
     }
 
     #[test]
@@ -512,31 +546,6 @@ mod tests {
         let id = identification(&edid).expect("there is one");
         assert_eq!((id, id.vendor), (EdidId { vendor: 0xD222, product: 0xAA01 }, 0xD222));
         assert_eq!(identification(&edid[..9]), None);
-    }
-
-    #[test]
-    fn one_picture_waits_at_most_and_late_ones_are_noticed() {
-        const MS: u64 = 1_000_000;
-        let mut queue = Queue::default();
-        assert!(queue.has_room() && queue.feedback().is_none());
-        queue.refresh(100 * MS, 0);
-        queue.hand_over(1, 110 * MS);
-        assert!(!queue.has_room());
-        // Finished in time.
-        queue.refresh(110 * MS, 1);
-        assert!(queue.has_room());
-        assert_eq!(queue.feedback(), Some(Feedback { vsync_ns: Some(110 * MS), late: false, behind: 0 }));
-        assert_eq!(queue.feedback(), None);
-        // Meant for the next but one, so the next may pass without it.
-        queue.hand_over(2, 130 * MS);
-        queue.refresh(120 * MS, 1);
-        assert_eq!(queue.feedback().map(|f| f.late), Some(false));
-        // The card is too slow.
-        queue.refresh(130 * MS, 1);
-        assert_eq!(queue.feedback().map(|f| f.late), Some(true));
-        assert!(!queue.has_room());
-        queue.refresh(140 * MS, 2);
-        assert_eq!((queue.has_room(), queue.feedback().map(|f| f.late)), (true, Some(false)));
     }
 
     /// Only looks; takes nothing.

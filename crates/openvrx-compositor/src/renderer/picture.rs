@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use openvrx_core::camera::Lens;
 use openvrx_core::display::Fov;
 use openvrx_ipc::shared::Placement;
 use windows::Win32::Graphics::Direct3D11::ID3D11ShaderResourceView;
@@ -123,12 +124,61 @@ pub struct Drawn {
     pub shape: Shape,
 }
 
-/// Colours of the drawn surroundings, in linear light.
+/// One camera of the headset in the picture.
+#[derive(Clone)]
+pub struct CameraPicture {
+    /// The eye that sees it (0 left, 1 right), or both.
+    pub eye: Option<usize>,
+    /// A picture of all cameras.
+    pub image: Sampled,
+    /// This camera's part of it: u0, v0, u1, v1.
+    pub part: [f32; 4],
+    /// How it looks.
+    pub tone: CameraTone,
+    /// Where it is.
+    pub place: CameraPlace,
+}
+
+/// How the light of a camera's picture is changed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CameraTone {
+    /// Multiplied with it.
+    pub gain: f32,
+    /// Added to it.
+    pub lift: f32,
+    /// 0 is black and white, 1 as it is.
+    pub saturation: f32,
+    /// 0 to 1.
+    pub opacity: f32,
+}
+
+/// Where a camera's picture is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CameraPlace {
+    /// All around, everything in the direction it really is.
+    Around {
+        /// The camera's lens.
+        lens: Lens,
+        /// Where the camera was when it took the first and the last row of
+        /// the picture.
+        taken_at: [Placement; 2],
+    },
+    /// On a flat screen that faces +z.
+    Screen {
+        /// Its middle.
+        placement: Placement,
+        /// Width and height in metres.
+        size: [f32; 2],
+        /// The lens and the view the screen shows.  Without them it shows
+        /// the picture as it is.
+        lens: Option<(Lens, Fov)>,
+    },
+}
+
+/// Colours of the surroundings without a picture, in linear light.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlaceColors {
-    /// Overhead.
-    pub sky: [f32; 3],
-    /// At the horizon.
+    /// Above the horizon.
     pub horizon: [f32; 3],
     /// The ground.
     pub ground: [f32; 3],
@@ -139,14 +189,12 @@ pub struct PlaceColors {
 /// What is around the user where no application draws.
 #[derive(Clone)]
 pub enum Backdrop {
-    /// The place drawn by shaders.
-    Drawn {
-        /// Its colours.
+    /// A plain ground below a plain colour, where there is no picture.
+    Floor {
+        /// Their colours.
         colors: PlaceColors,
         /// With a grid on the ground.
         grid: bool,
-        /// With dunes on the horizon.
-        dunes: bool,
     },
     /// Nothing but one colour, in linear light.
     Plain([f32; 3]),
@@ -165,8 +213,6 @@ pub struct Surroundings {
     pub origin: Placement,
     /// 1 is normal.
     pub brightness: f32,
-    /// For what moves in them.
-    pub seconds: f32,
 }
 
 /// How every device model is drawn, on top of what its driver gave it.
@@ -204,6 +250,8 @@ pub struct BoundaryLook {
     pub posts: [f32; 4],
     /// Colour and opacity of the markers and the play area.
     pub marker_color: [f32; 4],
+    /// Colour of the warning, and how much of it everything has, 0 to 1.
+    pub warning: [f32; 4],
     /// Height of the floor.
     pub floor: f32,
     /// Height of the walls.
@@ -215,6 +263,21 @@ pub struct BoundaryLook {
     /// Size of a grid cell, distance between posts, width of the lines on
     /// the walls and of the line on the floor, in metres.
     pub sizes: [f32; 4],
+    /// How much of the walls is filled between the lines of the pattern.
+    pub fill: f32,
+    /// The part of the walls' height over which they fade away at the top.
+    pub top_fade: f32,
+    /// A line along the top of the walls.
+    pub top_line: bool,
+    /// How much of the reach along the edge the walls take to fade away,
+    /// beyond the distance of whoever makes them appear.
+    pub softness: f32,
+    /// How many cells the pattern has moved.
+    pub moved: f32,
+    /// Light beside the line on the floor, inside the room.
+    pub floor_glow: f32,
+    /// How much of the floor outside is filled.
+    pub outside_fill: f32,
     /// The line on the floor shows everywhere, also far from everybody.
     pub outline: bool,
     /// How strongly the walls show everywhere, 0 to 1: 1 while the
@@ -223,6 +286,10 @@ pub struct BoundaryLook {
     /// Headset and controllers: x and z, how strongly the edge shows at
     /// them (0 to 1), and how far along the edge that reaches in metres.
     pub devices: [[f32; 4]; MAX_BOUNDARY_DEVICES],
+    /// The same ones: height, how much of the warning colour the edge has at
+    /// them (0 to 1), how far around them that reaches, and how far they are
+    /// from the edge themselves, in metres.
+    pub touches: [[f32; 4]; MAX_BOUNDARY_DEVICES],
     /// The middle and the front of the play area.
     pub markers: Markers,
 }
@@ -235,14 +302,23 @@ impl Default for BoundaryLook {
             floor_line: [0.0; 4],
             posts: [0.0; 4],
             marker_color: [0.0; 4],
+            warning: [0.0; 4],
             floor: 0.0,
             height: 2.0,
             walls: Walls::Grid,
             line: FloorLineKind::Solid,
             sizes: [0.34, 0.5, 0.01, 0.0225],
+            fill: 0.0,
+            top_fade: 0.0,
+            top_line: false,
+            softness: 0.65,
+            moved: 0.0,
+            floor_glow: 0.0,
+            outside_fill: 0.0,
             outline: false,
             everywhere: 0.0,
             devices: [[0.0; 4]; MAX_BOUNDARY_DEVICES],
+            touches: [[0.0; 4]; MAX_BOUNDARY_DEVICES],
             markers: Markers::default(),
         }
     }
@@ -274,14 +350,22 @@ pub enum Walls {
     /// A grid.
     #[default]
     Grid,
-    /// Posts, and a line at the top.
+    /// Posts.
     Posts,
     /// There are none.
     None,
     /// Squares with gaps between them.
     Squares,
-    /// A plain see-through surface with a line at the top.
+    /// A plain see-through surface.
     Plain,
+    /// Round dots.
+    Dots,
+    /// The edges of hexagons.
+    Hexagons,
+    /// Lines from side to side.
+    Lines,
+    /// Slanted lines.
+    Diagonal,
 }
 
 /// How the line on the floor is drawn.
@@ -301,6 +385,12 @@ impl BoundaryLook {
     pub fn shows(&self) -> bool {
         (self.wall[3] > 0.0 || self.floor_line[3] > 0.0 || self.posts[3] > 0.0)
             && (self.outline || self.everywhere > 0.0 || self.devices.iter().any(|d| d[2] > 0.0))
+    }
+
+    /// How many of the places for devices are in use, counted from the first.
+    /// Who only warns counts too: a line that always shows takes the colour.
+    pub fn devices_used(&self) -> usize {
+        self.devices.iter().zip(&self.touches).rposition(|(device, touch)| device[2] > 0.0 || touch[1] > 0.0).map_or(0, |last| last + 1)
     }
 
     /// Whether the walls can be seen where somebody is close.
@@ -327,7 +417,7 @@ pub struct Picture {
     /// How much everything so far is darkened, 0 to 1.
     pub dim: f32,
     /// The headset's camera, over everything so far.
-    pub camera: Vec<Drawn>,
+    pub camera: Vec<CameraPicture>,
     /// The edge of the play area.
     pub boundary: Option<(Arc<BoundaryMesh>, BoundaryLook)>,
     /// The line of somebody who is drawing a new one, over it.

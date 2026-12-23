@@ -60,19 +60,24 @@ pub fn component(way: &str, name: &CStr) -> *mut c_void {
 }
 
 /// Set the headset's properties.  If it offers several refresh rates it
-/// leaves it to the host to choose one.
+/// leaves it to the host to choose one; with `wrong` it names an impossible one.
 pub fn describe(host: &Host, container: u64, rates: &str) {
     let float = |property, value: f32| host.set_property(container, property, 1, &value.to_le_bytes());
     let int32 = |property, value: i32| host.set_property(container, property, 2, &value.to_le_bytes());
     // Triangles at the bottom left, where v begins.
     let mesh = |size: f32| [0.0, 0.0, size, 0.0, 0.0, size].iter().flat_map(|v: &f32| v.to_le_bytes()).collect::<Vec<u8>>();
+    let wrong = rates == "wrong";
     let rates: Vec<u8> = rates.split_whitespace().filter_map(|rate| rate.parse().ok()).flat_map(f32::to_le_bytes).collect();
     let errors = [
         host.set_text(container, 1000, "test"),
         host.set_text(container, 1001, "Test Headset"),
         host.set_text(container, 1005, "OpenVRX"),
         float(2001, 0.011),
-        if rates.is_empty() { float(2002, 90.0) } else { host.set_property(container, 2080, 1, &rates) },
+        match rates.is_empty() {
+            true if wrong => float(2002, 90_000.0),
+            true => float(2002, 90.0),
+            false => host.set_property(container, 2080, 1, &rates),
+        },
         float(2003, 0.064),
         int32(2011, 0x1234),
         int32(2015, 0x5678),
@@ -98,7 +103,7 @@ pub fn obey(host: &Host, device: &Device, command: &str, rest: &str) -> String {
         // Left and top, right and bottom.
         "projection" => host.set_projection_raw(index, &[-1.5, -1.0, 0.5, 1.25], &[-0.5, -1.0, 1.5, 1.25]),
         "size" => host.set_render_size(index, number(0) as u32, number(1) as u32),
-        // `VREvent_LensDistortionChanged`
+        // `VREvent_LensDistortionChanged`.  0 is a driver without a correction.
         "lens" => {
             *lock(&LENS) = number(0);
             host.vendor_event(index, 110, &[0; 6], 0.0);
@@ -150,6 +155,10 @@ unsafe extern "system" fn get_projection_raw(_this: Object, eye: i32, left: *mut
 unsafe extern "system" fn compute_distortion(_this: Object, result: *mut [f32; 6], eye: i32, u: f32, v: f32) -> *mut [f32; 6] {
     let blue = *lock(&LENS);
     let shift = if eye == 0 { 0.0 } else { 0.125 };
+    if blue == 0.0 {
+        *result = [0.0; 6];
+        return result;
+    }
     *result = [u + shift, v, u * 0.95 + shift, v * 0.95, u * blue + shift, v * blue];
     result
 }

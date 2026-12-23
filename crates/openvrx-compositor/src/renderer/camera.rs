@@ -2,21 +2,28 @@
 //!
 //! The pictures come from the headset's driver through the
 //! [`CameraFeed`]; this module puts the newest on the graphics card and
-//! says where it is seen: all around, turned with the head like SteamVR
-//! shows it, or on a screen in front of the user.
+//! says where it is seen: all around like SteamVR shows it, or on a screen in
+//! front of the user.
+//!
+//! All around, everything is where it really is: each eye looks through its
+//! own camera, the lens's distortion is taken out, and the picture stays
+//! where the head was when it was taken, which the picture brings along.
+//! That needs what the driver says about the lens; without it the picture is
+//! on a screen, in its own shape.
 
 use std::sync::Arc;
 
 use glam::{Quat, Vec3};
 use openvrx_config::{CameraConfig, CameraEyes, CameraView};
 use openvrx_core::camera::{CameraFeed, CameraFrame, CameraInfo, FrameLayout, Watching};
+use openvrx_core::pose::Pose;
 use openvrx_ipc::shared::Placement;
 use windows::core::Result;
 use windows::Win32::Graphics::Direct3D11::{ID3D11Texture2D, D3D11_BIND_SHADER_RESOURCE, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT};
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_SAMPLE_DESC};
 
 use super::paint::tools::{missing, slice_view};
-use super::picture::{Drawn, Look, Sampled, Shape};
+use super::picture::{CameraPicture, CameraPlace, CameraTone, Sampled};
 use crate::gpu::Gpu;
 
 /// A picture older than this isn't shown: the camera has stopped.
@@ -30,6 +37,9 @@ struct Uploaded {
     image: Sampled,
     /// The picture it holds.
     frame: Arc<CameraFrame>,
+    /// Where the head was when its first and its last row were taken; where
+    /// it is when it lights up first, if that isn't known.  `None` until then.
+    heads: Option<[Placement; 2]>,
 }
 
 /// What the compositor knows of the camera.
@@ -42,8 +52,6 @@ pub struct CameraLayer {
     watching: Option<Watching>,
     /// Where the screen stays when it doesn't follow the head.
     anchor: Option<Placement>,
-    /// For the saturation: the picture's pixels as they are changed.
-    scratch: Vec<u8>,
 }
 
 /// How much the camera is seen, 0 to 1, and why.
@@ -71,7 +79,7 @@ impl Showing {
 
 impl CameraLayer {
     pub fn new(feed: Arc<CameraFeed>) -> Self {
-        Self { feed, uploaded: None, watching: None, anchor: None, scratch: Vec::new() }
+        Self { feed, uploaded: None, watching: None, anchor: None }
     }
 
     /// The user has the camera on.
@@ -107,35 +115,45 @@ impl CameraLayer {
             Some(Uploaded { texture, image, .. }) => (texture, image),
             None => made(gpu, frame.size)?,
         };
-        let pixels = saturated(&frame.rgba, settings.saturation, &mut self.scratch);
         // SAFETY: the texture is as large as the picture, whose rows are
         // `4 * width` bytes; the frame loop owns the immediate context.
-        unsafe { gpu.context.UpdateSubresource(&texture, 0, None, pixels.as_ptr().cast(), frame.size[0] * 4, 0) };
-        self.uploaded = Some(Uploaded { texture, image, frame });
+        unsafe { gpu.context.UpdateSubresource(&texture, 0, None, frame.rgba.as_ptr().cast(), frame.size[0] * 4, 0) };
+        self.uploaded = Some(Uploaded { texture, image, frame, heads: None });
         Ok(true)
     }
 
-    /// Where the camera is seen at `head`, given how much it is wanted.
-    pub fn place(&mut self, settings: &CameraConfig, showing: Showing, head: &Placement, into: &mut Vec<Drawn>) {
+    /// Where the camera is seen at `head`, where the head is when this
+    /// picture lights up at `lights_up_ns`, given how much it is wanted.
+    pub fn place(&mut self, settings: &CameraConfig, showing: Showing, head: &Placement, lights_up_ns: u64, into: &mut Vec<CameraPicture>) {
         let weight = showing.weight(settings);
-        let Some(uploaded) = self.uploaded.as_ref().filter(|_| weight > 0.0 && self.feed.allowed()) else { return };
+        let Some(uploaded) = self.uploaded.as_mut().filter(|_| weight > 0.0 && self.feed.allowed()) else { return };
         let info = self.feed.info().unwrap_or_default();
-        let look = |camera: usize| look(settings, weight, info.layout, camera);
-        let cameras = pick(settings.eyes, info.layout);
-        let full = settings.view == CameraView::Full && cameras.iter().all(|c| info.fov[*c].is_some());
-        if full {
-            for (eye, camera) in cameras.into_iter().enumerate() {
-                let Some(fov) = info.fov[camera] else { continue };
-                let drawn_for = head.then(&camera_on_head(&info, camera));
-                into.push(Drawn { eye: Some(eye), image: uploaded.image.clone(), look: look(camera), shape: Shape::View { fov, drawn_for } });
+        let tone = tone(settings, weight);
+        let heads = *uploaded.heads.get_or_insert_with(|| {
+            self.feed.lit(&uploaded.frame, lights_up_ns);
+            let known = |pose: Pose| Placement::new(pose.position, pose.orientation);
+            uploaded.frame.heads.map_or([*head; 2], |heads| heads.map(known))
+        });
+        let (image, cameras) = (&uploaded.image, pick(settings.eyes, info.layout));
+        let picture = |eye, camera: usize, place| CameraPicture { eye, image: image.clone(), part: info.layout.part(camera), tone, place };
+        if let (CameraView::Full, [Some(left), Some(right)]) = (settings.view, cameras.map(|camera| info.lens[camera])) {
+            for (eye, lens) in [left, right].into_iter().enumerate() {
+                let taken_at = heads.map(|head| head.then(&camera_on_head(&info, cameras[eye])));
+                into.push(picture(Some(eye), cameras[eye], CameraPlace::Around { lens, taken_at }));
             }
             return;
         }
         // On a screen: one camera, seen by both eyes.
         let camera = cameras[0];
-        let [u0, v0, u1, v1] = info.layout.part(camera);
-        let [width, height] = uploaded.image.size.map(|v| v as f32);
-        let aspect = ((v1 - v0) * height) / ((u1 - u0) * width).max(1.0);
+        let lens = info.lens[camera].map(|lens| (lens, lens.flat_view()));
+        let aspect = match &lens {
+            Some((_, shows)) => shows.height() / shows.width().max(1e-3),
+            None => {
+                let [u0, v0, u1, v1] = info.layout.part(camera);
+                let [width, height] = image.size.map(|v| v as f32);
+                ((v1 - v0) * height) / ((u1 - u0) * width).max(1.0)
+            }
+        };
         let in_front = |head: &Placement| head.then(&Placement::new(Vec3::new(0.0, 0.0, -settings.panel_distance), Quat::IDENTITY));
         let placement = if settings.panel_follows_head {
             in_front(head)
@@ -143,7 +161,7 @@ impl CameraLayer {
             *self.anchor.get_or_insert_with(|| in_front(&upright(head)))
         };
         let size = [settings.panel_width, settings.panel_width * aspect];
-        into.push(Drawn { eye: None, image: uploaded.image.clone(), look: look(camera), shape: Shape::Panel { placement, size, bend: 0.0, tilt: 0.0 } });
+        into.push(picture(None, camera, CameraPlace::Screen { placement, size, lens }));
     }
 }
 
@@ -198,42 +216,19 @@ fn upright(head: &Placement) -> Placement {
     Placement::new(head.translation(), Quat::from_rotation_y(yaw))
 }
 
-/// How a camera's part of the picture looks.
-fn look(settings: &CameraConfig, weight: f32, layout: FrameLayout, camera: usize) -> Look {
-    let gain = settings.brightness * settings.contrast;
-    let lift = settings.brightness * MIDDLE * (1.0 - settings.contrast);
-    Look {
-        bounds: layout.part(camera),
-        scale: [gain, gain, gain, 1.0],
-        bias: [lift, lift, lift, 0.0],
+/// How the settings change the camera's light.
+fn tone(settings: &CameraConfig, weight: f32) -> CameraTone {
+    CameraTone {
+        gain: settings.brightness * settings.contrast,
+        lift: settings.brightness * MIDDLE * (1.0 - settings.contrast),
+        saturation: settings.saturation,
         opacity: settings.opacity * weight,
-        opaque: true,
-        straight: false,
-        hard: false,
     }
-}
-
-/// The pixels with their colours made weaker or stronger.  Returns them as
-/// they are when the saturation is 1.
-fn saturated<'a>(rgba: &'a [u8], saturation: f32, scratch: &'a mut Vec<u8>) -> &'a [u8] {
-    if (saturation - 1.0).abs() < 0.01 {
-        return rgba;
-    }
-    scratch.clear();
-    scratch.extend_from_slice(rgba);
-    for pixel in scratch.chunks_exact_mut(4) {
-        let [r, g, b] = [pixel[0], pixel[1], pixel[2]].map(f32::from);
-        let grey = 0.299 * r + 0.587 * g + 0.114 * b;
-        for channel in &mut pixel[..3] {
-            *channel = (grey + (f32::from(*channel) - grey) * saturation).round().clamp(0.0, 255.0) as u8;
-        }
-    }
-    scratch
 }
 
 #[cfg(test)]
 mod tests {
-    use openvrx_core::camera::{CameraState, StreamRequest};
+    use openvrx_core::camera::{Bend, CameraState, Lens, StreamRequest};
 
     use super::*;
     use crate::gpu::AdapterChoice;
@@ -261,11 +256,13 @@ mod tests {
         let mut seen = |now_ns: u64| {
             let fresh = layer.refresh(&gpu, &settings, false, now_ns).expect("the picture is taken");
             let mut drawn = Vec::new();
-            layer.place(&settings, Showing { shown: true, dashboard: false, near_edge: 0.0 }, &Placement::default(), &mut drawn);
+            layer.place(&settings, Showing { shown: true, dashboard: false, near_edge: 0.0 }, &Placement::default(), now_ns, &mut drawn);
             assert_eq!(fresh, !drawn.is_empty());
             fresh
         };
-        let publish = |received_ns| feed.publish(CameraFrame { size: [2, 2], rgba: vec![128; 16], sequence: 1, received_ns });
+        let publish = |received_ns| {
+            feed.publish(CameraFrame { size: [2, 2], rgba: vec![128; 16], sequence: 1, received_ns, taken_ns: received_ns, heads: None });
+        };
         assert!(!seen(0), "nothing has come yet");
         publish(10);
         assert!(seen(20) && seen(STALE_NS));
@@ -277,6 +274,31 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_stays_where_the_head_was_when_it_was_taken() {
+        let gpu = Gpu::new(AdapterChoice::Software, false).expect("the software renderer works everywhere");
+        let feed = Arc::new(CameraFeed::default());
+        feed.set_allowed(true, StreamRequest::default());
+        feed.set_shown(true);
+        let lens = Lens::from_pixels([1.0; 2], [1.0; 2], [2, 2], Bend::Straight);
+        feed.set_info(Some(CameraInfo { lens: [lens, None], ..CameraInfo::default() }));
+        let (mut layer, settings) = (CameraLayer::new(Arc::clone(&feed)), CameraConfig::default());
+        let facing = |yaw: f32| Pose { orientation: Quat::from_rotation_y(yaw), ..Pose::identity_valid() };
+        let publish = |heads| feed.publish(CameraFrame { size: [2, 2], rgba: vec![128; 16], sequence: 1, received_ns: 50, taken_ns: 20, heads });
+        let mut seen = |yaw: f32, lights_up_ns: u64| {
+            layer.refresh(&gpu, &settings, false, 60).expect("the picture is taken");
+            let (mut drawn, now) = (Vec::new(), Placement::new(Vec3::ZERO, Quat::from_rotation_y(yaw)));
+            layer.place(&settings, Showing { shown: true, dashboard: false, near_edge: 0.0 }, &now, lights_up_ns, &mut drawn);
+            let CameraPlace::Around { taken_at, .. } = drawn[0].place else { panic!("{:?}", drawn[0].place) };
+            taken_at.map(|at| (at.rotation().to_scaled_axis().y * 1000.0).round())
+        };
+        publish(Some([facing(0.1), facing(0.2)]));
+        assert_eq!((seen(0.5, 5_000_020), seen(0.7, 9_000_000)), ([100.0, 200.0], [100.0, 200.0]), "wherever the head is now");
+        assert_eq!(feed.take_lit(), [5.0], "each picture counts once");
+        publish(None);
+        assert_eq!((seen(0.5, 70), seen(0.7, 80)), ([500.0; 2], [500.0; 2]), "it stays where it was first shown");
+    }
+
+    #[test]
     fn each_eye_sees_its_camera_unless_one_is_chosen() {
         assert_eq!(pick(CameraEyes::Both, FrameLayout::LeftRight), [0, 1]);
         assert_eq!(pick(CameraEyes::Right, FrameLayout::TopBottom), [1, 1]);
@@ -284,20 +306,11 @@ mod tests {
     }
 
     #[test]
-    fn colours_can_be_taken_away_and_stock_ones_stay() {
-        let mut scratch = Vec::new();
-        let pixels = [200, 100, 50, 255];
-        assert!(std::ptr::eq(saturated(&pixels, 1.0, &mut scratch), &pixels[..]));
-        let grey = saturated(&pixels, 0.0, &mut scratch).to_vec();
-        assert!(grey[0] == grey[1] && grey[1] == grey[2] && grey[3] == 255, "{grey:?}");
-    }
-
-    #[test]
     fn brightness_and_contrast_keep_middle_grey_with_stock_contrast() {
         let settings = CameraConfig { contrast: 2.0, ..CameraConfig::default() };
-        let look = look(&settings, 1.0, FrameLayout::Mono, 0);
-        assert!((MIDDLE * look.scale[0] + look.bias[0] - MIDDLE).abs() < 1e-6);
-        assert_eq!(look.opacity, 1.0);
+        let tone = tone(&settings, 1.0);
+        assert!((MIDDLE * tone.gain + tone.lift - MIDDLE).abs() < 1e-6);
+        assert_eq!((tone.opacity, tone.saturation), (1.0, 1.0));
     }
 
     #[test]

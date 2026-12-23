@@ -5,7 +5,7 @@ use glam::{Vec2, Vec3};
 
 use openvrx_core::pose::Pose;
 
-use crate::{CalibrationQuality, RoomSetup};
+use crate::{CalibrationQuality, RoomSetup, STATIONARY_RADIUS_M};
 
 /// Height of a headset's tracking point above the floor while it lies on
 /// the floor, in metres.  An estimate: it differs from headset to headset by
@@ -58,11 +58,19 @@ impl RoomSetup {
         Some(BoundarySize { width: max.x - min.x, depth: max.y - min.y, area, perimeter })
     }
 
+    /// Width and depth of the shown boundary along the sides of the play
+    /// area; `None` without one.
+    pub fn boundary_extent(&self) -> Option<Vec2> {
+        crate::rectangle::extent(&self.shown_boundary(), self.play_area_yaw).map(|(min, max)| max - min)
+    }
+
     /// SteamVR's "Quick Calibrate": the headset lies on the floor in the
     /// middle of the space, facing the front.  The floor goes under it, the
     /// play area keeps its size around it, turned like it, and a drawn
-    /// boundary is replaced by the play area's rectangle.  Returns false and
-    /// changes nothing when the pose isn't usable.
+    /// boundary is replaced by the play area's rectangle.  A stationary
+    /// circle goes along as it is.  Without a play area a circle is made, as
+    /// when only the floor is measured ([`RoomSetup::set_floor`]).  Returns
+    /// false and changes nothing when the pose isn't usable.
     pub fn quick_calibrate(&mut self, head: &Pose) -> bool {
         if !head.result.is_valid() || !head.is_finite() {
             return false;
@@ -75,11 +83,18 @@ impl RoomSetup {
         if front.length() < 1e-3 {
             return false;
         }
-        self.floor_height = Some(head.position.y - HEADSET_ON_FLOOR_M);
-        self.play_area_center = Vec3::new(head.position.x, self.play_area_center.y, head.position.z);
+        let floor = head.position.y - HEADSET_ON_FLOOR_M;
         // Heading of -z around +y: yaw 0 faces -z.
-        self.play_area_yaw = (-front.x).atan2(-front.y);
-        self.chaperone.clear();
+        let yaw = (-front.x).atan2(-front.y);
+        if !self.has_play_area() {
+            return self.make_stationary(head.position, yaw, STATIONARY_RADIUS_M, floor, CalibrationQuality::Rough);
+        }
+        self.floor_height = Some(floor);
+        if !self.move_circle(Some(flat(head.position)), yaw) {
+            self.play_area_center = Vec3::new(head.position.x, self.play_area_center.y, head.position.z);
+            self.play_area_yaw = yaw;
+            self.chaperone.clear();
+        }
         self.calibration_quality = CalibrationQuality::Rough;
         true
     }
@@ -154,6 +169,34 @@ mod tests {
         // The standing origin now looks where the headset looked.
         let (_, rotation) = room.standing_origin();
         assert!((rotation * Vec3::NEG_Z - Vec3::NEG_X).length() < 1e-5);
+    }
+
+    #[test]
+    fn without_a_play_area_a_circle_goes_around_the_headset() {
+        let mut room = RoomSetup::default();
+        let left = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        assert!(room.quick_calibrate(&pose(Vec3::new(1.0, 0.12, -0.5), left)));
+        // The same as when only the floor is measured there.
+        let mut measured = RoomSetup::default();
+        let user = Some((Vec3::new(1.0, 1.7, -0.5), room.play_area_yaw));
+        measured.set_floor(0.12 - HEADSET_ON_FLOOR_M, CalibrationQuality::Rough, user);
+        assert_eq!(room, measured);
+        assert!((room.stationary_radius().unwrap() - STATIONARY_RADIUS_M).abs() < 1e-4, "{room:?}");
+        assert!((room.play_area_yaw - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_stationary_circle_stays_one_around_the_headset() {
+        let mut room = RoomSetup::default();
+        room.make_stationary(Vec3::ZERO, 0.0, 1.0, 0.3, CalibrationQuality::Good);
+        let (size, area) = (room.shape_text(), room.play_area_size);
+        let left = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        assert!(room.quick_calibrate(&pose(Vec3::new(1.0, 0.12, -0.5), left)));
+        assert!((room.stationary_radius().unwrap() - 1.0).abs() < 1e-4, "{room:?}");
+        assert_eq!((room.shape_text(), room.play_area_size), (size, area), "its size stays");
+        assert_eq!((room.play_area_center, room.calibration_quality), (Vec3::new(1.0, 0.0, -0.5), CalibrationQuality::Rough));
+        assert!((room.play_area_yaw - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+        assert!((room.floor_height.unwrap() - (0.12 - HEADSET_ON_FLOOR_M)).abs() < 1e-6);
     }
 
     #[test]

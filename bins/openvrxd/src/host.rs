@@ -120,6 +120,10 @@ impl Host for DaemonHost {
     fn settings_key(&self, key: &str) -> Option<String> {
         self.daemon().ok()?.apps.settings_key(key)
     }
+
+    fn is_game(&self, key: &str) -> bool {
+        self.daemon().is_ok_and(|daemon| daemon.apps.library.application(key).is_some_and(|application| application.is_game))
+    }
 }
 
 /// The binding file the user chose in OpenVRX for a program and a kind of

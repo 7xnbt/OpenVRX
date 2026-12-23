@@ -114,7 +114,6 @@ fn high_contrast(swatches: Swatches) -> Theme {
         ..Skin::default()
     };
     let environment = EnvironmentPrefs {
-        drawn: true,
         horizon: Rgb(0, 0, 0),
         ground: Rgb(10, 10, 10),
         grid_color: Some(Rgb(255, 255, 255)),

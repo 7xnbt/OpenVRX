@@ -32,7 +32,7 @@ openvrx-core.workspace = true
 openvrx-ipc.workspace = true
 openvrx-config.workspace = true
 openvrx-input.workspace = true
-openvrx-room-setup.workspace = true
+openvrx-room-setup = { workspace = true, features = ["pictures"] }
 openvrx-tracking.workspace = true
 openvrx-audio.workspace = true
 openvrx-assets = { workspace = true, features = ["devices", "tint"] }
@@ -73,6 +73,8 @@ openvrx-sim.workspace = true
 openvrx-dashboard.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 windows-sys = { version = "0.59", features = ["Win32_UI_Input_KeyboardAndMouse"] }
+# Opens windows from a test, which has a thread of its own.
+winit = { version = "0.30", default-features = false }
 
 [build-dependencies]
 openvrx-brand = { workspace = true, features = ["winres"] }

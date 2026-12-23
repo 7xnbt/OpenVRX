@@ -3,8 +3,8 @@
 //! the user's SteamVR.
 //!
 //! As with icons and models, nothing is copied: the files are read where
-//! SteamVR keeps them.  Without SteamVR there are none, and the surroundings
-//! are drawn instead.
+//! SteamVR keeps them.  Without SteamVR there are none, and plain colours
+//! are all around instead.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -57,11 +57,22 @@ pub fn steamvr_backgrounds() -> Vec<Background> {
     folder().map(|folder| backgrounds_in(&folder)).unwrap_or_default()
 }
 
-/// The picture of the background `name`, if SteamVR has it.
+/// The picture of the background `name`, or SteamVR's default one when it
+/// has none of that name (any more).  No name is no background.
 pub fn steamvr_background(name: &str) -> Option<PathBuf> {
+    background_in(&folder()?, name)
+}
+
+fn background_in(folder: &Path, name: &str) -> Option<PathBuf> {
     let name = Path::new(name.trim()).file_name()?;
-    let picture = folder()?.join(name);
-    picture.is_file().then_some(picture)
+    [folder.join(name), folder.join(DEFAULT_BACKGROUND)].into_iter().find(|picture| picture.is_file())
+}
+
+/// Which of `found` is shown for the setting `name`, as
+/// [`steamvr_background`] decides it.
+pub fn shown(found: &[Background], name: &str) -> Option<usize> {
+    let is = |wanted: &str| found.iter().position(|b| b.name.eq_ignore_ascii_case(wanted));
+    is(name.trim()).or_else(|| is(DEFAULT_BACKGROUND)).filter(|_| !name.trim().is_empty())
 }
 
 /// The backgrounds in a folder laid out like SteamVR's.  Small pictures
@@ -141,6 +152,12 @@ mod tests {
             names,
             [("aurorasky.png", "Aurora sky", true), ("beach.JPG", "Beach", false), ("night_mountains.png", "Night mountains", true)]
         );
+        // What is shown is what the choice says, also for a name that is
+        // gone.
+        for (name, shown_name) in [("beach.JPG", Some("beach.JPG")), ("gone.png", Some("aurorasky.png")), ("", None)] {
+            assert_eq!(background_in(&folder, name), shown_name.map(|name| folder.join(name)), "{name:?}");
+            assert_eq!(shown(&found, name).map(|i| found[i].name.as_str()), shown_name, "{name:?}");
+        }
         std::fs::remove_dir_all(&folder).unwrap();
     }
 }

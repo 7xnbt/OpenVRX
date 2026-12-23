@@ -49,8 +49,6 @@ pub enum Depth {
 pub enum Layout {
     /// None: the vertex program makes them up.
     None,
-    /// Position and normal.
-    Dunes,
     /// Place on the floor, along the edge, height and side.
     Boundary,
     /// Position, normal, place in the texture and colour.
@@ -114,7 +112,6 @@ impl Layout {
         use windows::core::s;
         match self {
             Layout::None => Vec::new(),
-            Layout::Dunes => vec![element(s!("POSITION"), 0, 3, 0), element(s!("NORMAL"), 0, 3, 12)],
             Layout::Boundary => vec![element(s!("POSITION"), 0, 2, 0), element(s!("TEXCOORD"), 0, 2, 8), element(s!("TEXCOORD"), 1, 2, 16)],
             Layout::Model => vec![
                 element(s!("POSITION"), 0, 3, 0),
@@ -136,23 +133,25 @@ impl Layout {
 const VERTEX_PROGRAMS: [(Program, Layout); 7] = [
     (Program::FullVs, Layout::None),
     (Program::PanelVs, Layout::None),
-    (Program::DunesVs, Layout::Dunes),
+    (Program::CameraScreenVs, Layout::None),
     (Program::BoundaryVs, Layout::Boundary),
     (Program::ModelVs, Layout::Model),
     (Program::LensVs, Layout::Lens),
     (Program::HiddenVs, Layout::Hidden),
 ];
 
-const PIXEL_PROGRAMS: [Program; 14] = [
+const PIXEL_PROGRAMS: [Program; 16] = [
+    Program::CameraPs,
+    Program::CameraScreenPs,
     Program::ViewPs,
     Program::PanelPs,
     Program::GlobePs,
-    Program::DrawnPs,
+    Program::GroundPs,
     Program::EmptyPs,
     Program::PanoramaPs,
-    Program::DunesPs,
     Program::WallPs,
     Program::LinePs,
+    Program::FloorPs,
     Program::ModelPs,
     Program::LensPs,
     Program::CopyPs,

@@ -64,7 +64,8 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
                 widgets::setting_row(
                     ui,
                     "Stop the runtime on exit",
-                    "Shut it down when you close OpenVRX. Off: apps keep their devices after the status window closes.",
+                    "The windows close at once, and the runtime ends a few seconds later. Off: it keeps running for games, and ends if SteamVR \
+                     starts while no game and no overlay you opened uses it.",
                     |ui| widgets::toggle(ui, &mut ctx.prefs.stop_runtime_on_exit),
                 );
             });
@@ -94,8 +95,12 @@ mod compat {
     use openvrx_brand::widgets::{self, Btn};
     use openvrx_compat::steamvr::{self, Closed};
     use openvrx_compat::{openxr, Registration};
+    use openvrx_config::compat::CompatConfig;
+    use openvrx_config::RuntimeConfig;
 
     use super::PageCtx;
+    use crate::app::{AppAction, RuntimeView};
+    use crate::backend::Conn;
 
     /// How long SteamVR may take to close by itself before the rest of it is
     /// ended by force.
@@ -110,6 +115,9 @@ mod compat {
         registration: Option<Registration>,
         steamvr: Vec<steamvr::SteamVrProcess>,
         openxr: (Option<PathBuf>, bool),
+        /// The settings in the runtime's file, or why they can't be read.
+        /// Only read while no runtime runs.
+        stored: Option<Result<CompatConfig, String>>,
         /// Something that takes a while, on a thread of its own.
         work: Option<Arc<Mutex<Work>>>,
     }
@@ -120,17 +128,24 @@ mod compat {
     }
 
     impl View {
-        fn look(&mut self, now: f64) {
+        fn look(&mut self, now: f64, stopped: bool) {
+            if !stopped {
+                self.stored = None;
+            } else if self.stored.is_none() {
+                self.looked_at = None;
+            }
             if self.looked_at.is_some_and(|then| now - then < LOOK_EVERY) {
                 return;
             }
             self.looked_at = Some(now);
             let files = openvrx_compat::runtime_files();
             self.registration = Some(openvrx_compat::registration(&files, &openvrx_compat::data_folder()));
-            self.steamvr = steamvr::processes().unwrap_or_else(|error| {
-                tracing::debug!(%error, "the running processes can't be listed");
-                Vec::new()
-            });
+            match steamvr::processes() {
+                Ok(processes) => self.steamvr = processes,
+                // What was seen last is a better guess than none.
+                Err(error) => tracing::debug!(%error, "the running processes can't be listed"),
+            }
+            self.stored = stopped.then(|| openvrx_config::load(&RuntimeConfig::default_path()).map(|c| c.compat).map_err(|e| e.to_string()));
             self.openxr = openxr::openxr_runtime(&files);
         }
 
@@ -156,7 +171,8 @@ mod compat {
 
     pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
         let now = ctx.now;
-        ctx.state.startup.compat.look(now);
+        let stopped = no_runtime(&ctx.model.conn, ctx.view);
+        ctx.state.startup.compat.look(now, stopped);
         widgets::card(ui, |ui| {
             widgets::card_header(ui, icons::VIRTUAL_REALITY, "Games made for SteamVR", None, |_| {});
             ui.add_space(8.0);
@@ -175,13 +191,56 @@ mod compat {
         }
     }
 
+    /// Whether no runtime runs that has the settings: then they are changed in
+    /// its file, which it reads when it starts.
+    fn no_runtime(conn: &Conn, view: RuntimeView) -> bool {
+        matches!(conn, Conn::Down(_)) && view == RuntimeView::Stopped
+    }
+
     fn settings(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
-        let Some(mut config) = ctx.config() else {
-            ui.label(RichText::new("Start the runtime to change these settings.").color(palette().text_dim));
+        let note = |ui: &mut Ui, text: &str| ui.label(RichText::new(text).color(palette().text_dim));
+        if ctx.model.connected() {
+            let Some(mut config) = ctx.config() else {
+                note(ui, "The runtime hasn't sent its settings yet.");
+                return;
+            };
+            if rows(ui, &mut config.compat) {
+                ctx.set_config(config);
+            }
             return;
-        };
-        let before = config.compat.clone();
-        let wanted = &mut config.compat;
+        }
+        match ctx.state.startup.compat.stored.clone() {
+            Some(Ok(mut compat)) => {
+                if rows(ui, &mut compat) {
+                    match store(&RuntimeConfig::default_path(), compat.clone()) {
+                        Ok(()) => {
+                            ctx.state.startup.compat.stored = Some(Ok(compat.clone()));
+                            ctx.actions.push(AppAction::CompatStored(compat));
+                        }
+                        Err(error) => ctx.notify(Tone::Bad, "Couldn't save the change", error),
+                    }
+                }
+            }
+            Some(Err(error)) => widgets::callout(ui, icons::WARNING, Tone::Warn, &format!("The settings can't be read: {error}")),
+            None => {
+                note(ui, "The runtime is starting or stopping. These settings are back in a moment.");
+            }
+        }
+    }
+
+    /// Change the settings in the runtime's file.  The rest of it stays as it
+    /// is now.
+    fn store(file: &Path, compat: CompatConfig) -> Result<(), String> {
+        let mut config = openvrx_config::load(file).map_err(|e| e.to_string())?;
+        config.compat = compat;
+        openvrx_config::save(&config, file).map_err(|e| e.to_string())?;
+        tracing::info!(file = %file.display(), "the settings for SteamVR's place were changed without a runtime");
+        Ok(())
+    }
+
+    /// The settings themselves.  True when the user has changed one.
+    fn rows(ui: &mut Ui, wanted: &mut CompatConfig) -> bool {
+        let before = wanted.clone();
         widgets::setting_row(
             ui,
             "Act as SteamVR while OpenVRX runs",
@@ -194,15 +253,21 @@ mod compat {
             "A game started while the runtime is off starts it, as SteamVR does. Off: the game is told that no VR is available.",
             |ui| widgets::toggle(ui, &mut wanted.start_runtime_for_programs),
         );
+        // Without the first setting, nothing is left that Steam's games could use.
+        let text = if wanted.act_as_steamvr {
+            "While OpenVRX is open, or a game or an overlay you opened uses it, Windows refuses to run SteamVR. Steam can't update SteamVR meanwhile."
+        } else {
+            "While OpenVRX is open, or a game or an overlay you opened uses it, Windows refuses to run SteamVR, so games started from Steam \
+             have no VR unless OpenVRX acts as SteamVR. Steam can't update SteamVR meanwhile."
+        };
+        widgets::setting_row(ui, "Keep SteamVR from starting", text, |ui| widgets::toggle(ui, &mut wanted.keep_steamvr_from_starting));
         widgets::setting_row(
             ui,
             "Warn when SteamVR runs too",
             "Both use the headset, so they get in each other's way. The warning shows here and in the headset.",
             |ui| widgets::toggle(ui, &mut wanted.warn_about_steamvr),
         );
-        if config.compat != before {
-            ctx.set_config(config);
-        }
+        *wanted != before
     }
 
     fn registration(ui: &mut Ui, view: &View) {
@@ -300,5 +365,40 @@ mod compat {
     fn same_file(a: &Path, b: &Path) -> bool {
         a.parent().zip(b.parent()).is_some_and(|(a, b)| openvrx_compat::same_folder(a, b))
             && a.file_name().map(|n| n.to_ascii_lowercase()) == b.file_name().map(|n| n.to_ascii_lowercase())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn without_a_runtime_the_settings_are_changed_in_its_file() {
+            let down = Conn::Down("nobody is there".into());
+            assert!(no_runtime(&down, RuntimeView::Stopped));
+            // It has read the file already, or is about to.
+            assert!(!no_runtime(&down, RuntimeView::Starting) && !no_runtime(&down, RuntimeView::Stopping));
+            assert!(!no_runtime(&Conn::Connecting, RuntimeView::Stopped) && !no_runtime(&Conn::Connected, RuntimeView::Running));
+
+            let folder = std::env::temp_dir().join(format!("openvrx-ui-stored-{}", std::process::id()));
+            let file = folder.join("openvrx.toml");
+            let mut wanted = CompatConfig { keep_steamvr_from_starting: false, ..CompatConfig::default() };
+            store(&file, wanted.clone()).unwrap();
+            assert_eq!(openvrx_config::load(&file).unwrap(), RuntimeConfig { compat: wanted.clone(), ..RuntimeConfig::default() });
+
+            // What else is in the file stays.
+            let mut config = openvrx_config::load(&file).unwrap();
+            config.compositor.render_scale = 1.5;
+            openvrx_config::save(&config, &file).unwrap();
+            wanted.act_as_steamvr = true;
+            store(&file, wanted.clone()).unwrap();
+            config.compat = wanted.clone();
+            assert_eq!(openvrx_config::load(&file).unwrap(), config);
+
+            // One that can't be read isn't replaced.
+            std::fs::write(&file, "render_scale = = 2").unwrap();
+            assert!(store(&file, wanted).is_err());
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "render_scale = = 2");
+            std::fs::remove_dir_all(&folder).unwrap();
+        }
     }
 }

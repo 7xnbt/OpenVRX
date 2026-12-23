@@ -15,13 +15,14 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use openvrx_core::events::RuntimeEvent;
+use openvrx_core::events::{RuntimeEvent, SetupPlace};
 use openvrx_core::runtime::RuntimeState;
 use openvrx_core::time::Timestamp;
 
 use crate::protocol::{
     CameraStatus, ClientKind, ClientSummary, Endpoint, HelloAck, IpcMessage, Request, Response, RuntimeInfo,
 };
+use crate::room::RoomStatus;
 use crate::session::{AppErrorCode, AppRequest, AppResponse};
 use crate::status::{ApplicationEntry, CompositorStatus, RefreshTiming, SessionSummary};
 use crate::transport::{read_message, write_message, Listener, ServerStream, TransportError};
@@ -54,10 +55,19 @@ pub trait Service: Send + Sync + 'static {
     async fn room_setup_toml(&self) -> Result<String, String>;
     /// Replace the room setup.
     async fn set_room_setup_toml(&self, toml: &str) -> Result<(), String>;
+    /// Who sets the room up, and where it belongs.
+    async fn room_status(&self) -> RoomStatus {
+        RoomStatus::default()
+    }
     /// Show the line of somebody who is drawing the edge of the room.
-    async fn draw_room(&self, line: Vec<[f32; 2]>, floor: Option<f32>, wrong: bool) -> Result<(), String> {
-        let _ = (line, floor, wrong);
+    async fn draw_room(&self, line: Vec<[f32; 2]>, floor: Option<f32>, wrong: bool, by: Option<SetupPlace>) -> Result<(), String> {
+        let _ = (line, floor, wrong, by);
         Err("this runtime can't show the line that is drawn".into())
+    }
+    /// The room is being set up somewhere, or isn't any more.
+    async fn set_up_room(&self, by: SetupPlace, under_way: bool, take_over: bool) -> Result<(), String> {
+        let _ = (by, under_way, take_over);
+        Err("this runtime doesn't keep who sets the room up".into())
     }
     /// Ask the runtime to rescan hardware.
     async fn rescan_devices(&self) -> Result<(), String>;
@@ -103,6 +113,10 @@ pub trait Service: Send + Sync + 'static {
     /// Programs that have a session.
     async fn sessions(&self) -> Vec<SessionSummary> {
         Vec::new()
+    }
+    /// What is to start as soon as the game before it is gone.
+    async fn waiting_start(&self) -> Option<crate::switching::WaitingStart> {
+        None
     }
     /// Ask a program to quit.
     async fn quit_session(&self, session: u32) -> Result<(), String> {
@@ -178,6 +192,7 @@ fn is_administration(request: &Request) -> bool {
         Request::SetConfig { .. }
             | Request::SetRoomSetup { .. }
             | Request::DrawRoom { .. }
+            | Request::SetUpRoom { .. }
             | Request::Shutdown
             | Request::DebugCommand { .. }
             | Request::SetDeviceActivated { .. }
@@ -509,14 +524,18 @@ async fn dispatch(service: &Arc<dyn Service>, hub: &ServerHub, request: Request)
             Err(message) => Response::Error { message },
         },
         Request::GetRoomSetup => match service.room_setup_toml().await {
-            Ok(toml) => Response::RoomSetup { toml },
+            Ok(toml) => Response::RoomSetup { toml, status: service.room_status().await },
             Err(message) => Response::Error { message },
         },
         Request::SetRoomSetup { toml } => match service.set_room_setup_toml(&toml).await {
             Ok(()) => Response::Ok,
             Err(message) => Response::Error { message },
         },
-        Request::DrawRoom { line, floor, wrong } => match service.draw_room(line, floor, wrong).await {
+        Request::DrawRoom { line, floor, wrong, by } => match service.draw_room(line, floor, wrong, by).await {
+            Ok(()) => Response::Ok,
+            Err(message) => Response::Error { message },
+        },
+        Request::SetUpRoom { by, under_way, take_over } => match service.set_up_room(by, under_way, take_over).await {
             Ok(()) => Response::Ok,
             Err(message) => Response::Error { message },
         },
@@ -569,7 +588,7 @@ async fn dispatch(service: &Arc<dyn Service>, hub: &ServerHub, request: Request)
             let (refreshes, next) = service.frame_timing(since).await;
             Response::FrameTiming { refreshes, next }
         }
-        Request::GetSessions => Response::Sessions { sessions: service.sessions().await },
+        Request::GetSessions => Response::Sessions { sessions: service.sessions().await, waiting: service.waiting_start().await },
         Request::QuitSession { session } => done(service.quit_session(session).await),
         Request::GetApplications => match service.applications().await {
             Ok(applications) => Response::Applications { applications },
@@ -837,7 +856,8 @@ mod tests {
         assert_eq!(text, r#"{"request":"turn_off_device","device":4}"#);
         assert_eq!(serde_json::from_str::<Request>(&text).unwrap(), request);
         assert!(is_administration(&request), "a VR application may not turn the user's devices off");
-        assert!(is_administration(&Request::DrawRoom { line: Vec::new(), floor: None, wrong: false }), "nor hide the boundary behind a line");
+        assert!(is_administration(&Request::DrawRoom { line: Vec::new(), floor: None, wrong: false, by: None }), "nor hide the boundary behind a line");
+        assert!(is_administration(&Request::SetUpRoom { by: SetupPlace::Pc, under_way: true, take_over: true }), "nor stop the user's setup");
 
         let mut panel = connect_raw(&endpoint).await;
         handshake(&mut panel, ClientKind::ControlPanel).await;

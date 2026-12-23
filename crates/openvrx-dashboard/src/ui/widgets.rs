@@ -164,6 +164,29 @@ pub fn icon_button(ui: &Ui, rect: Rect, name: &str, glyph: &str, on: bool, enabl
     touch.clicked
 }
 
+/// How wide each of some choices is in `room`, given how wide their names
+/// want to be: all the same while every name fits.  Otherwise the short ones
+/// give the long ones what they don't need.
+fn shares(wanted: &[f32], room: f32) -> Vec<f32> {
+    let count = wanted.len().max(1) as f32;
+    if wanted.iter().all(|w| *w <= room / count) {
+        return vec![room / count; wanted.len()];
+    }
+    let total: f32 = wanted.iter().sum();
+    if total <= room {
+        return wanted.iter().map(|w| w + (room - total) / count).collect();
+    }
+    // Not even together: the shortest keep theirs, the rest share evenly.
+    let mut order: Vec<usize> = (0..wanted.len()).collect();
+    order.sort_by(|a, b| wanted[*a].total_cmp(&wanted[*b]));
+    let (mut left, mut widths) = (room, vec![0.0; wanted.len()]);
+    for (done, index) in order.into_iter().enumerate() {
+        widths[index] = wanted[index].min(left / (wanted.len() - done) as f32);
+        left -= widths[index];
+    }
+    widths
+}
+
 /// Choices next to each other, one of them taken.  Returns the one that was
 /// clicked.
 pub fn segments(ui: &Ui, rect: Rect, name: &str, options: &[&str], selected: Option<usize>) -> Option<usize> {
@@ -171,10 +194,15 @@ pub fn segments(ui: &Ui, rect: Rect, name: &str, options: &[&str], selected: Opt
     let s = styled::of(Element::DashControl);
     let well = s.fill(p.well);
     ui.painter().rect_filled(rect, metrics::corner(5), well);
-    let width = (rect.width() - 6.0) / options.len().max(1) as f32;
+    let wanted: Vec<f32> = options
+        .iter()
+        .map(|option| lay_out(ui, option, font::semibold(14.0), p.text, f32::INFINITY, 1).size().x.ceil() + 12.0)
+        .collect();
+    let mut left = rect.left() + 3.0;
     let mut clicked = None;
-    for (index, option) in options.iter().enumerate() {
-        let min = pos2(rect.left() + 3.0 + width * index as f32, rect.top() + 3.0);
+    for (index, (option, width)) in options.iter().zip(shares(&wanted, rect.width() - 6.0)).enumerate() {
+        let min = pos2(left, rect.top() + 3.0);
+        left += width;
         let place = Rect::from_min_size(min, vec2(width, rect.height() - 6.0));
         let touch = touch(ui, place, &format!("{name}:{index}"), true);
         let on = selected == Some(index);
@@ -385,6 +413,15 @@ mod tests {
         let wide = Span { min: 0.1, max: 10.0, step: 0.01, logarithmic: true };
         assert_eq!(wide.at(0.5), 1.0);
         assert!((wide.part_of(1.0) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn long_choices_get_what_short_ones_leave() {
+        assert_eq!(shares(&[40.0, 90.0, 60.0], 300.0), [100.0; 3], "all of them fit");
+        let widths = shares(&[60.0, 130.0, 80.0], 300.0);
+        assert_eq!(widths, [70.0, 140.0, 90.0]);
+        assert_eq!(shares(&[40.0, 200.0, 180.0], 300.0), [40.0, 130.0, 130.0], "the short one isn't cut");
+        assert!(shares(&[], 300.0).is_empty());
     }
 
     #[test]

@@ -221,7 +221,7 @@ mod tests {
     #[test]
     fn a_low_battery_is_mentioned_once() {
         let device = |battery: f32, charging: bool| {
-            let icon = openvrx_assets::IconRequest { driver: None, key: None, kind: openvrx_assets::IconKind::LeftController, state: openvrx_assets::IconState::Ready };
+            let icon = openvrx_assets::IconRequest { driver: None, key: None, kind: openvrx_assets::IconKind::LeftController, state: openvrx_assets::IconState::Ready, named: Vec::new() };
             vec![Device {
                 id: 3,
                 role: Role::Left,

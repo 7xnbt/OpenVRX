@@ -78,8 +78,9 @@ impl Ledger {
         self.lost = true;
     }
 
-    /// The newest finished frame, if it is newer than the last one.
-    pub fn newest_frame(&self) -> Option<FrameSubmission> {
+    /// The newest finished frame that `is_due`, if it is newer than the last
+    /// one.
+    pub fn newest_frame(&self, is_due: impl Fn(&FrameSubmission) -> bool) -> Option<FrameSubmission> {
         let block = &self.setup.block;
         let shown = self.stats.shown;
         let plausible = |number: u64| number > shown && number - shown <= MOST_NEW_FRAMES;
@@ -87,7 +88,7 @@ impl Ledger {
             return None;
         }
         // The program may have changed the number in the meantime.
-        block.newest_ready(shown, |s| self.fence.state(s.fence_value) == FenceState::Reached).filter(|s| plausible(s.number))
+        block.newest_ready(shown, |s| is_due(s) && self.fence.state(s.fence_value) == FenceState::Reached).filter(|s| plausible(s.number))
     }
 
     /// A frame was taken over.  It lights up at `lights_up_ns`; its
@@ -155,6 +156,13 @@ impl Ledger {
     /// another one.
     pub fn ticket_is_used(&self) -> bool {
         self.setup.block.begun.load(Ordering::Acquire) >= self.ticket.index
+    }
+
+    /// The program has read the last ticket, so changing it is of no use any
+    /// more.
+    #[cfg(feature = "renderer")]
+    pub fn ticket_is_taken(&self) -> bool {
+        self.setup.block.taken.load(Ordering::Acquire) == self.ticket.index as u32 || self.ticket_is_used()
     }
 
     /// Whether it is time for another ticket at the refresh `vsync_ns`.

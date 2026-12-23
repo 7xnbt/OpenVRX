@@ -375,6 +375,23 @@ fn the_best_way_is_chosen() {
     assert_eq!(named.sharing(), best);
 }
 
+/// The other way takes over when the better one opens nothing, and then
+/// everything arrives as if it had been chosen from the start.
+#[test]
+fn a_driver_that_breaks_its_promise_is_used_in_the_other_way() {
+    let key = "opengl.promise";
+    let stage = Stage::open(key, AdapterChoice::First);
+    let Some(mut game) = Game::new(&stage, NEWEST, Sharing::Interop, true) else { return };
+    if !needed(Sharing::MemoryObjects).iter().all(|name| game.context.has(name)) {
+        return skipped("the driver for OpenGL has no memory objects, so it promises nothing");
+    }
+    let library = unsafe { OpenGl::with_empty_promises(game.context.window.device_context.0, game.context.context.0) }.expect("a usable context");
+    assert_eq!(library.sharing(), Sharing::MemoryObjects);
+    game.graphics = Watched::new(library, &game.gl);
+    checks::both_eyes_arrive(&stage, &game);
+    assert_eq!(game.graphics.library.sharing(), Sharing::Interop);
+}
+
 #[test]
 fn both_eyes_arrive() {
     for (kind, untidy) in [(Kind::Old, true), (OLDEST, false), (NEWEST, true)] {

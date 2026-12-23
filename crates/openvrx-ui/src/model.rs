@@ -9,10 +9,11 @@ use openvrx_brand::icons;
 use openvrx_brand::theme::{Palette, Tone};
 use openvrx_config::RuntimeConfig;
 use openvrx_core::device::{DeviceClass, Handedness};
-use openvrx_core::events::{NotificationLevel, RuntimeEvent};
+use openvrx_core::events::{NotificationLevel, RuntimeEvent, SetupPlace};
 use openvrx_core::pose::TrackingResult;
 use openvrx_core::runtime::RuntimeState;
 use openvrx_core::DeviceSnapshot;
+use openvrx_ipc::room::RoomStatus;
 use openvrx_ipc::turn_off::TurningOff;
 use openvrx_ipc::{BenchmarkLine, RuntimeInfo, TimingSample};
 use openvrx_room_setup::RoomSetup;
@@ -170,6 +171,8 @@ pub struct Model {
     pub config_error: Option<String>,
     pub room: Option<RoomSetup>,
     pub room_error: Option<String>,
+    /// Who sets the room up, and which tracking space it belongs to.
+    pub room_status: RoomStatus,
     /// The line of somebody who is drawing the edge of the room in the
     /// headset, whether something is wrong with it, and when it came.
     pub room_line: Option<(Vec<glam::Vec2>, bool, Instant)>,
@@ -207,6 +210,7 @@ impl Default for Model {
             config_error: None,
             room: None,
             room_error: None,
+            room_status: RoomStatus::default(),
             room_line: None,
             events: VecDeque::new(),
             history: BTreeMap::new(),
@@ -266,6 +270,7 @@ impl Model {
                     self.timing.clear();
                     self.console_pending = 0;
                     self.live = Live::default();
+                    (self.room_status, self.room_line) = (RoomStatus::default(), None);
                     self.turning_off.clear();
                 }
                 if !(conn == Conn::Connecting && matches!(self.conn, Conn::Down(_))) {
@@ -312,15 +317,25 @@ impl Model {
                 }
                 Err(e) => self.config_error = Some(e.to_string()),
             },
-            Update::Room(text) => match toml::from_str::<RoomSetup>(&text) {
-                Ok(r) => {
-                    self.room = Some(r);
-                    self.room_error = None;
+            Update::Room(text, status) => {
+                match toml::from_str::<RoomSetup>(&text) {
+                    Ok(r) => {
+                        self.room = Some(r);
+                        self.room_error = None;
+                    }
+                    Err(e) => self.room_error = Some(e.to_string()),
                 }
-                Err(e) => self.room_error = Some(e.to_string()),
-            },
+                // There is no event for a dashboard that was open before
+                // this app connected.
+                self.live.dashboard = status.dashboard;
+                self.room_status = status;
+            }
+            // This app's own line comes back as well.
+            Update::Event(RuntimeEvent::RoomDrawing { by: Some(SetupPlace::Pc), .. }) => self.room_line = None,
+            // Only a hint to read the room again.
+            Update::Event(RuntimeEvent::RoomStatusChanged) => {}
             // Many a second, and only for the page that shows it.
-            Update::Event(RuntimeEvent::RoomDrawing { line, wrong }) => {
+            Update::Event(RuntimeEvent::RoomDrawing { line, wrong, .. }) => {
                 let line: Vec<_> = line.into_iter().map(glam::Vec2::from_array).collect();
                 self.room_line = (!line.is_empty()).then(|| (line, wrong, Instant::now()));
             }
@@ -605,6 +620,7 @@ pub fn describe_event(model: &Model, event: &RuntimeEvent) -> (&'static str, Ton
         RuntimeEvent::DeviceDeactivated { device } => (icons::EYE_SLASH, Tone::Neutral, format!("{} hidden from apps", name(device.0))),
         RuntimeEvent::SettingsChanged => (icons::GEAR_SIX, Tone::Neutral, "Settings changed".into()),
         RuntimeEvent::RoomDrawing { .. } => (icons::BOUNDING_BOX, Tone::Neutral, "Play area being drawn".into()),
+        RuntimeEvent::RoomStatusChanged => (icons::BOUNDING_BOX, Tone::Neutral, "Room setup began, ended or moved".into()),
         RuntimeEvent::RoomChanged => (icons::BOUNDING_BOX, Tone::Neutral, "Room setup changed".into()),
         RuntimeEvent::DashboardOpened { .. } => (icons::SQUARES_FOUR, Tone::Neutral, "Dashboard opened".into()),
         RuntimeEvent::DashboardClosed { .. } => (icons::SQUARES_FOUR, Tone::Neutral, "Dashboard closed".into()),

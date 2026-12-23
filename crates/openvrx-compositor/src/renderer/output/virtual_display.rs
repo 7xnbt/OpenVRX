@@ -18,13 +18,18 @@ use windows::Win32::Graphics::Direct3D11::ID3D11RenderTargetView;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
 
 use super::errands::{Errands, Runners, STUCK_NS};
+use super::queue::Stopwatch;
 use super::shared::{Finish, Guarded};
+use super::surface::Way;
 use super::{Feedback, Moment, Output, Refused, Shown, Wanted};
 use crate::gpu::Gpu;
 use crate::renderer::paint::tools::target_view;
 use crate::renderer::paint::{Canvas, Painter};
 
+/// The driver may read one and have another one waiting, while the next is
+/// drawn to.
 const FRAMES: usize = 3;
+const DEEPEST: u32 = FRAMES as u32 - 1;
 
 /// A texture the finished picture goes to.
 struct Frame {
@@ -40,17 +45,33 @@ pub struct Virtual {
     size: [u32; 2],
     frames: [Frame; FRAMES],
     finish: Finish,
+    stopwatch: Stopwatch,
     /// The frame to draw to next.
     next: usize,
     /// There is a finished picture in it.
     drawn: bool,
     /// Pictures handed over so far.
     count: u64,
-    /// When the last one was, until the driver is done with it.
+    /// Those the driver isn't done with, and since when it has the first one.
+    under_way: u32,
     waiting_since: Option<u64>,
-    /// For the driver's thread: when its last refresh was, if it knows.
-    sender: Sender<Option<u64>>,
-    answers: Receiver<Option<u64>>,
+    /// For the driver's thread.
+    sender: Sender<Answer>,
+    answers: Receiver<Answer>,
+    vsync_ns: Option<u64>,
+    /// How many refreshes the driver usually takes, and the pictures since the
+    /// last report that took more.
+    way: Way,
+    late: u32,
+    period_ns: u64,
+}
+
+/// The driver is done with a picture.
+struct Answer {
+    /// The refresh it was meant for.
+    planned_ns: u64,
+    /// When the driver's last refresh was, if it knows: the one that showed the
+    /// picture.
     vsync_ns: Option<u64>,
 }
 
@@ -67,26 +88,36 @@ impl Virtual {
             Ok::<_, windows::core::Error>(Frame { image, target })
         };
         let (sender, answers) = channel();
+        let finish = Finish::new(gpu)?;
         Ok(Self {
             headset: wanted.headset.clone(),
             driver: Arc::clone(driver),
             errands,
             size,
             frames: [frame()?, frame()?, frame()?],
-            finish: Finish::new(gpu)?,
+            stopwatch: Stopwatch::new(finish.fence().clone()).map_err(no_thread)?,
+            finish,
             next: 0,
             drawn: false,
             count: 0,
+            under_way: 0,
             waiting_since: None,
             sender,
             answers,
             vsync_ns: None,
+            way: Way::new(),
+            late: 0,
+            period_ns: 0,
         })
     }
 
     fn listen(&mut self) {
-        while let Ok(vsync_ns) = self.answers.try_recv() {
-            self.waiting_since = None;
+        while let Ok(Answer { planned_ns, vsync_ns }) = self.answers.try_recv() {
+            if let Some(at_ns) = vsync_ns.filter(|_| self.period_ns != 0) {
+                self.late += u32::from(self.way.took(planned_ns, at_ns, self.period_ns));
+            }
+            self.under_way -= 1;
+            self.waiting_since = (self.under_way > 0).then(shared_now_ns);
             self.vsync_ns = vsync_ns;
         }
     }
@@ -97,12 +128,16 @@ impl Output for Virtual {
         format!("The driver of the {}", self.headset)
     }
 
-    fn draw(&mut self, painter: &Painter, canvas: &Canvas, _: &Moment) -> Result<(), Refused> {
+    fn deepest(&self) -> u32 {
+        DEEPEST
+    }
+
+    fn draw(&mut self, painter: &Painter, canvas: &Canvas, moment: &Moment) -> Result<(), Refused> {
         self.listen();
         self.drawn = false;
         let frame = &self.frames[self.next];
-        // The driver still shows the last picture, or still reads this one.
-        if self.waiting_since.is_some() || !frame.image.take()? {
+        // The driver still shows the last ones, or still reads this one.
+        if self.under_way >= moment.under_way || !frame.image.take()? {
             return Ok(());
         }
         let drawn = painter.show(canvas, &frame.target, self.size);
@@ -120,9 +155,11 @@ impl Output for Virtual {
         }
         let work = self.finish.send()?;
         self.count += 1;
-        self.waiting_since = Some(now_ns);
+        self.stopwatch.start(work.number());
+        self.under_way += 1;
+        self.waiting_since = self.waiting_since.or(Some(now_ns));
         let (driver, image, sender) = (Arc::clone(&self.driver), self.frames[self.next].image.clone(), self.sender.clone());
-        let (number, vsync_secs) = (self.count, moment.vsync.time_ns as f64 / 1e9);
+        let (number, planned_ns, vsync_secs) = (self.count, moment.vsync.time_ns, moment.vsync.time_ns as f64 / 1e9);
         self.errands.leave(move || {
             let mut vsync_ns = None;
             // A picture that the card doesn't finish is left out.  A lost
@@ -134,14 +171,17 @@ impl Output for Virtual {
                 vsync_ns = since.map(|(seconds, _)| (shared_now_ns() as f64 - f64::from(seconds) * 1e9) as u64);
             }
             // Nobody listens any more when the output was closed meanwhile.
-            let _ = sender.send(vsync_ns);
+            let _ = sender.send(Answer { planned_ns, vsync_ns });
         });
         self.next = (self.next + 1) % FRAMES;
         Ok(Shown::Yes)
     }
 
-    fn feedback(&mut self, _: u64) -> Option<Feedback> {
+    fn feedback(&mut self, period_ns: u64) -> Option<Feedback> {
+        self.period_ns = period_ns;
         self.listen();
-        self.vsync_ns.take().map(|at| Feedback { vsync_ns: Some(at), ..Feedback::default() })
+        let vsync_ns = Some(self.vsync_ns.take()?);
+        let mistimed = std::mem::take(&mut self.late);
+        Some(Feedback { vsync_ns, late: mistimed > 0, way_ns: self.stopwatch.take(), mistimed, ..Feedback::default() })
     }
 }

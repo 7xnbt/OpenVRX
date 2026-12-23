@@ -124,8 +124,10 @@ fn a_tracker_is_found_under_every_name_steamvr_uses() {
     let found = started.host.setting("trackers", "/devices/00liv_virtualcamera/LIV mine-cam");
     assert_eq!(found, Some(SettingValue::String("TrackerRole_Keyboard".into())), "the role stays under the name it had");
 
-    // A tracker without a role gets the name SteamVR would give it.
-    assert_eq!((role(&started, "mine-spare"), kind(&spare)), (None, None));
+    // A tracker without a role gets the name SteamVR would give it, and a
+    // kind made from its tracking system's name, which here is the driver's.
+    wait_for_kind(&spare, Some("mine_tracker"));
+    assert_eq!(role(&started, "mine-spare"), None);
     choose(&started, "mine-spare", TrackerRole::Chest);
     assert_eq!(kind(&spare).as_deref(), Some("vive_tracker_chest"));
     assert_eq!(started.host.setting("trackers", "/devices/mine/mine-spare"), Some(SettingValue::String("TrackerRole_Chest".into())));

@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use glam::{Quat, Vec3};
+use openvrx_config::boundary::{pattern, LEAST_OPACITY};
 use openvrx_core::display::DisplayGeometry;
 use openvrx_ipc::session::AppKind;
 use openvrx_ipc::shared::{DevicePose, Placement, RoomOrigins, RuntimeBlock, DEVICE_CONNECTED, DEVICE_POSE_VALID, RUNTIME_DASHBOARD_OPEN};
@@ -28,6 +29,10 @@ const HEADSET: u32 = 1;
 const CONTROLLER: u32 = 2;
 const TRACKER: u32 = 3;
 const BASE_STATION: u32 = 4;
+/// A headset that turns pictures itself gets them for the head pose of the
+/// program's frame for this long.  After that the program is too slow, or
+/// stuck, and what moves with the head would stand still with it.
+const FRAME_LEADS_NS: u64 = 50_000_000;
 
 /// The edge of the play area.
 pub struct Boundary {
@@ -71,20 +76,23 @@ pub struct Scenery<'a> {
     pub scene: Option<u32>,
     /// Every overlay.
     pub overlays: &'a [Overlay],
+    /// The headset turns pictures itself, from the head pose they were drawn
+    /// for ([`super::output::Output::turns_pictures`]).
+    pub headset_turns: bool,
     /// The time now.
     pub now_ns: u64,
     /// When the picture lights up.
     pub lights_up_ns: u64,
-    /// When the compositor started, for what moves in the surroundings.
-    pub started_ns: u64,
 }
 
 /// Where the head is.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Head {
-    /// Its pose when the picture lights up.
+    /// The pose the picture is drawn for: the one it has when the picture
+    /// lights up, or that of the program's frame
+    /// ([`Scenery::headset_turns`]).
     pub placement: Placement,
-    /// When the pose was read.
+    /// When the newest pose was read.
     pub read_ns: u64,
 }
 
@@ -141,11 +149,12 @@ impl Scenery<'_> {
         // The other poses first: the head's has to be as new as possible.
         let devices: BTreeMap<u32, Placement> = (1..self.runtime.devices.len() as u32).filter_map(|i| Some((i, self.device_at(i)?))).collect();
         let read_ns = openvrx_core::time::shared_now_ns();
-        let head = head_at(self.runtime, self.lights_up_ns);
+        let head = self.head_of_frame(sessions).unwrap_or_else(|| head_at(self.runtime, self.lights_up_ns));
         let eyes = eyes_of(self.geometry, &head);
         picture.eyes = Some(eyes);
 
-        self.add_worlds(sessions, &head, &eyes, picture);
+        let cameras = [0, 1].map(|eye| head.then(&Placement::from_rows(&self.geometry.camera(eye).eye_to_head)));
+        self.add_worlds(sessions, &head, &cameras, picture);
         picture.surroundings = Some(self.surroundings(sessions, &room));
         let device = |index: u32| if index == 0 { Some(head) } else { devices.get(&index).copied() };
         overlays::place(self.overlays.iter(), OverlayLayer::Application, &head, &room, device, &mut picture.overlays);
@@ -182,21 +191,38 @@ impl Scenery<'_> {
         Head { placement: head, read_ns }
     }
 
+    /// The head pose of the program's frame, for a headset that turns
+    /// pictures itself.
+    ///
+    /// Such a headset has to be told the pose a picture was drawn for.  If
+    /// OpenVRX turned the program's picture to a newer one and named that
+    /// instead, the headset would take the picture for newer than it is: ALVR
+    /// for instance predicts every pose by the time that lies between a pose
+    /// and its picture, and would leave out the time the program took.
+    fn head_of_frame(&self, sessions: &BTreeMap<u32, Session>) -> Option<Placement> {
+        let session = self.headset_turns.then(|| sessions.get(&self.stage.session()?)).flatten()?;
+        let new = self.now_ns.saturating_sub(session.fresh_ns) < FRAME_LEADS_NS;
+        session.frame.as_ref().filter(|_| new)?.head(self.geometry)
+    }
+
     /// The worlds of programs, and the colours over them.
-    fn add_worlds(&self, sessions: &BTreeMap<u32, Session>, head: &Placement, eyes: &[EyeView; 2], picture: &mut Picture) {
+    fn add_worlds(&self, sessions: &BTreeMap<u32, Session>, head: &Placement, cameras: &[Placement; 2], picture: &mut Picture) {
         let shown = self.stage.session().and_then(|id| sessions.get(&id));
+        // The user can turn the turning off, but a headset that does it
+        // itself would then start from a pose the picture wasn't drawn for.
+        let turned = |session: &Session| self.headset_turns || session.ledger.limits.asynchronous_reprojection;
         let own_surroundings = shown.map_or(0.0, |s| s.surroundings.at(self.now_ns)[0]);
         picture.world_weight = self.stage.weight() * (1.0 - own_surroundings.clamp(0.0, 1.0));
         if picture.world_weight > 0.0 {
             match shown {
                 Some(session) => {
                     if let Some(frame) = &session.frame {
-                        frame.place(head, eyes, session.ledger.limits.asynchronous_reprojection, &mut picture.world);
+                        frame.place(head, cameras, turned(session), &mut picture.world);
                     }
                 }
                 None => {
                     if let Some(frame) = self.stage.kept() {
-                        frame.place(head, eyes, true, &mut picture.world);
+                        frame.place(head, cameras, true, &mut picture.world);
                     }
                 }
             }
@@ -209,37 +235,34 @@ impl Scenery<'_> {
             }
             let alive = self.now_ns.saturating_sub(session.fresh_ns) < FROZEN_NS;
             if let Some(frame) = session.frame.as_ref().filter(|_| !scene && alive) {
-                frame.place(head, eyes, session.ledger.limits.asynchronous_reprojection, &mut picture.overlays);
+                frame.place(head, cameras, turned(session), &mut picture.overlays);
             }
         }
     }
 
-    /// The program's own surroundings, the user's panorama, or the drawn
-    /// place.
+    /// The program's own surroundings, the user's panorama or SteamVR's
+    /// background, or plain colours.
     fn surroundings(&self, sessions: &mut BTreeMap<u32, Session>, room: &RoomOrigins) -> Surroundings {
         let settings = self.settings;
         let own = self.scene.and_then(|id| sessions.get_mut(&id)).and_then(|s| s.sky().cloned());
         let (backdrop, brightness) = match (own, self.panorama) {
             (Some(sky), _) => (sky, 1.0),
             (None, Some(image)) => (Backdrop::Panorama([image.clone(), image.clone()]), settings.brightness),
-            (None, None) if settings.place => {
-                // The dunes are no setting any more; the place has none.
-                (Backdrop::Drawn { colors: settings.colors, grid: settings.grid, dunes: false }, settings.brightness)
-            }
+            (None, None) if settings.place => (Backdrop::Floor { colors: settings.colors, grid: settings.grid }, settings.brightness),
             (None, None) => (Backdrop::Plain(settings.colors.horizon), settings.brightness),
         };
-        Surroundings { backdrop, origin: room.standing, brightness, seconds: self.now_ns.saturating_sub(self.started_ns) as f32 / 1e9 }
+        Surroundings { backdrop, origin: room.standing, brightness }
     }
 }
 
 /// Who is near the edge of the play area.
-struct Near {
+pub(super) struct Near {
     /// The head.
-    head: Placement,
+    pub(super) head: Placement,
     /// The controllers.
-    controllers: Vec<Placement>,
+    pub(super) controllers: Vec<Placement>,
     /// The dashboard is open.
-    dashboard: bool,
+    pub(super) dashboard: bool,
 }
 
 /// Heading of a placement: rotation about the y axis, 0 looking along -z.
@@ -270,7 +293,7 @@ pub(super) fn drawing_look(floor: f32, wrong: bool) -> BoundaryLook {
 }
 
 /// Colour of the old boundary while a new one is drawn, in linear light, and
-/// how much weaker it is than otherwise.
+/// how much weaker it is than otherwise, though never too weak to be seen.
 pub(super) const OLD: ([f32; 3], f32) = ([0.45, 0.45, 0.45], 0.7);
 
 /// The old boundary while a new one is drawn.  It still warns somebody who
@@ -278,8 +301,12 @@ pub(super) const OLD: ([f32; 3], f32) = ([0.45, 0.45, 0.45], 0.7);
 /// the hand that draws, which often is close to it, doesn't bring it up.
 fn old_boundary_look(settings: &WallSettings, boundary: &Boundary, room: &RoomOrigins, near: Near) -> BoundaryLook {
     let mut look = boundary_look(settings, boundary, room, &Near { controllers: Vec::new(), dashboard: false, ..near });
+    // A line that can't be used is red; the old boundary mustn't be.  What
+    // is left of a warning fades away in its own colour.
+    look.warning = [OLD.0[0], OLD.0[1], OLD.0[2], 0.0];
+    look.touches.iter_mut().for_each(|touch| touch[1] = 0.0);
     for color in [&mut look.wall, &mut look.floor_line, &mut look.posts] {
-        *color = [OLD.0[0], OLD.0[1], OLD.0[2], color[3] * OLD.1];
+        *color = [OLD.0[0], OLD.0[1], OLD.0[2], (color[3] * OLD.1).max(LEAST_OPACITY)];
     }
     look.outline = false;
     look.markers = Markers::default();
@@ -287,27 +314,33 @@ fn old_boundary_look(settings: &WallSettings, boundary: &Boundary, room: &RoomOr
 }
 
 /// How strongly the edge of the play area shows, and where.
-fn boundary_look(settings: &WallSettings, boundary: &Boundary, room: &RoomOrigins, near: &Near) -> BoundaryLook {
+pub(super) fn boundary_look(settings: &WallSettings, boundary: &Boundary, room: &RoomOrigins, near: &Near) -> BoundaryLook {
     let at = |place: &Placement| [place.position[0], place.position[2]];
     let outside = distance_to_edge(&boundary.corners, at(&near.head)).is_some_and(|d| d < 0.0);
-    let warned = |color: [f32; 4]| match settings.warning.filter(|_| outside) {
-        Some([red, green, blue]) => [red, green, blue, color[3]],
-        None => color,
-    };
+    let [red, green, blue] = settings.warning;
     let whole = near.dashboard && settings.in_dashboard;
     let mut look = BoundaryLook {
-        wall: warned(settings.color),
-        floor_line: warned(settings.floor_color),
-        posts: warned(settings.post_color),
+        wall: settings.color,
+        floor_line: settings.floor_color,
+        posts: settings.post_color,
         marker_color: settings.marker_color,
+        warning: [red, green, blue, if outside && settings.warns_outside { 1.0 } else { 0.0 }],
         floor: boundary.floor,
         height: settings.height,
         walls: settings.walls,
         line: settings.line,
         sizes: settings.sizes,
-        outline: settings.outline || whole,
+        fill: settings.fill,
+        top_fade: settings.top_fade,
+        top_line: settings.top_line,
+        softness: settings.softness,
+        moved: 0.0,
+        floor_glow: settings.floor_glow,
+        outside_fill: settings.outside_fill,
+        outline: settings.outline,
         everywhere: if whole { 1.0 } else { 0.0 },
         devices: [[0.0; 4]; MAX_BOUNDARY_DEVICES],
+        touches: [[0.0; 4]; MAX_BOUNDARY_DEVICES],
         markers: Markers {
             origin: at(&room.standing),
             yaw: yaw_of(&room.standing),
@@ -319,10 +352,12 @@ fn boundary_look(settings: &WallSettings, boundary: &Boundary, room: &RoomOrigin
     };
     let head = settings.headset.then_some((near.head, settings.fade_distance));
     let controllers = near.controllers.iter().filter(|_| settings.controllers).map(|place| (*place, settings.controller_distance));
-    for (slot, (device, fade)) in look.devices.iter_mut().zip(head.into_iter().chain(controllers)) {
+    let places = look.devices.iter_mut().zip(&mut look.touches);
+    for ((slot, touch), (device, fade)) in places.zip(head.into_iter().chain(controllers)) {
         let [x, z] = at(&device);
         let Some(distance) = distance_to_edge(&boundary.corners, [x, z]) else { continue };
         *slot = [x, z, closeness(distance, settings.full_distance.min(fade * 0.95), fade), settings.reach + distance.abs()];
+        *touch = [device.position[1], pattern::heat_at(distance, settings.warning_distance), pattern::TOUCH_REACH + distance.abs(), distance.abs()];
     }
     look
 }
@@ -375,7 +410,59 @@ mod tests {
         let close = look(0.9, 0.0);
         assert!(close.shows() && close.devices[0][2] > 0.7 && close.wall[3] > 0.3, "{close:?}");
         assert_eq!(close.wall[..3], OLD.0);
+        assert!(close.warning[3] == 0.0 && look(0.99, 0.0).touches[0][1] == 0.0, "it stays grey");
         assert!(!close.markers.center);
+    }
+
+    #[test]
+    fn a_faint_old_boundary_gets_no_fainter_while_a_new_one_is_drawn() {
+        let mut config = RuntimeConfig::default();
+        let look = |config: &RuntimeConfig| old_boundary_look(&Settings::from(config).walls, &boundary(), &RoomOrigins::default(), near(0.9));
+        config.boundary.opacity = 0.0;
+        let faint = look(&config);
+        assert_eq!([faint.wall[3], faint.floor_line[3], faint.posts[3]], [LEAST_OPACITY; 3]);
+        config.boundary.opacity = 0.8;
+        assert!((look(&config).wall[3] - 0.56).abs() < 1e-6, "others are weaker than usual");
+    }
+
+    #[test]
+    fn a_warning_fades_to_grey_when_a_new_boundary_is_begun() {
+        let mut config = RuntimeConfig::default();
+        config.boundary.outside.recolor = true;
+        let (boundary, settings, room) = (boundary(), Settings::from(&config).walls, RoomOrigins::default());
+        let mut reveal = crate::renderer::reveal::Reveal::default();
+        let mut now = 0;
+        let mut shown = |look: &dyn Fn() -> BoundaryLook, refreshes: u32| {
+            let mut shown = look();
+            for _ in 0..refreshes {
+                now += 10_000_000;
+                shown = look();
+                reveal.follow(Some(&mut shown), 0.0, now);
+            }
+            shown
+        };
+        let warned = shown(&|| boundary_look(&settings, &boundary, &room, &near(1.1)), 60);
+        assert!(warned.warning[3] == 1.0 && warned.touches[0][1] == 1.0, "{warned:?}");
+        // Some of it is still there right after that, and it isn't black.
+        let fading = shown(&|| old_boundary_look(&settings, &boundary, &room, near(1.1)), 5);
+        assert!(fading.warning[3] > 0.5 && fading.touches[0][1] > 0.5, "{fading:?}");
+        assert_eq!(fading.warning[..3], OLD.0);
+        let after = shown(&|| old_boundary_look(&settings, &boundary, &room, near(1.1)), 60);
+        assert_eq!((after.warning[3], after.touches[0][1]), (0.0, 0.0));
+    }
+
+    #[test]
+    fn who_is_close_enough_to_be_warned_counts_before_the_walls_appear() {
+        let mut config = RuntimeConfig::default();
+        config.boundary.floor_outline = true;
+        config.boundary.warning_distance = 0.7;
+        config.boundary.controller_fade_distance = Some(0.1);
+        let mut who = near(0.0);
+        who.controllers = vec![Placement::new(Vec3::new(0.7, 1.0, 0.0), Quat::IDENTITY)];
+        let look = look_with(&config, &who);
+        assert!(look.devices.iter().all(|device| device[2] == 0.0), "no wall yet");
+        assert!(look.touches[1][1] > 0.1 && look.devices_used() == 2, "{:?}", look.touches[1]);
+        assert!((look.touches[1][3] - 0.3).abs() < 1e-5, "its own distance");
     }
 
     #[test]
@@ -412,10 +499,31 @@ mod tests {
         config.boundary.outside.recolor = true;
         let inside = look_with(&config, &near(0.5));
         let outside = look_with(&config, &near(1.5));
-        let warning = config.boundary.outside.color.linear();
-        assert_ne!(inside.wall[..3], warning);
-        assert_eq!((&outside.wall[..3], &outside.floor_line[..3]), (&warning[..], &warning[..]));
-        assert_eq!(outside.wall[3], inside.wall[3], "as opaque as before");
+        assert_eq!(outside.warning[..3], config.boundary.outside.color.linear());
+        assert_eq!((inside.warning[3], outside.warning[3]), (0.0, 1.0));
+        assert_eq!(outside.wall, inside.wall, "the colour comes over it");
+        config.boundary.outside.recolor = false;
+        assert_eq!(look_with(&config, &near(1.5)).warning[3], 0.0);
+    }
+
+    #[test]
+    fn who_touches_the_edge_is_warned_there() {
+        let mut config = RuntimeConfig::default();
+        config.boundary.warning_distance = 0.2;
+        let mut who = near(0.0);
+        let mut heat = |config: &RuntimeConfig, x: f32| {
+            who.controllers = vec![Placement::new(Vec3::new(x, 1.1, 0.0), Quat::IDENTITY)];
+            look_with(config, &who).touches[1]
+        };
+        assert_eq!(heat(&config, 0.75)[1], 0.0, "a quarter of a metre away");
+        let near_it = heat(&config, 0.87);
+        assert!(near_it[1] > 0.1 && near_it[1] < 0.9 && near_it[0] == 1.1, "{near_it:?}");
+        assert_eq!(heat(&config, 0.98)[1], 1.0);
+        // A hand that is through it still reaches back to it.
+        let through = heat(&config, 1.8);
+        assert!(through[1] == 1.0 && through[2] > 1.0, "{through:?}");
+        config.boundary.warning_distance = 0.0;
+        assert_eq!(heat(&config, 1.0)[1], 0.0, "off");
     }
 
     #[test]
@@ -426,7 +534,7 @@ mod tests {
         assert!(!look_with(&config, &who).shows(), "not unless asked for");
         config.boundary.in_dashboard = true;
         let look = look_with(&config, &who);
-        assert!(look.shows() && look.everywhere == 1.0 && look.outline);
+        assert!(look.shows() && look.everywhere == 1.0);
     }
 
     #[test]

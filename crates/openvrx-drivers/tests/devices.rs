@@ -120,6 +120,71 @@ fn a_device_without_a_kind_gets_the_one_of_its_input_profile() {
     assert_eq!(kind("mine-left").as_deref(), Some("test_controller"), "the driver's own stays");
 }
 
+/// ALVR's headset has neither a kind nor an input profile.  SteamVR calls it
+/// `oculus_hmd` then, after its tracking system.
+#[test]
+fn a_device_without_a_kind_or_a_profile_goes_by_its_tracking_system() {
+    let place = Place::new("a_device_without_a_kind_or_a_profile_goes_by_its_tracking_system");
+    let started = with_devices(&place, "plain-headset left");
+    let headset = started.device("mine-plain-headset");
+    let kind = || headset.with_properties(|all| all.string(7000).map(str::to_owned));
+    wait_until("the headset has a kind", || kind().is_some());
+    assert_eq!(kind().as_deref(), Some("oculus_hmd"));
+
+    // What the driver says later counts, and an empty kind is none.
+    assert_eq!(started.ask(&headset, "text 1037 {mine}/input/headset_profile.json"), "error 0");
+    assert_eq!(kind().as_deref(), Some("test_headset"), "the profile's");
+    assert_eq!(started.ask(&headset, "text 7000 own_headset"), "error 0");
+    assert_eq!(kind().as_deref(), Some("own_headset"), "the driver's own");
+    assert_eq!(started.ask(&headset, "text 7000 "), "error 0");
+    assert_eq!(kind().as_deref(), Some("oculus_hmd"), "none again");
+}
+
+/// Programs that look at a device as soon as they hear of it find its kind.
+#[test]
+fn a_device_has_its_kind_when_programs_learn_of_it() {
+    let place = Place::new("a_device_has_its_kind_when_programs_learn_of_it");
+    let started = with_devices(&place, "left");
+    let mut events = started.runtime.events().subscribe();
+    assert_eq!(started.ask(&started.device("mine-left"), "add plain-headset mine-late"), "added");
+    let mut kind = None;
+    wait_until("the headset is there", || {
+        while let Ok(event) = events.try_recv() {
+            let RuntimeEvent::DeviceActivated { device } = event else { continue };
+            let entry = started.runtime.registry().get(device).expect("it was just announced");
+            // The news of the other one may still be on its way.
+            if entry.descriptor().serial != "mine-late" {
+                continue;
+            }
+            kind = Some(entry.with_properties(|all| all.string(7000).map(str::to_owned)));
+        }
+        kind.is_some()
+    });
+    assert_eq!(kind.flatten().as_deref(), Some("oculus_hmd"));
+}
+
+/// ALVR lets its user choose which headset and controllers the icons show,
+/// and gives the files themselves.
+#[test]
+fn the_status_icons_a_driver_names_are_known() {
+    let place = Place::new("the_status_icons_a_driver_names_are_known");
+    let started = with_devices(&place, "plain-headset left");
+    let headset = started.device("mine-plain-headset");
+    let icons = || headset.descriptor().appearance.status_icons;
+    wait_until("the icons are known", || icons().len() == 4);
+    let icon = |state| icons().get(&format!("Prop_NamedIconPathDevice{state}_String")).cloned();
+    assert_eq!(icon("Off").as_deref(), Some("{oculus}/icons/quest_headset_off.png"));
+    assert_eq!(icon("Ready").as_deref(), Some("{oculus}/icons/quest_headset_ready.png"));
+    assert_eq!(icon("StandbyAlert").as_deref(), Some("{oculus}/icons/quest_headset_standby_alert.gif"));
+    assert_eq!(headset.descriptor().appearance.icon_driver.as_deref(), Some("oculus"));
+
+    // A driver may change them while the device is in use.
+    assert_eq!(started.ask(&headset, "text 5007 {oculus}/icons/quest_headset_standby.png"), "error 0");
+    assert_eq!(icon("Standby").as_deref(), Some("{oculus}/icons/quest_headset_standby.png"));
+    assert_eq!(started.ask(&headset, "text 5001 "), "error 0");
+    assert_eq!(icon("Off"), None);
+}
+
 #[test]
 fn components_have_the_values_the_driver_gave_them() {
     let place = Place::new("components_have_the_values_the_driver_gave_them");

@@ -46,8 +46,8 @@ fn scale3(a: [f32; 3], k: f32) -> [f32; 3] {
 }
 
 impl SceneColors {
-    /// The colors of `env` in a theme made of these swatches.  The sky
-    /// takes the horizon's color.
+    /// The colors of `env` in a theme made of these swatches.  Above the
+    /// horizon is its color, too.
     pub fn of(env: &EnvironmentPrefs, s: &Swatches) -> SceneColors {
         let mut colors = if env.enabled {
             let mut colors = SceneColors::sunlit(s, SUN);

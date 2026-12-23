@@ -11,18 +11,23 @@
 //! protocol version; the daemon answers with [`HelloAck`] and only then serves
 //! requests.  Version mismatches fail the connection instead of pretending.
 
+mod camera;
+
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
 use openvrx_core::device::DeviceSnapshot;
-use openvrx_core::events::RuntimeEvent;
+use openvrx_core::events::{RuntimeEvent, SetupPlace};
 use openvrx_core::hardware::HardwareReport;
 use openvrx_core::runtime::RuntimeState;
 use openvrx_core::time::Timestamp;
 
+use crate::room::RoomStatus;
 use crate::session::{AppRequest, AppResponse};
 use crate::status::{ApplicationEntry, CompositorStatus, RefreshTiming, SessionSummary};
+
+pub use self::camera::{CameraLens, CameraPart, CameraStatus};
 
 /// Protocol version.  Bumped whenever the wire format changes incompatibly.
 ///
@@ -119,6 +124,23 @@ pub enum Request {
         floor: Option<f32>,
         /// It can't be used the way it is.
         wrong: bool,
+        /// Where it is drawn.  The line of one place isn't replaced or taken
+        /// away by the other.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<SetupPlace>,
+    },
+    /// The room is being set up here, step by step, or isn't any more.  Has
+    /// to be repeated: it is forgotten after some seconds.  While somebody
+    /// else is at it, nothing changes; who it is, is in
+    /// [`Response::RoomSetup`].
+    SetUpRoom {
+        /// Where.
+        by: SetupPlace,
+        /// It goes on.
+        under_way: bool,
+        /// Take it from somebody else.
+        #[serde(default)]
+        take_over: bool,
     },
     /// Describe the running runtime: providers, clients, paths, rates.
     GetRuntimeInfo,
@@ -253,6 +275,9 @@ pub enum Response {
     RoomSetup {
         /// The room setup as TOML.
         toml: String,
+        /// Who sets it up, and where it belongs.
+        #[serde(default)]
+        status: RoomStatus,
     },
     /// Subscription accepted; events follow as [`IpcMessage::Event`].
     Subscribed,
@@ -308,6 +333,9 @@ pub enum Response {
     Sessions {
         /// One entry per session.
         sessions: Vec<SessionSummary>,
+        /// What is to start as soon as the game before it is gone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        waiting: Option<crate::switching::WaitingStart>,
     },
     /// VR applications on this PC.
     Applications {
@@ -329,61 +357,6 @@ pub enum Response {
         /// The answer.
         tool: crate::tools::ToolResponse,
     },
-}
-
-/// How the headset's camera is, for the settings.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct CameraStatus {
-    /// The headset's driver has a camera.
-    pub present: bool,
-    /// The settings let it be used.
-    pub allowed: bool,
-    /// The user has it on in the headset.
-    pub shown: bool,
-    /// Pictures come.
-    pub streaming: bool,
-    /// The format they come in, in the driver's words.
-    pub format: Option<String>,
-    /// Pictures a second.
-    pub rate: f32,
-    /// Size of a picture in pixels.
-    pub size: Option<[u32; 2]>,
-    /// Cameras in a picture.
-    pub cameras: u32,
-    /// The driver says what each camera sees, so it can be shown all around.
-    pub knows_view: bool,
-    /// Why the camera can't be used, in words for the user.
-    pub problem: Option<String>,
-}
-
-impl CameraStatus {
-    /// The state of a feed.
-    pub fn of(feed: &openvrx_core::camera::CameraFeed) -> Self {
-        use openvrx_core::camera::CameraState;
-        let state = feed.state();
-        let info = feed.info();
-        let (streaming, format, rate) = match &state {
-            CameraState::Streaming { format, rate } => (true, Some(format.clone()), *rate),
-            _ => (false, None, 0.0),
-        };
-        Self {
-            present: state != CameraState::Missing,
-            allowed: feed.allowed(),
-            shown: feed.shown(),
-            streaming,
-            format,
-            rate,
-            size: feed.latest().map(|frame| frame.size),
-            cameras: info.as_ref().map_or(0, |info| info.layout.cameras() as u32),
-            knows_view: info.as_ref().is_some_and(|info| info.fov.iter().take(info.layout.cameras()).all(Option::is_some)),
-            problem: match state {
-                CameraState::Failed(why) => Some(why),
-                // Why the headset's driver offers none.
-                CameraState::Missing => feed.absent_reason(),
-                _ => None,
-            },
-        }
-    }
 }
 
 /// One iteration of the runtime's housekeeping loop (which polls every
@@ -749,6 +722,21 @@ mod tests {
         assert!(json.contains("\"kind\":\"hello\""), "{json}");
         let decoded: IpcMessage = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded, hello);
+    }
+
+    #[test]
+    fn who_sets_the_room_up_may_be_left_out() {
+        // As programs from before that wrote it.
+        let read = |text: &str| serde_json::from_str::<Request>(text).unwrap();
+        let line = read(r#"{"request":"draw_room","line":[[0.0,1.0]],"wrong":false}"#);
+        assert_eq!(line, Request::DrawRoom { line: vec![[0.0, 1.0]], floor: None, wrong: false, by: None });
+        let begun = read(r#"{"request":"set_up_room","by":"headset","under_way":true}"#);
+        assert_eq!(begun, Request::SetUpRoom { by: SetupPlace::Headset, under_way: true, take_over: false });
+        let room: Response = serde_json::from_str(r#"{"response":"room_setup","toml":"x = 1"}"#).unwrap();
+        assert_eq!(room, Response::RoomSetup { toml: "x = 1".into(), status: RoomStatus::default() });
+        let status = RoomStatus { set_up_by: Some(SetupPlace::Pc), space: Some("lighthouse:7".into()), dashboard: true };
+        let room = Response::RoomSetup { toml: String::new(), status };
+        assert_eq!(serde_json::from_str::<Response>(&serde_json::to_string(&room).unwrap()).unwrap(), room);
     }
 
     #[test]

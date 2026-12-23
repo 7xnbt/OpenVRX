@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use openvrx_config::headset::{
     BoundaryConfig, FloorLine, BOUNDARY_HEIGHT_RANGE, BRIGHTNESS_RANGE, FADE_DISTANCE_RANGE, FLOOR_LINE_WIDTH_RANGE, FULL_DISTANCE_RANGE,
-    GRID_SIZE_RANGE, LINE_WIDTH_RANGE, POST_SPACING_RANGE, REACH_RANGE,
+    FILL_RANGE, GRID_SIZE_RANGE, LINE_WIDTH_RANGE, OPACITY_RANGE, PATTERN_SPEED_RANGE, POST_SPACING_RANGE, REACH_RANGE, TOP_FADE_RANGE, WARNING_DISTANCE_RANGE,
 };
 use openvrx_config::models::{MODEL_OPACITY_RANGE, MODEL_TINT_RANGE};
 use openvrx_config::camera as cam;
@@ -27,8 +27,13 @@ pub struct WallSettings {
     pub post_color: [f32; 4],
     /// The same of the markers and the play area.
     pub marker_color: [f32; 4],
-    /// Colour of everything while the headset is outside, if it changes.
-    pub warning: Option<[f32; 3]>,
+    /// Colour of the warning, in linear light.
+    pub warning: [f32; 3],
+    /// Everything has it while the headset is outside.
+    pub warns_outside: bool,
+    /// Distance from the edge at which it begins to have that colour around
+    /// whoever is there, in metres; 0 is never.
+    pub warning_distance: f32,
     /// Distance of the headset in metres at which it starts to appear.
     pub fade_distance: f32,
     /// Distance in metres at which it is fully there.
@@ -52,6 +57,21 @@ pub struct WallSettings {
     /// Size of a grid cell, distance between posts, width of the lines on
     /// the walls and of the line on the floor, in metres.
     pub sizes: [f32; 4],
+    /// How much of the walls is filled between the lines of the pattern.
+    pub fill: f32,
+    /// The part of the walls' height over which they fade away at the top.
+    pub top_fade: f32,
+    /// A line along the top of the walls.
+    pub top_line: bool,
+    /// How much of the reach along the edge beyond somebody's own distance the
+    /// walls take to fade away.
+    pub softness: f32,
+    /// How fast the pattern moves, in cells a second.
+    pub speed: f32,
+    /// Light beside the line on the floor, inside the room.
+    pub floor_glow: f32,
+    /// How much of the floor outside is filled.
+    pub outside_fill: f32,
     /// A cross in the middle of the play area.
     pub center_marker: bool,
     /// An arrow to its front.
@@ -60,10 +80,11 @@ pub struct WallSettings {
     pub play_area: bool,
 }
 
-/// Colour in linear light with an opacity.
+/// Colour in linear light with an opacity, which is never so low that nobody
+/// sees it.
 fn rgba(color: HexColor, opacity: f32) -> [f32; 4] {
     let [red, green, blue] = color.linear();
-    [red, green, blue, within(opacity, 0.0..=1.0, 0.8)]
+    [red, green, blue, within(opacity, OPACITY_RANGE, 0.8)]
 }
 
 impl From<&BoundaryConfig> for WallSettings {
@@ -71,6 +92,15 @@ impl From<&BoundaryConfig> for WallSettings {
         let stock = BoundaryConfig::default();
         let fade_distance = within(boundary.fade_distance, FADE_DISTANCE_RANGE, stock.fade_distance);
         let floor_opacity = boundary.floor_line_opacity();
+        let grid_size = within(boundary.grid_size, GRID_SIZE_RANGE, stock.grid_size);
+        let post_spacing = within(boundary.post_spacing, POST_SPACING_RANGE, stock.post_spacing);
+        let cell = boundary.style.cell(grid_size, post_spacing);
+        let sizes = [
+            grid_size,
+            post_spacing,
+            boundary.style.drawn_line_width(within(boundary.line_width, LINE_WIDTH_RANGE, stock.line_width), cell),
+            within(boundary.floor_line_width, FLOOR_LINE_WIDTH_RANGE, stock.floor_line_width),
+        ];
         Self {
             enabled: boundary.enabled,
             walls: match boundary.style {
@@ -79,6 +109,10 @@ impl From<&BoundaryConfig> for WallSettings {
                 BoundaryStyle::Floor => Walls::None,
                 BoundaryStyle::Squares => Walls::Squares,
                 BoundaryStyle::Wall => Walls::Plain,
+                BoundaryStyle::Dots => Walls::Dots,
+                BoundaryStyle::Hexagons => Walls::Hexagons,
+                BoundaryStyle::Lines => Walls::Lines,
+                BoundaryStyle::Diagonal => Walls::Diagonal,
             },
             color: rgba(boundary.color, boundary.opacity),
             floor_color: rgba(boundary.floor_line_color(), floor_opacity),
@@ -86,7 +120,9 @@ impl From<&BoundaryConfig> for WallSettings {
             // Markers are as opaque as the line on the floor, but always
             // somewhat there.
             marker_color: rgba(boundary.markers_color(), floor_opacity.max(0.3)),
-            warning: boundary.outside.recolor.then(|| boundary.outside.color.linear()),
+            warning: boundary.outside.color.linear(),
+            warns_outside: boundary.outside.recolor,
+            warning_distance: within(boundary.warning_distance, WARNING_DISTANCE_RANGE, stock.warning_distance),
             fade_distance,
             // Fully there no farther than where it starts to appear.
             full_distance: within(boundary.full_distance, FULL_DISTANCE_RANGE, 0.0).min(fade_distance * 0.95),
@@ -102,12 +138,14 @@ impl From<&BoundaryConfig> for WallSettings {
                 FloorLine::Dashed => FloorLineKind::Dashed,
                 FloorLine::Dotted => FloorLineKind::Dotted,
             },
-            sizes: [
-                within(boundary.grid_size, GRID_SIZE_RANGE, stock.grid_size),
-                within(boundary.post_spacing, POST_SPACING_RANGE, stock.post_spacing),
-                within(boundary.line_width, LINE_WIDTH_RANGE, stock.line_width),
-                within(boundary.floor_line_width, FLOOR_LINE_WIDTH_RANGE, stock.floor_line_width),
-            ],
+            sizes,
+            fill: within(boundary.fill, FILL_RANGE, stock.fill),
+            top_fade: within(boundary.top_fade, TOP_FADE_RANGE, stock.top_fade),
+            top_line: boundary.top_line,
+            softness: within(boundary.softness, 0.0..=1.0, stock.softness),
+            speed: within(boundary.pattern_speed, PATTERN_SPEED_RANGE, 0.0) / cell,
+            floor_glow: within(boundary.floor_glow, 0.0..=1.0, stock.floor_glow),
+            outside_fill: within(boundary.outside_fill, 0.0..=1.0, stock.outside_fill),
             center_marker: boundary.center_marker,
             forward_marker: boundary.forward_marker,
             play_area: boundary.play_area,
@@ -148,16 +186,16 @@ impl From<&DeviceModelsConfig> for ModelSettings {
 /// The settings, checked and ready to use.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
-    /// Show the drawn place; otherwise there is nothing but its horizon's
+    /// Show the surroundings; otherwise there is nothing but their horizon's
     /// colour.
     pub place: bool,
-    /// The place's colours.
+    /// Their colours where there is no picture.
     pub colors: PlaceColors,
-    /// With a grid on the floor.
+    /// With a grid on the ground, there too.
     pub grid: bool,
     /// Brightness of the surroundings, 1 is normal.
     pub brightness: f32,
-    /// A picture to show instead: the user's own, or SteamVR's background.
+    /// The picture all around: the user's own, or SteamVR's background.
     pub panorama: Option<PathBuf>,
     /// The boundary.
     pub walls: WallSettings,
@@ -199,17 +237,9 @@ impl From<&RuntimeConfig> for Settings {
         }
         Self {
             place: place.enabled,
-            colors: PlaceColors {
-                // The sky has no colour of its own any more: the horizon's.
-                sky: place.horizon.linear(),
-                horizon: place.horizon.linear(),
-                ground: place.ground.linear(),
-                grid: place.grid.linear(),
-            },
+            colors: PlaceColors { horizon: place.horizon.linear(), ground: place.ground.linear(), grid: place.grid.linear() },
             grid: place.floor_grid,
             brightness: within(place.brightness, BRIGHTNESS_RANGE, 1.0),
-            // SteamVR's background unless the user chose a picture of their
-            // own or the drawn place.
             panorama: place.picture(openvrx_assets::backgrounds::steamvr_background),
             walls: WallSettings::from(&config.boundary),
             models: ModelSettings::from(&config.device_models),
@@ -255,6 +285,12 @@ mod tests {
         let walls = Settings::from(&config).walls;
         assert!(walls.full_distance < walls.fade_distance, "{walls:?}");
         assert_eq!(walls.sizes[0], 0.34);
+        let boundary = &mut config.boundary;
+        (boundary.top_fade, boundary.pattern_speed, boundary.softness, boundary.fill) = (9.0, f32::INFINITY, f32::NAN, -1.0);
+        (boundary.warning_distance, boundary.floor_glow, boundary.outside_fill) = (50.0, f32::NAN, 7.0);
+        let walls = Settings::from(&config).walls;
+        assert_eq!((walls.top_fade, walls.speed, walls.softness, walls.fill), (0.5, 0.0, 0.8, 0.0));
+        assert_eq!((walls.warning_distance, walls.floor_glow, walls.outside_fill), (1.0, 0.35, 1.0));
     }
 
     #[test]
@@ -273,7 +309,7 @@ mod tests {
     }
 
     #[test]
-    fn the_stock_boundary_is_drawn_as_before() {
+    fn the_stock_boundary_is_calm() {
         let walls = Settings::from(&RuntimeConfig::default()).walls;
         let color = HexColor([0xAC, 0xD1, 0xE9]).linear();
         assert_eq!(walls.color, [color[0], color[1], color[2], 0.8]);
@@ -281,8 +317,34 @@ mod tests {
         let shown = (walls.walls, walls.line, walls.height, walls.fade_distance, walls.full_distance);
         assert_eq!(shown, (Walls::Grid, FloorLineKind::Solid, 2.0, 0.7, 0.0));
         assert_eq!((walls.controller_distance, walls.reach, walls.sizes), (0.7, 1.3, [0.34, 0.5, 0.01, 0.0225]));
-        assert!(walls.headset && walls.controllers && !walls.in_dashboard && walls.warning.is_none());
+        assert_eq!((walls.fill, walls.top_fade, walls.softness, walls.floor_glow), (0.05, 0.12, 0.8, 0.35));
+        assert_eq!((walls.speed, walls.outside_fill, walls.warning_distance), (0.0, 0.0, 0.15), "nothing moves, and only a touch warns");
+        assert!(walls.headset && walls.controllers && !walls.in_dashboard && !walls.warns_outside);
         assert!(!walls.center_marker && !walls.forward_marker && !walls.play_area);
+    }
+
+    #[test]
+    fn a_boundary_that_is_switched_on_can_be_seen() {
+        let mut config = RuntimeConfig::default();
+        (config.boundary.opacity, config.boundary.floor_opacity) = (0.0, Some(0.0));
+        let walls = Settings::from(&config).walls;
+        assert_eq!((walls.color[3], walls.floor_color[3], walls.post_color[3]), (0.1, 0.1, 0.1));
+        // Cells that are smaller than the space between them.
+        config.boundary = BoundaryConfig { style: BoundaryStyle::Squares, grid_size: 0.1, line_width: 0.1, ..Default::default() };
+        assert!((Settings::from(&config).walls.sizes[2] * 5.0 - 0.05).abs() < 1e-6, "half of a cell");
+        // Posts that would touch each other.
+        config.boundary = BoundaryConfig { style: BoundaryStyle::Posts, post_spacing: 0.1, line_width: 0.1, ..Default::default() };
+        assert!((Settings::from(&config).walls.sizes[2] * 1.8 - 0.05).abs() < 1e-6, "half of the distance between them");
+    }
+
+    #[test]
+    fn the_pattern_moves_by_its_own_cells() {
+        let mut config = RuntimeConfig::default();
+        config.boundary.pattern_speed = 0.05;
+        config.boundary.grid_size = 0.2;
+        assert!((Settings::from(&config).walls.speed - 0.25).abs() < 1e-6);
+        config.boundary.style = BoundaryStyle::Posts;
+        assert!((Settings::from(&config).walls.speed - 0.1).abs() < 1e-6, "from post to post");
     }
 
     #[test]

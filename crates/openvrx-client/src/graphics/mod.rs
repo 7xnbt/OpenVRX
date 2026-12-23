@@ -210,7 +210,7 @@ impl OpenSwapchain {
     /// An image that [changes hands](SwapchainImages::changes_hands) does so
     /// here and not in `wait`, because OpenXR lets a runtime use the
     /// program's Vulkan queue here and not there.  The compositor has to be
-    /// done with the image first.  With three images it nearly always is;
+    /// done with the image first.  With four images it nearly always is;
     /// otherwise this waits for it, up to a tenth of a second.
     ///
     /// An error is the graphics device's, and the program has no image then.

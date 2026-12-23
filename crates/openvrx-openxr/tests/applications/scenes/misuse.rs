@@ -263,9 +263,9 @@ fn images_have_to_be_taken_in_order() {
         assert_eq!(release(), order, "nobody waited");
         assert_eq!(wait(), XrResult::SUCCESS);
         assert_eq!(wait(), order, "the one that was waited for has to go first");
-        assert_eq!((acquire(), acquire()), (XrResult::SUCCESS, XrResult::SUCCESS));
-        assert_eq!(acquire(), order, "there are only three");
-        for _ in 0..2 {
+        assert_eq!([acquire(), acquire(), acquire()], [XrResult::SUCCESS; 3]);
+        assert_eq!(acquire(), order, "there are only four");
+        for _ in 0..3 {
             assert_eq!((release(), wait()), (XrResult::SUCCESS, XrResult::SUCCESS));
         }
         assert_eq!(release(), XrResult::SUCCESS);

@@ -7,7 +7,8 @@
 //! 1. what SteamVR assumes for any driver (`driver_defaults.vrsettings`),
 //!    and the few defaults its server has built in (see `built_in`),
 //! 2. SteamVR's defaults,
-//! 3. each driver's defaults,
+//! 3. each driver's defaults, and the few that OpenVRX has otherwise (see
+//!    `others_than_steamvrs`),
 //! 4. what the user set in SteamVR (`steamvr.vrsettings`),
 //! 5. OpenVRX's own file.
 //!
@@ -163,6 +164,7 @@ impl Settings {
         for driver in drivers {
             merge(&mut defaults, read_sections(&driver.resources().join("settings").join("default.vrsettings")));
         }
+        merge(&mut defaults, others_than_steamvrs());
         let user = places.steamvr_config.as_ref().map(|path| read_sections(&path.join("steamvr.vrsettings"))).unwrap_or_default();
         let (sections, unreadable) = match json::read(own) {
             Ok(value) => (sections_of(value), false),
@@ -439,6 +441,17 @@ fn built_in() -> Sections {
     sections
 }
 
+/// Defaults that are other ones in OpenVRX than in SteamVR's files.
+///
+/// SteamVR leaves the camera of a headset off until the user turns it on in
+/// SteamVR, and the `lighthouse` driver then refuses everything about it.
+/// OpenVRX has a setting of its own for that, and never starts a camera that
+/// it doesn't allow, so its users needn't have been to SteamVR's settings.
+fn others_than_steamvrs() -> Sections {
+    let camera = Section::from_iter([("enableCamera".to_owned(), Value::Bool(true))]);
+    Sections::from([("camera".to_owned(), camera)])
+}
+
 fn merge(into: &mut Sections, from: Sections) {
     for (name, section) in from {
         into.entry(name).or_default().extend(section);
@@ -462,7 +475,8 @@ mod tests {
         write(&steamvr.join("resources/settings/driver_defaults.vrsettings"), r#"{ "enable": true, "loadPriority": 0 }"#);
         write(
             &steamvr.join("resources/settings/default.vrsettings"),
-            r#"{ "!!__WARNING__": "don't", "steamvr": { "ipd": 0.063, "requireHmd": true }, "driver_null": { "enable": false } }"#,
+            r#"{ "!!__WARNING__": "don't", "steamvr": { "ipd": 0.063, "requireHmd": true }, "driver_null": { "enable": false },
+                "camera": { "enableCamera": false } }"#,
         );
         install(&steamvr.join("drivers/mine"), "{}");
         write(
@@ -501,7 +515,7 @@ mod tests {
         assert_eq!(settings.bool("driver_lighthouse", "trackedCamera"), Some(true), "the Vive's camera isn't turned down");
         assert_eq!(settings.int32("driver_lighthouse", "cameraFrameRate"), Some(60));
         assert!(!settings.is_changed("driver_lighthouse", "trackedCamera"));
-        assert_eq!(settings.bool("camera", "enableCamera"), None, "that one is in SteamVR's file");
+        assert_eq!(settings.bool("camera", "enableCamera"), Some(true), "SteamVR's file says false");
         settings.set("driver_lighthouse", "trackedCamera", &false.into()).unwrap();
         assert_eq!(settings.bool("driver_lighthouse", "trackedCamera"), Some(false), "they are defaults like any other");
     }

@@ -1,6 +1,7 @@
 //! OpenGL renderer for the VR View: OpenVRX's default environment and the
 //! render models of every device (SteamVR's and third-party drivers' models,
-//! loaded at run time from the user's install; OpenVRX's own when missing).
+//! loaded at run time from the user's install; SteamVR's generic ones when
+//! missing).
 //!
 //! Drawing happens inside egui through a paint callback, so the 3D view is
 //! an ordinary widget.  All GL objects live in the one GL context eframe
@@ -30,7 +31,8 @@ use crate::prefs::EnvironmentPrefs;
 pub struct SceneObject {
     /// Render model name, from the device's driver.
     pub model: String,
-    /// OpenVRX model drawn while `model` loads or when it is missing.
+    /// SteamVR's generic model, drawn while `model` loads or when it is
+    /// missing.  Empty if there is none for the device.
     pub fallback: &'static str,
     /// Model-to-world transform.
     pub transform: Mat4,
@@ -69,10 +71,39 @@ pub struct RenderStats {
     pub gpu_timing: bool,
     /// Why the renderer is unavailable, if it is.
     pub failure: Option<String>,
-    /// Render models that weren't found (their devices use OpenVRX's art).
-    pub missing_models: Vec<String>,
+    /// Render models that weren't found.
+    pub missing_models: MissingModels,
     /// Why the panorama picture can't be shown.
     pub panorama_problem: Option<String>,
+}
+
+/// Render models that weren't found, by what their devices look like now.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct MissingModels {
+    /// SteamVR's generic model is drawn instead.
+    pub replaced: Vec<String>,
+    /// There is no generic model either, so nothing is drawn.
+    pub not_drawn: Vec<String>,
+}
+
+impl MissingModels {
+    fn add(&mut self, model: &str, replaced: bool) {
+        let list = if replaced { &mut self.replaced } else { &mut self.not_drawn };
+        if !list.iter().any(|known| known == model) {
+            list.push(model.to_owned());
+        }
+    }
+
+    /// What to tell the user about them, a line for each kind.
+    pub fn text(&self) -> Option<String> {
+        let line = |what: &str, models: &[String]| (!models.is_empty()).then(|| format!("{what}: {}", models.join(", ")));
+        let lines = [
+            line("Models not found, shown with SteamVR's generic ones", &self.replaced),
+            line("Models not found, not shown", &self.not_drawn),
+        ];
+        let lines: Vec<String> = lines.into_iter().flatten().collect();
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
 }
 
 const STATS_LEN: usize = 240;
@@ -183,10 +214,6 @@ impl Renderer {
                 "u_zenith",
                 "u_horizon",
                 "u_ground_haze",
-                "u_sun_dir",
-                "u_sun_color",
-                "u_time",
-                "u_plain",
                 "u_panorama",
                 "u_use_panorama",
                 "u_brightness",
@@ -324,7 +351,7 @@ impl Renderer {
         let cpu_start = Instant::now();
         let mut draw_calls = 0usize;
         let mut triangles = 0usize;
-        let mut missing: Vec<String> = Vec::new();
+        let mut missing = MissingModels::default();
 
         // Timer query: read the oldest finished one, start the next.
         let mut gpu_ms = None;
@@ -372,10 +399,6 @@ impl Renderer {
             gl.uniform_3_f32_slice(gpu.sky.u("u_zenith"), &c.zenith);
             gl.uniform_3_f32_slice(gpu.sky.u("u_horizon"), &c.horizon);
             gl.uniform_3_f32_slice(gpu.sky.u("u_ground_haze"), &c.ground_haze);
-            gl.uniform_3_f32_slice(gpu.sky.u("u_sun_dir"), &c.sun_dir);
-            gl.uniform_3_f32_slice(gpu.sky.u("u_sun_color"), &c.sun_color);
-            gl.uniform_1_f32(gpu.sky.u("u_time"), scene.time);
-            gl.uniform_1_i32(gpu.sky.u("u_plain"), plain as i32);
             gl.uniform_1_f32(gpu.sky.u("u_brightness"), c.brightness);
             gl.uniform_1_i32(gpu.sky.u("u_use_panorama"), panorama.is_some() as i32);
             gl.uniform_1_i32(gpu.sky.u("u_panorama"), 0);
@@ -441,17 +464,13 @@ impl Renderer {
                 }
                 for o in &scene.objects {
                     let name = if self.model(gl, &o.model).is_some() { o.model.as_str() } else { o.fallback };
-                    if name.is_empty() {
-                        continue;
+                    let ready = !name.is_empty() && self.model(gl, name).is_some();
+                    if !pass_translucent && !o.model.is_empty() && matches!(self.models.get(&o.model), Some(ModelEntry::Missing)) {
+                        // One that still loads will be there in a moment.
+                        let replaced = !name.is_empty() && !matches!(self.models.get(name), Some(ModelEntry::Missing));
+                        missing.add(&o.model, replaced);
                     }
-                    if !pass_translucent
-                        && name != o.model
-                        && matches!(self.models.get(&o.model), Some(ModelEntry::Missing))
-                        && !missing.contains(&o.model)
-                    {
-                        missing.push(o.model.clone());
-                    }
-                    if self.model(gl, name).is_none() {
+                    if !ready {
                         continue;
                     }
                     let gpu = self.gpu.as_ref().expect("initialized above");
@@ -588,4 +607,23 @@ pub fn play_area(room: &openvrx_room_setup::RoomSetup) -> Vec<[f32; 2]> {
     let (s, c) = room.play_area_yaw.sin_cos();
     let center = room.play_area_center;
     [[-hx, -hz], [hx, -hz], [hx, hz], [-hx, hz]].iter().map(|p| [center.x + p[0] * c - p[1] * s, center.z + p[0] * s + p[1] * c]).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MissingModels;
+
+    #[test]
+    fn missing_models_are_named_with_what_is_shown_instead() {
+        let mut missing = MissingModels::default();
+        assert_eq!(missing.text(), None);
+        for model in ["a_headset", "a_glove", "a_headset"] {
+            missing.add(model, true);
+        }
+        let replaced = "Models not found, shown with SteamVR's generic ones: a_headset, a_glove";
+        assert_eq!(missing.text().as_deref(), Some(replaced));
+        // Without SteamVR there is nothing to show instead.
+        missing.add("generic_tracker", false);
+        assert_eq!(missing.text(), Some(format!("{replaced}\nModels not found, not shown: generic_tracker")));
+    }
 }

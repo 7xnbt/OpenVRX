@@ -7,7 +7,7 @@ use openvrx_brand::theme::{font, palette, Tone};
 use openvrx_brand::widgets::{self, Btn};
 use openvrx_brand::{icons, metrics, motion};
 
-use super::backgrounds::{self, Chosen, Now};
+use super::backgrounds;
 use super::editors::{self, Pick};
 use super::PageCtx;
 use crate::app::{AppAction, WindowKind};
@@ -56,7 +56,7 @@ pub fn preview(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
             time: if motion::reduce_motion() { 0.0 } else { ctx.now as f32 },
             colors: SceneColors::of(&env, &ctx.prefs.look.swatches),
             area: area(ctx.model),
-            objects: objects(ctx.model, true, None),
+            objects: objects(ctx.model, None),
             env,
         };
         ui.painter().add(Renderer::callback(ctx.renderer, rect, scene));
@@ -77,9 +77,9 @@ pub fn preview(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
 // Scene
 
 pub fn reset_scene(prefs: &mut Prefs) {
-    let EnvironmentPrefs { enabled, brightness, panorama, drawn, steamvr_background, .. } = EnvironmentPrefs::default();
+    let EnvironmentPrefs { enabled, brightness, panorama, steamvr_background, .. } = EnvironmentPrefs::default();
     let now = prefs.environment.clone();
-    prefs.environment = EnvironmentPrefs { enabled, brightness, panorama, drawn, steamvr_background, ..now };
+    prefs.environment = EnvironmentPrefs { enabled, brightness, panorama, steamvr_background, ..now };
 }
 
 pub fn show_scene(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
@@ -93,15 +93,10 @@ pub fn show_scene(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     }
     ui.label(RichText::new("Background").font(font::regular(14.0)).color(palette().text_strong));
     ui.label(
-        RichText::new("SteamVR's backgrounds, the sky OpenVRX draws, or a picture of yours all around you.")
-            .font(font::regular(12.5))
-            .color(palette().text_dim),
+        RichText::new("One of SteamVR's, or a picture of yours all around you.").font(font::regular(12.5)).color(palette().text_dim),
     );
-    let now = Now { own: env.panorama.as_deref(), drawn: env.drawn, steamvr: &env.steamvr_background };
-    match backgrounds::tiles(ui, now) {
-        Some(Chosen::SteamVr(name)) => (env.panorama, env.drawn, env.steamvr_background) = (None, false, name),
-        Some(Chosen::Drawn) => (env.panorama, env.drawn) = (None, true),
-        None => {}
+    if let Some(name) = backgrounds::tiles(ui, env.panorama.is_none().then_some(env.steamvr_background.as_str())) {
+        (env.panorama, env.steamvr_background) = (None, name);
     }
     if let Some(path) = env.panorama.clone() {
         if editors::chosen_file(ui, &path, "Show SteamVR's background again") {
@@ -127,7 +122,7 @@ pub fn show_colors(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
         ui.label(RichText::new("These show when the surroundings are on.").color(palette().text_dim));
         return;
     }
-    for (title, detail, color) in [("Horizon", "Also the sky OpenVRX draws", &mut env.horizon), ("Ground", "", &mut env.ground)] {
+    for (title, detail, color) in [("Horizon", "What the ground fades into far away", &mut env.horizon), ("Ground", "", &mut env.ground)] {
         widgets::setting_row(ui, title, detail, |ui| ui.horizontal(|ui| editors::color_field(ui, title, color)));
     }
 }

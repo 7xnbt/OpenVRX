@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, Weak};
 use ash::vk;
 use ash::vk::Handle;
 use openvrx_core::display::PixelRect;
+use openvrx_ipc::formats as shared_formats;
 use openvrx_ipc::session::SwapchainRequest;
 
 use self::commands::{Commands, Place, Used};
@@ -236,6 +237,15 @@ impl GraphicsDevice for Vulkan {
 
     fn native_format(&self, format: u32) -> Option<i64> {
         formats::to_vulkan(format).map(|f| i64::from(f.as_raw()))
+    }
+
+    /// Without those whose Direct3D textures the driver can't open.
+    fn formats(&self) -> Vec<i64> {
+        let opens = |format: &&shared_formats::Format| {
+            let request = SwapchainRequest::new(16, 16, 1, format.format);
+            Image::can_import(&self.device, &request).inspect_err(|error| tracing::info!(%error, "a format is left out")).is_ok()
+        };
+        shared_formats::FORMATS.iter().filter(opens).filter_map(|format| self.native_format(format.format)).collect()
     }
 
     fn adapt_request(&self, request: SwapchainRequest) -> SwapchainRequest {

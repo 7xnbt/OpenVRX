@@ -20,6 +20,8 @@ use crate::renderer::paint::tools::{slice_view, target_view, texture, TextureReq
 use crate::renderer::paint::{Canvas, Painter};
 use crate::renderer::picture::{Drawn, EyeView, Look, Picture, Sampled, Shape};
 
+/// The environment variable that has the tests draw on the graphics card.
+const ON_CARD: &str = "OPENVRX_TEST_ON_CARD";
 /// Width and height of an eye image.
 pub const SIDE: u32 = 200;
 /// 45 degrees to every side: a pixel is a hundredth of the distance.
@@ -128,6 +130,8 @@ pub fn display() -> DisplayGeometry {
         vsync_to_photons_secs: 0.011,
         edid: None,
         dsc: None,
+        straight_cameras: false,
+        wanted_hz: None,
     }
 }
 
@@ -179,14 +183,17 @@ pub struct Bench {
 }
 
 impl Bench {
-    /// On the software renderer.
+    /// On the software renderer, which draws the same on every PC.  With
+    /// [`ON_CARD`] in the environment, on the PC's graphics card: for whoever
+    /// has one that nobody has tried yet.
     pub fn new() -> Self {
         Self::with(display())
     }
 
-    /// On the software renderer, with another display.
+    /// The same with another display.
     pub fn with(display: DisplayGeometry) -> Self {
-        Self::on(AdapterChoice::Software, display).expect("the software renderer works everywhere")
+        let choice = if std::env::var_os(ON_CARD).is_some() { AdapterChoice::First } else { AdapterChoice::Software };
+        Self::on(choice, display).unwrap_or_else(|e| panic!("no device for {choice:?}: {e}"))
     }
 
     /// On a chosen graphics card.

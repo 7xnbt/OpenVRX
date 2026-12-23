@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 
 use crate::checks::{self, Checks};
 use crate::sdk::{Event, Functions, Host, Object, Pose, TrackedPose, Vibration};
-use crate::{camera, display, driver, lock, note, Driver};
+use crate::{camera, display, driver, headset_camera, lock, note, Driver};
 
 /// The index of a device that wasn't activated.
 const NOWHERE: u32 = u32::MAX;
@@ -16,6 +16,9 @@ const NOWHERE: u32 = u32::MAX;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Headset,
+    /// A headset like ALVR's: it says neither what kind of controller it is
+    /// nor where its input profile is.
+    PlainHeadset,
     LeftHand,
     RightHand,
     /// A controller for either hand, like the Vive's.
@@ -28,6 +31,7 @@ impl Kind {
     pub fn by_name(name: &str) -> Option<Self> {
         Some(match name {
             "headset" => Self::Headset,
+            "plain-headset" => Self::PlainHeadset,
             "left" => Self::LeftHand,
             "right" => Self::RightHand,
             "wand" => Self::Wand,
@@ -40,7 +44,7 @@ impl Kind {
     /// `ETrackedDeviceClass`
     fn class(self) -> i32 {
         match self {
-            Self::Headset => 1,
+            Self::Headset | Self::PlainHeadset => 1,
             Self::LeftHand | Self::RightHand | Self::Wand => 2,
             Self::Tracker => 3,
             Self::Redirect => 5,
@@ -157,7 +161,7 @@ impl Device {
             // Half a metre to the right of the headset, which looks down -z.
             Kind::Wand => Pose { position: [0.5, 1.2, -0.3], ..still },
             Kind::Tracker => Pose { result: 201, valid: false, ..still },
-            Kind::Headset | Kind::Redirect => still,
+            Kind::Headset | Kind::PlainHeadset | Kind::Redirect => still,
         }
     }
 }
@@ -189,6 +193,19 @@ unsafe extern "system" fn activate(this: Object, index: u32) -> i32 {
             display::describe(host, container, &host.string(&driver.section, "rates").0);
             // Like Oasis: an input profile, and no kind of controller.
             host.set_text(container, 1037, "{mine}/input/headset_profile.json");
+        }
+        Kind::PlainHeadset => {
+            display::describe(host, container, &host.string(&driver.section, "rates").0);
+            for (property, text) in [
+                (1000, "oculus"),
+                (1001, "Miramar"),
+                (5001, "{oculus}/icons/quest_headset_off.png"),
+                (5002, "{oculus}/icons/quest_headset_searching.gif"),
+                (5004, "{oculus}/icons/quest_headset_ready.png"),
+                (5009, "{oculus}/icons/quest_headset_standby_alert.gif"),
+            ] {
+                host.set_text(container, property, text);
+            }
         }
         Kind::LeftHand => activate_hand(host, container, device, 1),
         Kind::RightHand => activate_hand(host, container, device, 2),
@@ -269,18 +286,20 @@ unsafe extern "system" fn enter_standby(this: Object) {
 unsafe extern "system" fn get_component(this: Object, name: *const c_char) -> *mut c_void {
     let Some(driver) = driver().filter(|_| !name.is_null()) else { return null_mut() };
     let name = CStr::from_ptr(name);
-    if device(this).kind == Kind::Headset && name.to_bytes() == b"IVRCameraComponent_003" {
+    if matches!(device(this).kind, Kind::Headset | Kind::PlainHeadset) && name.to_bytes() == b"IVRCameraComponent_003" {
         return match driver.host.string(&driver.section, "camera").0.as_str() {
             "rgb24" => camera::component(),
             "empty" => camera::without_pixels(),
             "silent" => camera::silent(),
+            "stuck" => camera::stuck(),
             "queue" => camera::with_queue(&driver.host),
             "lighthouse" => camera::like_lighthouse(&driver.host),
+            kind @ ("vive" | "index" | "index-jpeg") => headset_camera::component(&driver.host, device(this).index(), kind),
             _ => null_mut(),
         };
     }
     let way = match device(this).kind {
-        Kind::Headset => driver.host.string(&driver.section, "display").0,
+        Kind::Headset | Kind::PlainHeadset => driver.host.string(&driver.section, "display").0,
         // It shows the headset's picture somewhere else.
         Kind::Redirect => "virtual".to_owned(),
         _ => return null_mut(),
@@ -363,10 +382,26 @@ pub fn obey(driver: &Driver, device: &Device, request: &str) -> String {
             let set = |property, place: usize| host.set_property(container, property, 2, &numbers.get(place).copied().unwrap_or_default().to_le_bytes());
             set(2110, 0).max(set(2111, 1)).max(set(2112, 2))
         }
+        // The panel's delay and its refresh rate.
+        "photons" => host.set_property(container, 2001, 1, &number().to_le_bytes()),
+        "hz" => host.set_property(container, 2002, 1, &number().to_le_bytes()),
+        // Programs draw with eyes that aren't turned, as the Index's driver
+        // says it.
+        "straight" => host.set_property(container, 2094, 4, &[u8::from(number() != 0.0)]),
+        // The graphics card it works with, by its LUID.
+        "graphics-card" => host.set_property(container, 2045, 3, &rest.parse::<u64>().unwrap_or_default().to_le_bytes()),
         "setting" => host.set_float(&driver.section, "asked", number()),
         "camera" => return camera::calls(),
         "camera-empty" => {
             camera::send_empty();
+            0
+        }
+        "camera-delay" => {
+            headset_camera::delay(number() as u32);
+            0
+        }
+        "camera-busy" => {
+            headset_camera::busy(number() != 0.0);
             0
         }
         "camera-pixels" => {

@@ -1,19 +1,22 @@
 //! How the boundary of the play area looks in the headset and when it
 //! appears: SteamVR's chaperone settings, and more.
 
-use egui::{pos2, vec2, Color32, Rect, RichText, Sense, Stroke, Ui};
+use egui::{RichText, Ui};
 use openvrx_brand::color::Rgb;
 use openvrx_brand::icons;
+use openvrx_brand::motion;
 use openvrx_brand::theme::{font, palette};
 use openvrx_brand::widgets::{self, Btn};
 use openvrx_config::headset::{
-    BoundaryConfig, BoundaryStyle, FloorLine, BOUNDARY_HEIGHT_RANGE, FADE_DISTANCE_RANGE, FLOOR_LINE_WIDTH_RANGE, GRID_SIZE_RANGE,
-    LINE_WIDTH_RANGE, POST_SPACING_RANGE, REACH_RANGE,
+    BoundaryConfig, BoundaryPreset, BoundaryStyle, FloorLine, BOUNDARY_HEIGHT_RANGE, FADE_DISTANCE_RANGE, FILL_RANGE, FLOOR_LINE_WIDTH_RANGE,
+    GRID_SIZE_RANGE, OPACITY_RANGE, PATTERN_SPEED_RANGE, POST_SPACING_RANGE, REACH_RANGE, TOP_FADE_RANGE,
 };
 use openvrx_config::HexColor;
 
 use super::personalize::editors;
 use super::PageCtx;
+
+mod preview;
 
 /// SteamVR's three grids, as cell sizes in metres.
 const GRIDS: [(&str, f32); 3] = [("Dense", 0.2), ("Medium", 0.34), ("Sparse", 0.6)];
@@ -25,12 +28,16 @@ pub fn card(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     let Some(mut config) = ctx.config() else { return };
     let before = config.boundary.clone();
     let boundary = &mut config.boundary;
-    look_card(ui, boundary);
+    let advanced = ctx.prefs.advanced;
+    look_card(ui, boundary, advanced);
     if boundary.enabled {
-        appear_card(ui, boundary);
+        appear_card(ui, boundary, advanced);
         floor_card(ui, boundary);
+        warning_card(ui, boundary);
         markers_card(ui, boundary);
-        outside_card(ui, boundary);
+        if !advanced {
+            more(ui, ctx, boundary.style);
+        }
     }
     keep_possible(boundary);
     if config.boundary != before {
@@ -45,6 +52,23 @@ fn keep_possible(boundary: &mut BoundaryConfig) {
     if boundary.full_distance > most {
         boundary.full_distance = most;
     }
+}
+
+/// Says that there is more than what is shown.
+fn more(ui: &mut Ui, ctx: &mut PageCtx<'_>, style: BoundaryStyle) {
+    ui.horizontal_wrapped(|ui| {
+        note(
+            ui,
+            if style.has_walls() {
+                "The fill, the ends of the walls and a moving pattern are among the advanced settings."
+            } else {
+                "How softly the line ends is among the advanced settings."
+            },
+        );
+        if ui.add(Btn::ghost("Show them").small()).on_hover_text("Turns on “Advanced settings” at the bottom of the sidebar").clicked() {
+            ctx.prefs.advanced = true;
+        }
+    });
 }
 
 fn note(ui: &mut Ui, text: &str) {
@@ -65,9 +89,22 @@ fn centimetres(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusive<f32
     }
 }
 
+fn percent_row(ui: &mut Ui, title: &str, help: &str, value: &mut f32, range: std::ops::RangeInclusive<f32>) {
+    widgets::setting_row(ui, title, help, |ui| {
+        ui.add(widgets::slider(value, range).percent());
+    });
+}
+
+/// An opacity as it is drawn, which changes only when the user moves it.
+fn opacity_row(ui: &mut Ui, title: &str, help: &str, drawn: f32) -> Option<f32> {
+    let mut value = drawn;
+    percent_row(ui, title, help, &mut value, OPACITY_RANGE);
+    (value != drawn).then_some(value)
+}
+
 fn color_row(ui: &mut Ui, title: &str, help: &str, id: &str, color: &mut HexColor) {
     let mut shown = rgb(*color);
-    widgets::setting_row(ui, title, help, |ui| editors::color_field(ui, id, &mut shown));
+    widgets::setting_row(ui, title, help, |ui| ui.horizontal(|ui| editors::color_field(ui, id, &mut shown)));
     *color = hex(shown);
 }
 
@@ -85,26 +122,39 @@ fn own_color_row(ui: &mut Ui, title: &str, follows: &str, id: &str, color: &mut 
     }
 }
 
-fn look_card(ui: &mut Ui, boundary: &mut BoundaryConfig) {
+fn look_card(ui: &mut Ui, boundary: &mut BoundaryConfig, advanced: bool) {
     widgets::card(ui, |ui| {
         widgets::card_header(ui, icons::POLYGON, "Boundary in the headset", Some("Shown when you come close to the edge"), |ui| {
-            if *boundary != BoundaryConfig::default() && ui.add(Btn::ghost("Reset all").small()).clicked() {
+            if *boundary != BoundaryConfig::default() && ui.add(Btn::ghost("Back to defaults").small()).clicked() {
                 *boundary = BoundaryConfig::default();
             }
         });
         ui.add_space(4.0);
-        let help = "Off: nothing warns you before you hit a wall";
+        let help = boundary.stays_away().unwrap_or("Off: nothing warns you before you hit a wall");
         widgets::setting_row(ui, "Show the boundary", help, |ui| widgets::toggle(ui, &mut boundary.enabled));
         if !boundary.enabled {
             return;
         }
-        preview(ui, boundary);
-        let styles: Vec<(BoundaryStyle, &str)> = BoundaryStyle::ALL.iter().map(|s| (*s, s.label())).collect();
-        widgets::setting_row(ui, "Style", "", |ui| widgets::segmented(ui, "boundary-style", &mut boundary.style, &styles));
-        color_row(ui, "Color", "Of the walls", "boundary-color", &mut boundary.color);
-        widgets::setting_row(ui, "Opacity", "Of the walls, at their strongest", |ui| {
-            ui.add(widgets::slider(&mut boundary.opacity, 0.0..=1.0).percent());
-        });
+        preview::room(ui, boundary);
+        ui.add_space(4.0);
+        let looks: Vec<(Option<BoundaryPreset>, &str)> = BoundaryPreset::ALL.iter().map(|p| (Some(*p), p.label())).collect();
+        let before = BoundaryPreset::of(boundary);
+        let mut look = before;
+        let help = "Each sets everything about how it looks. Distances and markers stay yours";
+        widgets::setting_row(ui, "Ready-made looks", help, |ui| widgets::segmented(ui, "boundary-look", &mut look, &looks));
+        if let Some(look) = look.filter(|_| look != before) {
+            *boundary = look.applied_to(boundary);
+        }
+        preview::styles(ui, boundary);
+        // Without walls these are the line's.
+        let mut color = boundary.main_color();
+        color_row(ui, "Color", if boundary.style.has_walls() { "Of the walls" } else { "" }, "boundary-color", &mut color);
+        if color != boundary.main_color() {
+            boundary.set_main_color(color);
+        }
+        if let Some(opacity) = opacity_row(ui, "Opacity", "At its strongest", boundary.main_opacity()) {
+            boundary.set_main_opacity(opacity);
+        }
         if !boundary.style.has_walls() {
             return;
         }
@@ -112,10 +162,14 @@ fn look_card(ui: &mut Ui, boundary: &mut BoundaryConfig) {
         if !boundary.to_ceiling {
             widgets::setting_row(ui, "Height", "", |ui| metres(ui, &mut boundary.height, BOUNDARY_HEIGHT_RANGE, 2));
         }
-        if matches!(boundary.style, BoundaryStyle::Grid | BoundaryStyle::Squares) {
+        if !boundary.to_ceiling {
+            let help = "How much of the walls fades away towards the top. 0 % cuts them off";
+            percent_row(ui, "Fade at the top", help, &mut boundary.top_fade, TOP_FADE_RANGE);
+        }
+        if boundary.style.has_cells() {
             let mut preset = GRIDS.iter().position(|(_, size)| (boundary.grid_size - size).abs() < 0.005);
             let options: Vec<(Option<usize>, &str)> = GRIDS.iter().enumerate().map(|(i, (name, _))| (Some(i), *name)).collect();
-            widgets::setting_row(ui, "Grid", "SteamVR's dense, medium and sparse grids", |ui| {
+            widgets::setting_row(ui, "Pattern", "As dense as SteamVR's grids", |ui| {
                 widgets::segmented(ui, "boundary-grid", &mut preset, &options);
             });
             if let Some(index) = preset {
@@ -128,13 +182,55 @@ fn look_card(ui: &mut Ui, boundary: &mut BoundaryConfig) {
             let walls = boundary.color;
             own_color_row(ui, "Posts in their own color", "Otherwise the walls' color", "boundary-post-color", &mut boundary.post_color, walls);
         }
-        if boundary.style != BoundaryStyle::Squares {
-            widgets::setting_row(ui, "Line width", "Of the lines on the walls", |ui| centimetres(ui, &mut boundary.line_width, LINE_WIDTH_RANGE));
+        if let Some((title, help)) = part_words(boundary) {
+            let drawn = boundary.part_size();
+            let mut size = drawn;
+            widgets::setting_row(ui, title, help, |ui| centimetres(ui, &mut size, boundary.part_range()));
+            if size != drawn {
+                boundary.set_part_size(size);
+            }
+        }
+        if !advanced {
+            return;
+        }
+        if boundary.style.has_pattern() {
+            percent_row(ui, "Fill", "How much of the wall is filled between the lines", &mut boundary.fill, FILL_RANGE);
+        }
+        if !boundary.to_ceiling {
+            widgets::setting_row(ui, "Line along the top", "", |ui| widgets::toggle(ui, &mut boundary.top_line));
+        }
+        if boundary.style.has_pattern() {
+            // The headset stops it by itself then.
+            let help = movement_words(boundary.style, motion::reduce_motion());
+            widgets::setting_row(ui, "Moving pattern", help, |ui| centimetres(ui, &mut boundary.pattern_speed, PATTERN_SPEED_RANGE));
         }
     });
 }
 
-fn appear_card(ui: &mut Ui, boundary: &mut BoundaryConfig) {
+/// Where a moving pattern goes.
+fn movement_words(style: BoundaryStyle, reduced: bool) -> &'static str {
+    if reduced {
+        "It stands still while “Reduce motion” is on"
+    } else if style.moves_up() {
+        "Slowly upwards, in centimetres a second. 0 stands still"
+    } else {
+        "Slowly along the walls, in centimetres a second. 0 stands still"
+    }
+}
+
+/// What [`BoundaryConfig::part_size`] is about, for the styles it changes.
+fn part_words(boundary: &BoundaryConfig) -> Option<(&'static str, &'static str)> {
+    match boundary.style {
+        BoundaryStyle::Floor => None,
+        BoundaryStyle::Dots => Some(("Size of the dots", "")),
+        BoundaryStyle::Squares => Some(("Space between the squares", "")),
+        BoundaryStyle::Wall if !boundary.top_line || boundary.to_ceiling => None,
+        BoundaryStyle::Wall => Some(("Line width", "Of the line along the top")),
+        _ => Some(("Line width", "Of the lines on the walls")),
+    }
+}
+
+fn appear_card(ui: &mut Ui, boundary: &mut BoundaryConfig, advanced: bool) {
     widgets::card(ui, |ui| {
         widgets::card_header(ui, icons::EYE, "When it appears", Some("SteamVR's activation distance, for each kind of device"), |_| {});
         ui.add_space(4.0);
@@ -145,6 +241,9 @@ fn appear_card(ui: &mut Ui, boundary: &mut BoundaryConfig) {
         let most = (boundary.fade_distance - GAP).max(0.0);
         widgets::setting_row(ui, "Fully there at", "0 m: only right at the edge", |ui| metres(ui, &mut boundary.full_distance, 0.0..=most, 2));
         widgets::setting_row(ui, "Your hands", "Controllers coming close show it", |ui| widgets::toggle(ui, &mut boundary.controllers));
+        if let Some(why) = boundary.stays_away() {
+            note(ui, why);
+        }
         if boundary.controllers {
             let mut own = boundary.controller_fade_distance.is_some();
             widgets::setting_row(ui, "Own distance for the hands", "Otherwise the head's", |ui| widgets::toggle(ui, &mut own));
@@ -157,9 +256,13 @@ fn appear_card(ui: &mut Ui, boundary: &mut BoundaryConfig) {
                 widgets::setting_row(ui, "Hands: starts to appear at", "", |ui| metres(ui, distance, FADE_DISTANCE_RANGE, 2));
             }
         }
-        widgets::setting_row(ui, "Reach along the edge", "How much of the wall shows beyond your own distance", |ui| {
+        widgets::setting_row(ui, "Reach along the edge", "How much of it shows beyond your own distance", |ui| {
             metres(ui, &mut boundary.reach, REACH_RANGE, 1);
         });
+        if advanced {
+            let help = "How gently it fades away along the edge, beyond your own distance. 0 % ends at once";
+            percent_row(ui, "Soft ends", help, &mut boundary.softness, 0.0..=1.0);
+        }
         widgets::setting_row(ui, "With the dashboard", "Show all of it while the dashboard is open", |ui| {
             widgets::toggle(ui, &mut boundary.in_dashboard);
         });
@@ -168,27 +271,46 @@ fn appear_card(ui: &mut Ui, boundary: &mut BoundaryConfig) {
 
 fn floor_card(ui: &mut Ui, boundary: &mut BoundaryConfig) {
     widgets::card(ui, |ui| {
-        widgets::card_header(ui, icons::RULER, "Line on the floor", None, |_| {});
+        widgets::card_header(ui, icons::RULER, "Floor", Some("The line along the edge, and what is beside it"), |_| {});
         ui.add_space(4.0);
         widgets::setting_row(ui, "Always show it", "SteamVR's \"Always show floor bounds\"", |ui| widgets::toggle(ui, &mut boundary.floor_outline));
         let kinds: Vec<(FloorLine, &str)> = FloorLine::ALL.iter().map(|k| (*k, k.label())).collect();
         widgets::setting_row(ui, "Line", "", |ui| widgets::segmented(ui, "boundary-floor-line", &mut boundary.floor_line, &kinds));
         widgets::setting_row(ui, "Width", "", |ui| centimetres(ui, &mut boundary.floor_line_width, FLOOR_LINE_WIDTH_RANGE));
-        let walls = boundary.color;
-        own_color_row(ui, "Own color", "Otherwise the walls' color", "boundary-floor-color", &mut boundary.floor_color, walls);
-        let mut own = boundary.floor_opacity.is_some();
-        widgets::setting_row(ui, "Own opacity", "Otherwise the walls' opacity", |ui| widgets::toggle(ui, &mut own));
-        match (own, boundary.floor_opacity) {
-            (true, None) => boundary.floor_opacity = Some(boundary.opacity),
-            (false, Some(_)) => boundary.floor_opacity = None,
-            _ => {}
+        // Where the line is all there is, its color and opacity are the ones
+        // at the top.
+        if boundary.style.has_walls() {
+            own_line(ui, boundary);
         }
-        if let Some(opacity) = &mut boundary.floor_opacity {
-            widgets::setting_row(ui, "Opacity", "", |ui| {
-                ui.add(widgets::slider(opacity, 0.0..=1.0).percent());
-            });
-        }
+        percent_row(ui, "Glow", "Soft light on the floor inside the line. A fainter line has a fainter glow", &mut boundary.floor_glow, 0.0..=1.0);
+        percent_row(
+            ui,
+            "Fill the floor outside",
+            "Shows where you shouldn't step, as opaque as the line at most",
+            &mut boundary.outside_fill,
+            0.0..=1.0,
+        );
     });
+}
+
+/// The color and opacity of the line on the floor, which are the walls'
+/// unless it has its own.
+fn own_line(ui: &mut Ui, boundary: &mut BoundaryConfig) {
+    let walls = boundary.color;
+    own_color_row(ui, "Own color", "Otherwise the walls' color", "boundary-floor-color", &mut boundary.floor_color, walls);
+    let mut own = boundary.floor_opacity.is_some();
+    widgets::setting_row(ui, "Own opacity", "Otherwise the walls' opacity", |ui| widgets::toggle(ui, &mut own));
+    match (own, boundary.floor_opacity) {
+        (true, None) => boundary.floor_opacity = Some(boundary.wall_opacity()),
+        (false, Some(_)) => boundary.floor_opacity = None,
+        _ => {}
+    }
+    if boundary.floor_opacity.is_some() {
+        let help = "Also of the glow and of the filled floor";
+        if let Some(opacity) = opacity_row(ui, "Opacity of the line", help, boundary.floor_line_opacity()) {
+            boundary.floor_opacity = Some(opacity);
+        }
+    }
 }
 
 fn markers_card(ui: &mut Ui, boundary: &mut BoundaryConfig) {
@@ -205,13 +327,22 @@ fn markers_card(ui: &mut Ui, boundary: &mut BoundaryConfig) {
     });
 }
 
-fn outside_card(ui: &mut Ui, boundary: &mut BoundaryConfig) {
-    let outside = &mut boundary.outside;
+fn warning_card(ui: &mut Ui, boundary: &mut BoundaryConfig) {
     widgets::card(ui, |ui| {
-        widgets::card_header(ui, icons::WARNING, "Leaving the play area", Some("While the headset is outside the boundary"), |_| {});
+        widgets::card_header(ui, icons::WARNING, "Warning", Some("When you touch the edge or step over it"), |_| {});
         ui.add_space(4.0);
-        widgets::setting_row(ui, "Change color", "Draw the whole boundary in a warning color", |ui| widgets::toggle(ui, &mut outside.recolor));
-        if outside.recolor {
+        let help = "Closer than this, the boundary changes its color around your hand or head. No farther than it appears. 0 cm: never";
+        let range = boundary.warning_range();
+        let shown = boundary.warning_distance.min(*range.end());
+        let mut near = shown;
+        widgets::setting_row(ui, "Warn from", help, |ui| centimetres(ui, &mut near, range));
+        if near != shown {
+            boundary.warning_distance = near;
+        }
+        let outside = &mut boundary.outside;
+        let help = "All of it changes its color while your head is outside";
+        widgets::setting_row(ui, "Whole boundary outside", help, |ui| widgets::toggle(ui, &mut outside.recolor));
+        if outside.recolor || boundary.warning_distance > 0.0 {
             color_row(ui, "Warning color", "", "boundary-warning-color", &mut outside.color);
         }
         widgets::setting_row(ui, "Sound", "Windows' warning sound as you leave", |ui| widgets::toggle(ui, &mut outside.sound));
@@ -219,80 +350,6 @@ fn outside_card(ui: &mut Ui, boundary: &mut BoundaryConfig) {
             note(ui, "The sound plays on Windows' default speakers; with Audio > Follow the headset that is the headset.");
         }
     });
-}
-
-/// A piece of wall as the headset draws it, at its strongest.  Drawn here
-/// with the desktop's means; the headset's own picture is in the VR View.
-fn preview(ui: &mut Ui, boundary: &BoundaryConfig) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 150.0), Sense::hover());
-    let painter = ui.painter().with_clip_rect(rect);
-    // The headset draws it over a game's picture, mostly dark.
-    painter.rect_filled(rect, 10.0, Color32::from_gray(18));
-    let shown = boundary.wall_height().min(3.0);
-    let floor_y = rect.bottom() - 26.0;
-    let per_metre = (floor_y - rect.top() - 12.0) / shown;
-    let top = floor_y - boundary.wall_height().min(shown) * per_metre;
-    let wall = Rect::from_min_max(pos2(rect.left(), top), pos2(rect.right(), floor_y));
-    let tint = |color: HexColor, alpha: f32| {
-        let [r, g, b] = color.0;
-        Color32::from_rgba_unmultiplied(r, g, b, (alpha.clamp(0.0, 1.0) * 255.0) as u8)
-    };
-    let alpha = boundary.opacity;
-    let line = (boundary.line_width * per_metre).max(1.0);
-    let cell = (boundary.grid_size * per_metre).max(4.0);
-    let columns = |step: f32| (0..).map(move |i| wall.left() + i as f32 * step).take_while(move |x| *x <= wall.right());
-    let rows = |step: f32| (0..).map(move |i| floor_y - i as f32 * step).take_while(move |y| *y >= top - 0.5);
-    match boundary.style {
-        BoundaryStyle::Grid => {
-            painter.rect_filled(wall, 0.0, tint(boundary.color, alpha * 0.10));
-            for x in columns(cell) {
-                painter.vline(x, wall.y_range(), Stroke::new(line, tint(boundary.color, alpha)));
-            }
-            for y in rows(cell) {
-                painter.hline(wall.x_range(), y, Stroke::new(line, tint(boundary.color, alpha)));
-            }
-        }
-        BoundaryStyle::Squares => {
-            let gap = (boundary.line_width * 2.0).max(boundary.grid_size * 0.15) * per_metre;
-            for x in columns(cell) {
-                for y in rows(cell).skip(1) {
-                    let square = Rect::from_min_max(pos2(x + gap / 2.0, y + gap / 2.0), pos2(x + cell - gap / 2.0, y + cell - gap / 2.0));
-                    painter.rect_filled(square.intersect(wall), 0.0, tint(boundary.color, alpha * 0.45));
-                }
-            }
-        }
-        BoundaryStyle::Posts => {
-            for x in columns((boundary.post_spacing * per_metre).max(4.0)) {
-                painter.vline(x, wall.y_range(), Stroke::new(line * 1.8, tint(boundary.posts_color(), alpha)));
-            }
-            painter.hline(wall.x_range(), top, Stroke::new(line * 2.4, tint(boundary.color, alpha)));
-        }
-        BoundaryStyle::Wall => {
-            painter.rect_filled(wall, 0.0, tint(boundary.color, alpha * 0.30));
-            painter.hline(wall.x_range(), top, Stroke::new(line * 2.4, tint(boundary.color, alpha)));
-        }
-        BoundaryStyle::Floor => {}
-    }
-    let width = (boundary.floor_line_width * per_metre).max(1.5);
-    let color = tint(boundary.floor_line_color(), boundary.floor_line_opacity());
-    match boundary.floor_line {
-        FloorLine::Solid => {
-            painter.hline(wall.x_range(), floor_y, Stroke::new(width, color));
-        }
-        FloorLine::Dashed => {
-            for x in columns(width * 6.0) {
-                painter.hline(x..=x + width * 4.0, floor_y, Stroke::new(width, color));
-            }
-        }
-        FloorLine::Dotted => {
-            for x in columns(width * 2.5) {
-                painter.circle_filled(pos2(x, floor_y), width / 2.0, color);
-            }
-        }
-    }
-    let height = if boundary.to_ceiling { "to the ceiling".to_owned() } else { format!("{:.2} m high", boundary.height) };
-    let label = format!("Preview · {height} · strongest look");
-    painter.text(pos2(rect.left() + 10.0, rect.bottom() - 8.0), egui::Align2::LEFT_BOTTOM, label, font::regular(11.5), Color32::from_gray(170));
 }
 
 /// A color of the runtime's settings, for the desktop's widgets.
@@ -318,6 +375,71 @@ mod tests {
         let mut boundary = BoundaryConfig { fade_distance: 0.1, full_distance: 0.2, ..Default::default() };
         keep_possible(&mut boundary);
         assert!(boundary.validate().is_ok(), "{boundary:?}");
+    }
+
+    #[test]
+    fn the_words_fit_the_style() {
+        let of = |style| BoundaryConfig { style, ..Default::default() };
+        assert_eq!(part_words(&of(BoundaryStyle::Squares)), Some(("Space between the squares", "")));
+        assert_eq!(part_words(&of(BoundaryStyle::Dots)), Some(("Size of the dots", "")));
+        assert_eq!(part_words(&of(BoundaryStyle::Floor)), None);
+        assert!(movement_words(BoundaryStyle::Lines, false).starts_with("Slowly upwards"));
+        assert!(movement_words(BoundaryStyle::Grid, false).starts_with("Slowly along the walls"));
+        assert!(movement_words(BoundaryStyle::Lines, true).contains("stands still"));
+    }
+
+    /// Everything the cards write about this boundary, which they must not
+    /// change by themselves.
+    fn texts(boundary: &BoundaryConfig) -> Vec<String> {
+        fn write_down(shape: &egui::Shape, texts: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => texts.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| write_down(shape, texts)),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        openvrx_brand::theme::install_fonts(&ctx);
+        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 4000.0)));
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            let input = egui::RawInput { screen_rect, ..Default::default() };
+            let mut shown = boundary.clone();
+            let output = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    look_card(ui, &mut shown, true);
+                    appear_card(ui, &mut shown, true);
+                    floor_card(ui, &mut shown);
+                });
+            });
+            assert_eq!(shown, *boundary, "nobody clicked anything");
+            texts.clear();
+            output.shapes.iter().for_each(|clipped| write_down(&clipped.shape, &mut texts));
+        }
+        texts
+    }
+
+    #[test]
+    fn a_boundary_that_nothing_brings_up_is_explained() {
+        let nobody = BoundaryConfig { headset: false, controllers: false, ..Default::default() };
+        let why = nobody.stays_away().expect("a reason");
+        let said = |boundary: &BoundaryConfig| texts(boundary).iter().filter(|text| *text == why).count();
+        assert_eq!(said(&nobody), 2, "at the switch, and where it can be changed: {:?}", texts(&nobody));
+        assert_eq!(said(&BoundaryConfig::default()), 0);
+    }
+
+    #[test]
+    fn without_walls_nothing_is_said_about_them() {
+        let own = BoundaryConfig { floor_color: Some(HexColor([1, 2, 3])), floor_opacity: Some(0.4), ..Default::default() };
+        let has = |style, text: &str| texts(&BoundaryConfig { style, ..own.clone() }).iter().any(|t| t == text);
+        for row in ["Own color", "Own opacity", "Opacity of the line"] {
+            assert!(has(BoundaryStyle::Grid, row) && !has(BoundaryStyle::Floor, row), "{row}");
+        }
+        let line = BoundaryConfig { style: BoundaryStyle::Floor, ..own };
+        let texts = texts(&line);
+        let about = texts.iter().filter(|text| text.contains("wall") && !text.starts_with("Off:") && *text != "Plain wall");
+        assert_eq!(about.collect::<Vec<_>>(), Vec::<&String>::new());
+        assert!(texts.iter().any(|text| text.contains("40")), "the line's opacity at the top: {texts:?}");
     }
 
     #[test]

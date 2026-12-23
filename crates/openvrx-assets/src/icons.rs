@@ -4,20 +4,24 @@
 //! properties its driver sets, which usually come from the driver's
 //! `driver.vrresources` table.  We follow the same chain:
 //!
-//! 1. the driver's table, under the device's icon key (a model number such
+//! 1. the files the driver named in those properties, for the state or
+//!    another that stands in for it.  Where a file isn't there, the entry of
+//!    a table that is about the same files counts;
+//! 2. the driver's table, under the device's icon key (a model number such
 //!    as `Vive 2.0`, or `HMD`, `LeftController`, `Tracker`, ...), then under
 //!    the generic keys for its kind;
-//! 2. the driver's `icons` folder by file-naming convention (PSVR2, PICO
+//! 3. the driver's `icons` folder by file-naming convention (PSVR2, PICO
 //!    and others ship icons without a table);
-//! 3. SteamVR's own generic icons (`resources/icons`).
+//! 4. SteamVR's own generic icons (`resources/icons`).
 //!
 //! The animated `searching` GIFs are not decoded: the UI blinks the
 //! matching still icon instead.  `_2x`/`@2x` variants are preferred, except
 //! at the size the ordinary file was drawn for.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::steamvr::SteamVrInstall;
+use crate::steamvr::{split_driver_prefix, SteamVrInstall};
 
 /// What kind of device an icon is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -121,6 +125,11 @@ impl IconState {
         }
     }
 
+    /// This state and those that stand in for it, in that order.
+    fn chain(self) -> impl Iterator<Item = IconState> {
+        std::iter::successors(Some(self), |state| state.fallback())
+    }
+
     /// File-name suffixes for this state (`<stem>_status_<suffix>.png` or
     /// `<stem>_<suffix>.png`).
     fn file_suffixes(self) -> &'static [&'static str] {
@@ -193,6 +202,16 @@ pub struct IconRequest {
     pub kind: IconKind,
     /// State.
     pub state: IconState,
+    /// The files the device's driver named, for the state and then for those
+    /// that stand in for it: see [`named_icons`].
+    pub named: Vec<(IconState, String)>,
+}
+
+/// The icons that a device's driver named, as far as `state` can use them.
+/// `icons` are the driver's paths by the names of the properties they are
+/// from, such as `Prop_NamedIconPathDeviceReady_String`.
+pub fn named_icons(state: IconState, icons: &BTreeMap<String, String>) -> Vec<(IconState, String)> {
+    state.chain().filter_map(|state| Some((state, icons.get(state.property())?.clone()))).collect()
 }
 
 /// The higher-resolution variants of `path`, best first, then `path`.  The
@@ -245,7 +264,10 @@ fn existing_png(files: &crate::pack::Files, path: &Path) -> Option<PathBuf> {
     {
         return None;
     }
-    variants(&png).into_iter().find(|p| files.is_file(p))
+    // An art pack keeps `x@2x.png` as `x.png`.
+    let plain = plain_path(&png);
+    let plain = (plain != png).then(|| variants(&plain));
+    variants(&png).into_iter().chain(plain.into_iter().flatten()).find(|p| files.is_file(p))
 }
 
 fn by_convention(files: &crate::pack::Files, dir: &Path, kind: IconKind, state: IconState) -> Option<PathBuf> {
@@ -268,14 +290,29 @@ impl SteamVrInstall {
     /// Find the icon for a request, following SteamVR's lookup order and
     /// the state fallbacks of [`IconState::fallback`].
     pub fn find_icon(&self, req: &IconRequest) -> Option<IconSource> {
-        let mut state = Some(req.state);
-        while let Some(s) = state {
-            if let Some(found) = self.find_icon_exact(req, s) {
-                return Some(found);
-            }
-            state = s.fallback();
-        }
-        None
+        self.find_named(req).or_else(|| req.state.chain().find_map(|state| self.find_icon_exact(req, state)))
+    }
+
+    /// The first of the files the driver named that is there.  Not all are:
+    /// ALVR names some that SteamVR doesn't have.
+    ///
+    /// For a missing one the table may know better.  An Index controller has
+    /// no picture `..._standby.png`, and its table says to show it as off.
+    fn find_named(&self, req: &IconRequest) -> Option<IconSource> {
+        let current = req.driver.as_deref();
+        let same = |raw: &String| req.named.iter().any(|(_, named)| named.eq_ignore_ascii_case(raw));
+        let tables = current.and_then(|name| self.driver(name)).into_iter().flat_map(|driver| driver.status_icons.values());
+        let table = tables.into_iter().find(|table| table.values().any(same));
+        let mut states = req.state.chain().filter(|_| !req.named.is_empty());
+        states.find_map(|state| {
+            let named = req.named.iter().find(|(of, _)| *of == state).map(|(_, raw)| raw);
+            let raws = [named, table.and_then(|table| table.get(state.property()))];
+            raws.into_iter().flatten().find_map(|raw| {
+                let path = existing_png(&self.files, &self.resolve(raw, current)?)?;
+                let origin = split_driver_prefix(raw).0.or(current).unwrap_or("steamvr");
+                Some(IconSource { path, state, origin: origin.to_owned() })
+            })
+        })
     }
 
     fn find_icon_exact(&self, req: &IconRequest, state: IconState) -> Option<IconSource> {
@@ -354,6 +391,7 @@ mod tests {
             key: None,
             kind,
             state,
+            named: Vec::new(),
         };
         // Table entry, upgraded to the _2x variant.
         let hmd = install
@@ -386,5 +424,98 @@ mod tests {
             .find_icon(&req("pimax", IconKind::BaseStation, IconState::Ready))
             .is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_files_a_driver_names_come_first() {
+        let dir = std::env::temp_dir().join(format!("openvrx-assets-named-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let install = fake_install(&dir);
+        let icons = dir.join("SteamVR").join("drivers").join("htc").join("resources").join("icons");
+        for name in ["headset_status_ready.png", "quest_ready.png", "quest_ready_low.png", "quest_off.png"] {
+            std::fs::write(icons.join(name), b"x").unwrap();
+        }
+        let named = |base: &str| -> BTreeMap<String, String> {
+            [("Off", "off.png"), ("Searching", "searching.gif"), ("Ready", "ready.png"), ("ReadyAlert", "ready_alert.png"), ("AlertLow", "ready_low.png"), ("StandbyAlert", "standby_alert.gif")]
+                .map(|(state, end)| (format!("Prop_NamedIconPathDevice{state}_String"), format!("{{htc}}/icons/{base}_{end}")))
+                .into()
+        };
+        let find = |state, icons: &BTreeMap<String, String>| {
+            let request = IconRequest { driver: Some("htc".into()), key: None, kind: IconKind::Headset, state, named: named_icons(state, icons) };
+            let found = install.find_icon(&request).unwrap();
+            (found.path.file_name().unwrap().to_string_lossy().into_owned(), found.state, found.origin)
+        };
+        let quest = named("quest");
+        let htc = || "htc".to_owned();
+        assert_eq!(find(IconState::Ready, &quest), ("quest_ready.png".into(), IconState::Ready, htc()));
+        assert_eq!(find(IconState::ReadyLow, &quest), ("quest_ready_low.png".into(), IconState::ReadyLow, htc()));
+        assert_eq!(find(IconState::Off, &quest), ("quest_off.png".into(), IconState::Off, htc()));
+        // ALVR's `vive_headset` is no file of SteamVR's: the table counts.
+        assert_eq!(find(IconState::Ready, &named("vive_headset")), ("headset_status_ready.png".into(), IconState::Ready, htc()));
+        // No still picture, a file that isn't there, and no name at all: the
+        // chosen device in another state, rather than another device.
+        for state in [IconState::Searching, IconState::ReadyAlert, IconState::StandbyAlert] {
+            assert_eq!(find(state, &quest), ("quest_ready.png".into(), IconState::Ready, htc()), "{state:?}");
+        }
+        // A table about the same files knows what to show for a missing one.
+        let own = |state: &str, end: &str| (format!("Prop_NamedIconPathDevice{state}_String"), format!("{{htc}}/icons/headset_status_{end}.png"));
+        std::fs::write(icons.join("headset_status_off.png"), b"x").unwrap();
+        let resources = icons.parent().unwrap().join("driver.vrresources");
+        let table: BTreeMap<_, _> = [own("Ready", "ready"), own("Standby", "off")].into();
+        std::fs::write(resources, serde_json::json!({ "statusicons": { "HMD": table } }).to_string()).unwrap();
+        let install = SteamVrInstall::from_locations(Some(dir.join("SteamVR")), &[]);
+        let request = |icons: &BTreeMap<String, String>| IconRequest {
+            driver: Some("htc".into()),
+            key: None,
+            kind: IconKind::Headset,
+            state: IconState::Standby,
+            named: named_icons(IconState::Standby, icons),
+        };
+        let found = install.find_icon(&request(&[own("Ready", "ready"), own("Standby", "standby")].into())).unwrap();
+        assert!(found.path.ends_with("headset_status_off.png") && found.state == IconState::Standby, "{found:?}");
+        let found = install.find_icon(&request(&quest)).unwrap();
+        assert!(found.path.ends_with("quest_ready.png"), "the table is about another device: {found:?}");
+        // The name of a larger picture finds the ordinary one of a pack.
+        std::fs::write(icons.join("sense_ready.png"), b"x").unwrap();
+        assert!(existing_png(&install.files, &icons.join("sense_ready@2x.png")).unwrap().ends_with("sense_ready.png"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What the choices of ALVR's settings find in the SteamVR on this PC:
+    /// `cargo test -p openvrx-assets --lib icons_alvr_names -- --ignored --nocapture`
+    #[test]
+    #[ignore = "looks at the SteamVR on this PC"]
+    fn icons_alvr_names() {
+        let install = SteamVrInstall::discover(None);
+        let (headset, left, right, tracker) = (IconKind::Headset, IconKind::LeftController, IconKind::RightController, IconKind::Tracker);
+        for (kind, base) in [
+            (headset, "{oculus}/icons/quest_headset"),
+            (headset, "{oculus}/icons/rifts_headset"),
+            (headset, "{vrlink}/icons/headset_pico4"),
+            (headset, "{htc}/icons/vive_headset"),
+            (left, "{oculus}/icons/rifts_left_controller"),
+            (right, "{oculus}/icons/rifts_right_controller"),
+            (left, "{vrlink}/icons/left_pico4"),
+            (right, "{vrlink}/icons/right_pico4"),
+            (left, "{indexcontroller}/icons/left_controller_status"),
+            (right, "{indexcontroller}/icons/right_controller_status"),
+            (left, "{alvr_server}/icons/left_controller_status"),
+            (left, "{vrlink}/icons/left_handtracking"),
+            (right, "{htc}/icons/controller"),
+            (tracker, "{htc}/icons/tracker"),
+        ] {
+            let ends = ["Off:off.png", "Searching:searching.gif", "SearchingAlert:searching_alert.gif", "Ready:ready.png", "ReadyAlert:ready_alert.png"];
+            let more = ["AlertLow:ready_low.png", "Standby:standby.png", "StandbyAlert:standby_alert.gif"];
+            let named: BTreeMap<String, String> = ends.into_iter().chain(more).filter_map(|end| end.split_once(':'))
+                .map(|(state, end)| (format!("Prop_NamedIconPathDevice{state}_String"), format!("{base}_{end}")))
+                .collect();
+            let driver = split_driver_prefix(base).0.map(str::to_owned);
+            println!("{base}");
+            for state in IconState::ALL {
+                let request = IconRequest { driver: driver.clone(), key: None, kind, state, named: named_icons(state, &named) };
+                let found = install.find_icon(&request).map(|f| format!("{} from {}", f.path.file_name().unwrap_or_default().to_string_lossy(), f.origin));
+                println!("    {state:?}: {}", found.unwrap_or_else(|| "nothing".into()));
+            }
+        }
     }
 }

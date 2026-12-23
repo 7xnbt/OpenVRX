@@ -29,7 +29,7 @@ use crate::pages::personalize::Section;
 use crate::skin::{Basis, Skin};
 use crate::themes::built_in;
 use crate::windows::perf::View;
-use crate::windows::vrview::{EyeMode, Source};
+use crate::prefs::EyeMode;
 
 /// What the tour asks the app to do.
 #[derive(Debug, Clone)]
@@ -54,7 +54,6 @@ pub enum TourRequest {
     FirstApplication,
     /// Scroll the settings page this far down.
     Scroll(f32),
-    VrSource(Source),
     /// A view of the frame timing window, with or without its details.
     Timing(View, bool),
     /// One of the built-in themes, by name.
@@ -290,9 +289,6 @@ fn script(look: &Look) -> Vec<Step> {
         Do(R::Open(WindowKind::VrView)),
         Settle(5.0),
         Shot("30-vr-view".into(), Target::Window(WindowKind::VrView)),
-        Do(R::VrSource(Source::Drawn)),
-        Settle(2.0),
-        Shot("30b-vr-view-drawn".into(), Target::Window(WindowKind::VrView)),
         Do(R::VrMode(EyeMode::Spectator)),
         Settle(2.0),
         Shot("31-vr-view-spectator".into(), Target::Window(WindowKind::VrView)),

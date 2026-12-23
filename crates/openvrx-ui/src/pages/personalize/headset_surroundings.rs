@@ -1,13 +1,14 @@
 //! The group about the surroundings in the headset, which the runtime draws.
 
 use egui::{RichText, Ui};
+use openvrx_assets::backgrounds::steamvr_background;
 use openvrx_brand::icons;
 use openvrx_brand::theme::{font, palette};
 use openvrx_brand::widgets;
 use openvrx_config::headset::BRIGHTNESS_RANGE;
 use openvrx_config::EnvironmentConfig;
 
-use super::backgrounds::{self, Chosen, Now};
+use super::backgrounds;
 use super::editors::{self, Pick};
 use super::PageCtx;
 use crate::pages::boundary::{hex, rgb};
@@ -45,18 +46,30 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
 fn own(ui: &mut Ui, ctx: &mut PageCtx<'_>, env: &mut EnvironmentConfig) {
     widgets::setting_row(ui, "Show surroundings", "Off: an empty space in the horizon's color", |ui| widgets::toggle(ui, &mut env.enabled));
     widgets::setting_row(ui, "Brightness", "", |ui| ui.add(widgets::slider(&mut env.brightness, BRIGHTNESS_RANGE).percent()));
-    for (title, color) in [("Horizon", &mut env.horizon), ("Ground", &mut env.ground), ("Grid", &mut env.grid)] {
+    // A picture hides the colors, and without the surroundings there is only
+    // the first.
+    let plain = env.enabled && env.picture(steamvr_background).is_none();
+    let mut colors = Vec::new();
+    if plain || !env.enabled {
+        colors.push(("Horizon", &mut env.horizon));
+    }
+    if plain {
+        colors.extend([("Ground", &mut env.ground), ("Grid", &mut env.grid)]);
+    }
+    for (title, color) in colors {
         let mut chosen = rgb(*color);
         widgets::setting_row(ui, title, "", |ui| ui.horizontal(|ui| editors::color_field(ui, title, &mut chosen)));
         *color = hex(chosen);
     }
-    widgets::setting_row(ui, "Grid on the floor", "", |ui| widgets::toggle(ui, &mut env.floor_grid));
+    if plain {
+        widgets::setting_row(ui, "Grid on the floor", "", |ui| widgets::toggle(ui, &mut env.floor_grid));
+    }
+    if !env.enabled {
+        return;
+    }
     ui.label(RichText::new("Background").font(font::regular(14.0)).color(palette().text_strong));
-    let now = Now { own: env.panorama.as_deref(), drawn: env.drawn, steamvr: &env.steamvr_background };
-    match backgrounds::tiles(ui, now) {
-        Some(Chosen::SteamVr(name)) => (env.panorama, env.drawn, env.steamvr_background) = (None, false, name),
-        Some(Chosen::Drawn) => (env.panorama, env.drawn) = (None, true),
-        None => {}
+    if let Some(name) = backgrounds::tiles(ui, env.panorama.is_none().then_some(env.steamvr_background.as_str())) {
+        (env.panorama, env.steamvr_background) = (None, name);
     }
     if let Some(path) = env.panorama.clone() {
         if editors::chosen_file(ui, &path, "Show SteamVR's background again") {

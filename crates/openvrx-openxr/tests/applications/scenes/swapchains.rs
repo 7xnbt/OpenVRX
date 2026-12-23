@@ -117,11 +117,11 @@ fn images_take_turns() {
         let mut app = App::focused(&Wants::default(), Drawing::Direct3D11);
         app.poll();
         let canvas = app.canvas([16, 16, 1]);
-        assert_eq!(canvas.images.len(), 3);
+        assert_eq!(canvas.images.len(), 4);
         // A frame shows what was drawn last; until something new is drawn it
         // stays the same.
         let mut turns = Vec::new();
-        for shade in 1..=6u8 {
+        for shade in 1..=8u8 {
             turns.push(app.acquire(&canvas));
             let image = canvas.images[turns[turns.len() - 1] as usize];
             let part = Part { image, format: canvas.format, slice: 0, mip: 0, rect: [0, 0, 16, 16] };
@@ -133,7 +133,7 @@ fn images_take_turns() {
                 assert_eq!(canvas.seen_at(world, &shown.views[0], [0.5, 0.5]), [0, 0, 0, shade]);
             }
         }
-        assert_eq!(turns, [0, 1, 2, 0, 1, 2]);
+        assert_eq!(turns, [0, 1, 2, 3, 0, 1, 2, 3]);
         app.leave();
     });
 }

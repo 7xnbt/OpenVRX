@@ -17,14 +17,18 @@ use crate::skin::{self, Basis, Skin};
 use crate::zoom;
 
 mod auto_mode;
+mod camera_window;
 mod environment;
 mod layout;
 mod notices;
+mod vr_view;
 
 pub use auto_mode::{AutoMode, Follow, TimeOfDay};
+pub use camera_window::CameraWindowPrefs;
 pub use environment::{EnvironmentPrefs, HeadsetEnvironment};
 pub use layout::{DeviceKind, StatusLayout, Surfaces};
 pub use notices::{NoticeLevel, NoticePlace, NoticeSound, Notices};
+pub use vr_view::{EyeMode, VrViewPrefs};
 
 /// Saved geometry of a window.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -66,7 +70,8 @@ pub struct Prefs {
     pub headset_environment: HeadsetEnvironment,
     /// Start the runtime when the control center opens.
     pub start_runtime_on_launch: bool,
-    /// Stop the runtime when the control center closes.
+    /// Stop the runtime when the control center closes, and close the control
+    /// center when the runtime is told to end from elsewhere.
     pub stop_runtime_on_exit: bool,
     /// Open minimized (used together with launch at login).
     pub start_minimized: bool,
@@ -85,6 +90,10 @@ pub struct Prefs {
     pub status_pos: Option<[f32; 2]>,
     /// Other windows' geometry by key.
     pub windows: BTreeMap<String, WindowPlace>,
+    /// The VR View as it was last.
+    pub vr_view: VrViewPrefs,
+    /// The window with the headset's camera as it was last.
+    pub camera_window: CameraWindowPrefs,
     /// The getting-started guide was closed once.
     pub guide_seen: bool,
 }
@@ -112,6 +121,8 @@ impl Default for Prefs {
             last_category: "general".to_owned(),
             status_pos: None,
             windows: BTreeMap::new(),
+            vr_view: VrViewPrefs::default(),
+            camera_window: CameraWindowPrefs::default(),
             guide_seen: false,
         }
     }

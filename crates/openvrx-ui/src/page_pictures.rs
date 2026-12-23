@@ -9,6 +9,8 @@
 //! the sample application gets then.  With `OVX_STEAMVR_ART` set, devices show
 //! the icons of the SteamVR on this PC; such pictures are only for looking.
 
+mod camera;
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -69,6 +71,8 @@ enum Of<'a> {
     App(&'a str),
     /// A window of its own.
     Window(fn(&mut egui::Ui, &mut PageCtx<'_>)),
+    /// The same, three times as high, for what is long.
+    Tall(fn(&mut egui::Ui, &mut PageCtx<'_>)),
 }
 
 /// Made-up devices for the tool windows.
@@ -115,17 +119,18 @@ fn picture(gpu: &Gpu, prefs: &mut Prefs, model: &Model, of: Of<'_>, file: &Path)
     match of {
         Of::Page(page, down) => (settings.page, scroll) = (page, down),
         Of::App(key) => (settings.page, state.apps.open) = (Page::Apps, Some(key.to_owned())),
-        Of::Window(_) => {}
+        Of::Window(_) | Of::Tall(_) => {}
     }
     let mut painter = Painter::new(gpu).unwrap();
-    let pixels = (SIZE * SCALE).round();
+    let size = if matches!(of, Of::Tall(_)) { Vec2::new(600.0, SIZE.y * 3.0) } else { SIZE };
+    let pixels = (size * SCALE).round();
     let canvas = Canvas::new(gpu, pixels.x as u32, pixels.y as u32).unwrap();
     for pass in 0..60 {
         let now = 1.0 + f64::from(pass) * 0.1;
         let info = ViewportInfo { native_pixels_per_point: Some(SCALE), focused: Some(true), ..Default::default() };
         let input = RawInput {
             viewports: std::iter::once((egui::ViewportId::ROOT, info)).collect(),
-            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, SIZE)),
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
             max_texture_side: Some(8192),
             time: Some(now),
             focused: true,
@@ -146,7 +151,7 @@ fn picture(gpu: &Gpu, prefs: &mut Prefs, model: &Model, of: Of<'_>, file: &Path)
                     prefs: &mut *prefs,
                     state: &mut state,
                     now,
-                    view: RuntimeView::Running,
+                    view: if model.connected() { RuntimeView::Running } else { RuntimeView::Stopped },
                     actions: &mut Vec::new(),
                     daemon_exe: None,
                     library: &library,
@@ -155,7 +160,7 @@ fn picture(gpu: &Gpu, prefs: &mut Prefs, model: &Model, of: Of<'_>, file: &Path)
                     font_problem: None,
                 };
                 match of {
-                    Of::Window(show) => show(ui, &mut page),
+                    Of::Window(show) | Of::Tall(show) => show(ui, &mut page),
                     Of::Page(..) | Of::App(_) => settings.show(ui, &mut page),
                 }
             });
@@ -202,7 +207,16 @@ fn page_pictures() {
     save(&mut prefs, Of::Page(Page::Personalize, 1200.0), "personalize-lower");
     save(&mut prefs, Of::Page(Page::Video, 0.0), "video");
     save(&mut prefs, Of::Page(Page::Video, 700.0), "video-lower");
+    // From a settings file: a frame-rate cap between two steps, and one app
+    // with its own.
+    let mut config = openvrx_config::RuntimeConfig::default();
+    config.compositor.frame_rate_cap = 53.0;
+    config.applications.entry("steam.app.1".into()).or_default().frame_rate_cap = Some(30.0);
+    let mut limited = Model::default();
+    (limited.conn, limited.config) = (Conn::Connected, Some(config));
+    picture(&gpu, &mut prefs, &limited, Of::Page(Page::Video, 1300.0), &folder.join("pc-video-limited.png"));
     save(&mut prefs, Of::Page(Page::Bluetooth, 0.0), "bluetooth");
+    save(&mut prefs, Of::Page(Page::Startup, 0.0), "startup");
     save(&mut prefs, Of::Window(crate::windows::pairing::show), "window-pairing");
     save(&mut prefs, Of::Window(crate::windows::firmware::show), "window-firmware");
     save(&mut prefs, Of::Window(crate::windows::base_stations::show), "window-base-stations");
@@ -215,6 +229,37 @@ fn page_pictures() {
     }
     picture(&gpu, &mut prefs, &filtered, Of::Page(Page::Tracking, 0.0), &folder.join("pc-tracking.png"));
     save(&mut prefs, Of::App("steam.app.2"), "app-advanced-no-art");
+}
+
+/// The Games page while one game waits for the one before it.
+#[test]
+#[ignore = "only makes pictures"]
+fn waiting_game_picture() {
+    use openvrx_ipc::switching::{ClosingStep, WaitingStart};
+
+    let folder = PathBuf::from(std::env::var_os("OVX_PAGE_PICTURES").expect("OVX_PAGE_PICTURES names a folder"));
+    let gpu = Gpu::new(Adapter::Software).unwrap();
+    let mut model = Model::default();
+    (model.conn, model.config) = (Conn::Connected, Some(Default::default()));
+    model.live.applications = Some(Ok(vec![entry(1, "Sample game", None), entry(2, "Clay", None)]));
+    model.live.waiting = Some(WaitingStart { key: "steam.app.2".into(), name: "Clay".into(), closing: "Sample game".into(), step: ClosingStep::Asked });
+    picture(&gpu, &mut Prefs::default(), &model, Of::Page(Page::Apps, 0.0), &folder.join("pc-waiting-game.png"));
+}
+
+/// The lower part of the Startup page, with a runtime and without one.  Name
+/// a folder in `OPENVRX_HOME`, or it shows the settings of this PC.
+#[test]
+#[ignore = "only makes pictures"]
+fn startup_pictures() {
+    let folder = PathBuf::from(std::env::var_os("OVX_PAGE_PICTURES").expect("OVX_PAGE_PICTURES names a folder"));
+    let gpu = Gpu::new(Adapter::Software).unwrap();
+    let mut model = Model::default();
+    for (conn, config, name) in
+        [(Conn::Connected, Some(Default::default()), "pc-startup-lower.png"), (Conn::Down("nobody is there".into()), None, "pc-startup-stopped.png")]
+    {
+        (model.conn, model.config) = (conn, config);
+        picture(&gpu, &mut Prefs::default(), &model, Of::Page(Page::Startup, 900.0), &folder.join(name));
+    }
 }
 
 /// The Dashboard page with its preview, for a few themes and layouts.
@@ -303,6 +348,41 @@ fn device_pictures() {
     }
 }
 
+/// The devices page with what ALVR's driver says about a Quest and a PICO,
+/// whose icons its user chose.  Run it with `OVX_STEAMVR_ART=1`.
+#[test]
+#[ignore = "only makes pictures"]
+fn alvr_device_pictures() {
+    use openvrx_core::device::{BatteryStatus, DeviceAppearance, DeviceClass, Handedness};
+
+    let folder = PathBuf::from(std::env::var_os("OVX_PAGE_PICTURES").expect("OVX_PAGE_PICTURES names a folder"));
+    let gpu = Gpu::new(Adapter::Software).unwrap();
+    let device = |id, class, hand: Option<Handedness>, driver: &str, base: &str, battery| {
+        let mut device = crate::model::test_device(id, class);
+        device.descriptor.handedness = hand;
+        let icon = |(state, end)| (format!("Prop_NamedIconPathDevice{state}_String"), format!("{{{driver}}}/icons/{base}_{end}.png"));
+        let status_icons = [("Off", "off"), ("Ready", "ready"), ("AlertLow", "ready_low")].map(icon).into();
+        device.descriptor.appearance = DeviceAppearance { icon_driver: Some(driver.into()), status_icons, ..DeviceAppearance::default() };
+        device.battery = Some(BatteryStatus { level: Some(battery), charging: false });
+        device
+    };
+    let (headset, controller) = (DeviceClass::HeadMountedDisplay, DeviceClass::Controller);
+    let (left, right) = (Some(Handedness::Left), Some(Handedness::Right));
+    for (name, driver, icons) in [
+        ("quest", "oculus", ["quest_headset", "rifts_left_controller", "rifts_right_controller"]),
+        ("pico", "vrlink", ["headset_pico4", "left_pico4", "right_pico4"]),
+    ] {
+        let mut model = Model::default();
+        (model.conn, model.config) = (Conn::Connected, Some(Default::default()));
+        model.devices = vec![
+            device(0, headset, None, driver, icons[0], 0.7),
+            device(1, controller, left, driver, icons[1], 0.8),
+            device(2, controller, right, driver, icons[2], 0.09),
+        ];
+        picture(&gpu, &mut Prefs::default(), &model, Of::Page(Page::Devices, 0.0), &folder.join(format!("pc-devices-alvr-{name}.png")));
+    }
+}
+
 /// What Personalize says about the device icons: the end of its section about
 /// the status window.
 #[test]
@@ -325,8 +405,84 @@ fn device_icon_settings_picture() {
     picture(&gpu, &mut prefs, &Model::default(), Of::Window(show), &folder.join("pc-personalize-device-icons-gradient.png"));
 }
 
-/// The room page: before anything is set up, with a play area, and while the
-/// boundary is being drawn.
+/// About, what Personalize has about the surroundings, and the VR View
+/// without a picture of the headset.
+#[test]
+#[ignore = "only makes pictures"]
+fn window_pictures() {
+    use openvrx_core::device::DeviceClass;
+    use openvrx_ipc::status::CompositorStatus;
+
+    use crate::pages::personalize::{self, Section};
+
+    let folder = PathBuf::from(std::env::var_os("OVX_PAGE_PICTURES").expect("OVX_PAGE_PICTURES names a folder"));
+    let gpu = Gpu::new(Adapter::Software).unwrap();
+    let mut model = Model::default();
+    (model.conn, model.config) = (Conn::Connected, Some(Default::default()));
+    let save = |prefs: &mut Prefs, model: &Model, of, name: &str| picture(&gpu, prefs, model, of, &folder.join(format!("pc-{name}.png")));
+    let mut prefs = Prefs::default();
+    save(&mut prefs, &model, Of::Page(Page::About, 0.0), "about");
+    let surroundings = |ui: &mut egui::Ui, ctx: &mut PageCtx<'_>| {
+        ctx.state.personalize.go(Section::Surroundings);
+        personalize::show(ui, ctx);
+    };
+    save(&mut prefs, &model, Of::Tall(surroundings), "surroundings");
+    let vr_view = |ui: &mut egui::Ui, ctx: &mut PageCtx<'_>| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        crate::windows::vrview::VrView::default().show(ui, ctx.model, ctx.view, ctx.prefs, ctx.renderer, ctx.now, ctx.actions);
+    };
+    save(&mut prefs, &model, Of::Window(vr_view), "vr-view-no-headset");
+    model.devices = vec![crate::model::test_device(0, DeviceClass::HeadMountedDisplay)];
+    let problem = "The headset's display isn't connected to this PC. Check the cable to the graphics card.";
+    model.live.compositor = Some(CompositorStatus { problem: Some(problem.into()), ..CompositorStatus::default() });
+    save(&mut prefs, &model, Of::Window(vr_view), "vr-view-problem");
+}
+
+/// What the Room page says about the look of the boundary.
+#[test]
+#[ignore = "only makes pictures"]
+fn boundary_pictures() {
+    use openvrx_config::headset::BoundaryPreset;
+    use openvrx_config::BoundaryStyle;
+
+    let folder = PathBuf::from(std::env::var_os("OVX_PAGE_PICTURES").expect("OVX_PAGE_PICTURES names a folder"));
+    let gpu = Gpu::new(Adapter::Software).unwrap();
+    let card = |ui: &mut egui::Ui, ctx: &mut PageCtx<'_>| {
+        egui::ScrollArea::vertical().show(ui, |ui| crate::pages::boundary::card(ui, ctx));
+    };
+    let mut model = Model::default();
+    (model.conn, model.config) = (Conn::Connected, Some(Default::default()));
+    let mut prefs = Prefs::default();
+    let mut save = |model: &Model, advanced: bool, name: &str| {
+        prefs.advanced = advanced;
+        picture(&gpu, &mut prefs, model, Of::Tall(card), &folder.join(format!("pc-boundary-{name}.png")));
+    };
+    save(&model, false, "standard");
+    save(&model, true, "advanced");
+    for preset in &BoundaryPreset::ALL[1..] {
+        if let Some(config) = &mut model.config {
+            config.boundary = preset.applied_to(&config.boundary);
+        }
+        save(&model, false, &preset.label().to_lowercase().replace(' ', "-"));
+    }
+    if let Some(config) = &mut model.config {
+        config.boundary = openvrx_config::BoundaryConfig { style: BoundaryStyle::Floor, ..Default::default() };
+    }
+    save(&model, true, "floor-only");
+    if let Some(config) = &mut model.config {
+        config.boundary = openvrx_config::BoundaryConfig { headset: false, controllers: false, ..Default::default() };
+    }
+    save(&model, false, "never");
+    for style in [BoundaryStyle::Squares, BoundaryStyle::Dots] {
+        if let Some(config) = &mut model.config {
+            config.boundary = openvrx_config::BoundaryConfig { style, floor_opacity: Some(0.5), ..Default::default() };
+        }
+        save(&model, true, &style.label().to_lowercase());
+    }
+}
+
+/// The room page: before anything is set up, with a play area, and while it
+/// is being set up in the headset.
 #[test]
 #[ignore = "only makes pictures"]
 fn room_pictures() {
@@ -344,8 +500,10 @@ fn room_pictures() {
     };
     let mut model = Model::default();
     (model.conn, model.config) = (Conn::Connected, Some(Default::default()));
+    let mut headset = device(0, DeviceClass::HeadMountedDisplay, None, [-0.3, 1.65, 0.2]);
+    headset.descriptor.tracking_system = "lighthouse".into();
     model.devices = vec![
-        device(0, DeviceClass::HeadMountedDisplay, None, [-0.3, 1.65, 0.2]),
+        headset,
         device(1, DeviceClass::Controller, Some(Handedness::Left), [-0.6, 1.0, 0.0]),
         device(2, DeviceClass::Controller, Some(Handedness::Right), [0.1, 1.0, -0.1]),
     ];
@@ -353,7 +511,6 @@ fn room_pictures() {
     let mut prefs = Prefs::default();
     let mut save = |model: &Model, down: f32, name: &str| picture(&gpu, &mut prefs, model, Of::Page(Page::Room, down), &folder.join(format!("pc-room-{name}.png")));
     save(&model, 0.0, "first");
-    save(&model, 600.0, "first-lower");
     let corners: Vec<glam::Vec2> = [(-1.8, -1.4), (1.6, -1.4), (1.6, 0.8), (0.4, 0.8), (0.4, 1.5), (-1.8, 1.5)].map(glam::Vec2::from).to_vec();
     let mut room = RoomSetup { floor_height: Some(0.02), ..RoomSetup::default() };
     room.set_walls(Walls { play_area: largest_rectangle(&corners).unwrap(), corners: corners.clone() }, 0.0);
@@ -366,5 +523,154 @@ fn room_pictures() {
     model.room = Some(room);
     save(&model, 0.0, "too-wide");
     model.room_line = Some((corners[..5].to_vec(), false, std::time::Instant::now()));
+    model.room_status.set_up_by = Some(openvrx_room_setup::SetupPlace::Headset);
     save(&model, 0.0, "drawn-in-headset");
+}
+
+/// Every step of setting up a play area, in a window of its own.
+#[test]
+#[ignore = "only makes pictures"]
+fn setup_pictures() {
+    use openvrx_core::device::DeviceClass;
+    use openvrx_core::pose::Pose;
+    use openvrx_room_setup::{heading_of, CalibrationQuality, Method, RoomSetup, Seen, SetupPlace, SpaceKind, Stage, Wizard};
+
+    /// The window on this page, after somebody did something there.
+    fn step(ui: &mut egui::Ui, ctx: &mut PageCtx<'_>, stage: Stage, act: impl Fn(&mut Wizard)) {
+        if ctx.state.room.wizard.as_ref().is_none_or(|wizard| wizard.stage() == Stage::Welcome && stage != Stage::Welcome) {
+            let head = ctx.model.devices[0].pose;
+            let head = head.result.is_valid().then(|| (head.position, heading_of(&head)));
+            let seen = Seen { headset: true, head: Some(head.unwrap_or_default()), controllers_on: 2, controllers: 2, ..Seen::default() };
+            let mut wizard = Wizard::new(&RoomSetup::default());
+            wizard.choose(SpaceKind::RoomScale);
+            wizard.set_floor(0.0, CalibrationQuality::Good);
+            while wizard.stage() < stage.min(Stage::Area) {
+                assert!(wizard.next(&seen));
+            }
+            if stage == Stage::Floor {
+                wizard.forget_floor();
+            }
+            wizard.follow(&seen);
+            act(&mut wizard);
+            while wizard.stage() < stage {
+                assert!(wizard.next(&seen) || wizard.finish(&RoomSetup::default()).is_some());
+            }
+            ctx.state.room.wizard = Some(wizard);
+        }
+        egui::Frame::new().inner_margin(egui::Margin { left: 24, right: 24, top: 18, bottom: 12 }).show(ui, |ui| {
+            ui.label(egui::RichText::new("Room setup").text_style(theme::text::title()).color(theme::palette().text_strong));
+            ui.add_space(10.0);
+            let height = ui.available_height();
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| crate::pages::room::show(ui, ctx, height));
+        });
+    }
+
+    fn draw(wizard: &mut Wizard, corners: &[(f32, f32)]) {
+        wizard.trigger(None, false);
+        for pair in corners.windows(2) {
+            let (from, to) = (glam::Vec2::from(pair[0]), glam::Vec2::from(pair[1]));
+            (0..=40).for_each(|i| _ = wizard.trigger(Some(from.lerp(to, i as f32 / 40.0)), true));
+        }
+    }
+
+    type Show = fn(&mut egui::Ui, &mut PageCtx<'_>);
+    let shows: [(&str, Show); 17] = [
+        ("1-welcome", |ui, ctx| step(ui, ctx, Stage::Welcome, |_| {})),
+        ("2-space", |ui, ctx| step(ui, ctx, Stage::Space, |w| w.choose(SpaceKind::Stationary))),
+        ("3-found", |ui, ctx| step(ui, ctx, Stage::Floor, |w| w.set_floor(0.0, CalibrationQuality::Good))),
+        ("4-begin", |ui, ctx| step(ui, ctx, Stage::Area, |_| {})),
+        ("4-drawing", |ui, ctx| step(ui, ctx, Stage::Area, |w| draw(w, &[(1.6, 1.4), (-1.7, 1.3), (-1.8, -1.2), (0.6, -1.3)]))),
+        ("4-small", |ui, ctx| step(ui, ctx, Stage::Area, |w| draw(w, &[(0.4, 1.4), (1.6, 1.4), (1.6, 1.9), (0.4, 1.9), (0.4, 1.42)]))),
+        ("4-corners", |ui, ctx| {
+            step(ui, ctx, Stage::Area, |w| {
+                w.use_method(Method::Corners);
+                for corner in [(-1.7, -1.2), (1.5, -1.3)] {
+                    w.trigger(None, false);
+                    w.trigger(Some(corner.into()), true);
+                }
+            });
+        }),
+        ("4-size", |ui, ctx| step(ui, ctx, Stage::Area, |w| w.use_method(Method::Size))),
+        ("4-spot", |ui, ctx| step(ui, ctx, Stage::Area, |w| w.choose(SpaceKind::Stationary))),
+        ("4-spot-fixed", |ui, ctx| {
+            step(ui, ctx, Stage::Area, |w| {
+                w.choose(SpaceKind::Stationary);
+                w.fix();
+            });
+        }),
+        ("4-size-fixed", |ui, ctx| {
+            step(ui, ctx, Stage::Area, |w| {
+                w.use_method(Method::Size);
+                w.fix();
+            });
+        }),
+        ("4-spot-narrow", |ui, ctx| {
+            let narrow = ui.max_rect().with_max_x(560.0);
+            step(&mut ui.new_child(egui::UiBuilder::new().max_rect(narrow)), ctx, Stage::Area, |w| w.choose(SpaceKind::Stationary));
+        }),
+        ("by-hand", |ui, ctx| {
+            (ctx.state.room.adjust, ctx.state.room.wizard) = (true, None);
+            egui::ScrollArea::vertical().show(ui, |ui| crate::pages::room::show(ui, ctx, 700.0));
+        }),
+        ("5-check", |ui, ctx| {
+            step(ui, ctx, Stage::Check, |w| draw(w, &[(1.6, 1.4), (-1.7, 1.3), (-1.8, -1.2), (0.6, -1.3), (0.6, 0.1), (1.6, 0.1), (1.6, 1.35)]));
+        }),
+        ("5-spot", |ui, ctx| step(ui, ctx, Stage::Check, |w| w.choose(SpaceKind::Stationary))),
+        ("4-narrow", |ui, ctx| {
+            let narrow = ui.max_rect().with_max_x(560.0);
+            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(narrow));
+            step(&mut ui, ctx, Stage::Area, |w| draw(w, &[(1.6, 1.4), (-1.7, 1.3), (-1.8, -1.2), (0.6, -1.3)]));
+        }),
+        ("2-narrow", |ui, ctx| {
+            let narrow = ui.max_rect().with_max_x(560.0);
+            step(&mut ui.new_child(egui::UiBuilder::new().max_rect(narrow)), ctx, Stage::Space, |_| {});
+        }),
+    ];
+    let folder = PathBuf::from(std::env::var_os("OVX_PAGE_PICTURES").expect("OVX_PAGE_PICTURES names a folder"));
+    let gpu = Gpu::new(Adapter::Software).unwrap();
+    let device = |id, class, at: [f32; 3]| {
+        let mut device = crate::model::test_device(id, class);
+        device.descriptor.tracking_system = "lighthouse".into();
+        device.pose = Pose { position: at.into(), orientation: glam::Quat::from_rotation_y(0.3), ..Pose::identity_valid() };
+        device
+    };
+    let mut model = Model::default();
+    (model.conn, model.config, model.room) = (Conn::Connected, Some(Default::default()), Some(RoomSetup::default()));
+    model.devices = vec![
+        device(0, DeviceClass::HeadMountedDisplay, [-0.3, 1.65, 0.2]),
+        device(1, DeviceClass::Controller, [-0.6, 1.0, 0.0]),
+        device(2, DeviceClass::Controller, [0.1, 0.0, -0.1]),
+    ];
+    let mut prefs = Prefs::default();
+    for (name, show) in shows {
+        picture(&gpu, &mut prefs, &model, Of::Window(show), &folder.join(format!("pc-setup-{name}.png")));
+    }
+    // In the headset something else is going on meanwhile.
+    model.live.dashboard = true;
+    let spot: Show = |ui, ctx| step(ui, ctx, Stage::Area, |w| w.choose(SpaceKind::Stationary));
+    picture(&gpu, &mut prefs, &model, Of::Window(spot), &folder.join("pc-setup-4-spot-dashboard.png"));
+    model.live.dashboard = false;
+    model.room_status.set_up_by = Some(SetupPlace::Headset);
+    picture(&gpu, &mut prefs, &model, Of::Window(|ui, ctx| step(ui, ctx, Stage::Welcome, |_| {})), &folder.join("pc-setup-elsewhere.png"));
+    model.room_status.set_up_by = None;
+    // A controller at rest on the floor is measured at once, one that is held
+    // is waited for.
+    let resting = model.devices.pop();
+    picture(&gpu, &mut prefs, &model, Of::Window(|ui, ctx| step(ui, ctx, Stage::Floor, |_| {})), &folder.join("pc-setup-3-waiting.png"));
+    model.devices.extend(resting);
+    let done: Show = |ui, ctx| step(ui, ctx, Stage::Done, |w| w.choose(SpaceKind::Stationary));
+    let mut room = RoomSetup::default();
+    room.make_stationary(glam::Vec3::new(-0.3, 0.0, 0.2), 0.3, 1.0, 0.0, CalibrationQuality::Good);
+    model.room = Some(room);
+    picture(&gpu, &mut prefs, &model, Of::Window(done), &folder.join("pc-setup-6-done.png"));
+    model.config.iter_mut().for_each(|config| config.boundary.enabled = false);
+    picture(&gpu, &mut prefs, &model, Of::Window(done), &folder.join("pc-setup-6-done-off.png"));
+    if let Some(config) = &mut model.config {
+        (config.boundary.enabled, config.boundary.headset, config.boundary.controllers) = (true, false, false);
+    }
+    picture(&gpu, &mut prefs, &model, Of::Window(done), &folder.join("pc-setup-6-done-never.png"));
+    model.devices[0].pose.result = openvrx_core::pose::TrackingResult::Lost;
+    model.devices.truncate(1);
+    model.room = Some(RoomSetup::default());
+    picture(&gpu, &mut prefs, &model, Of::Window(|ui, ctx| step(ui, ctx, Stage::Welcome, |_| {})), &folder.join("pc-setup-1-missing.png"));
 }

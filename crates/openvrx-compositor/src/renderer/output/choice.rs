@@ -56,6 +56,8 @@ pub(super) enum Seen {
     NvidiaDirect,
     /// It is a monitor of the desktop, connected to the card with this LUID.
     Monitor(u64),
+    /// Nowhere: its driver takes the pictures, on the card with this LUID.
+    Driver(u64),
 }
 
 /// The card the compositor should draw on instead of `current`, if any.
@@ -68,11 +70,11 @@ pub(super) enum Seen {
 pub(super) fn card_to_use<'a>(current: &Card, seen: Seen, cards: &'a [Card]) -> Option<&'a Card> {
     let other = |luid: u64| cards.iter().find(|card| card.luid == luid && luid != current.luid);
     match seen {
-        Seen::Reserved(luid) => other(luid),
+        Seen::Reserved(luid) | Seen::Driver(luid) => other(luid),
         Seen::NvidiaDirect if current.vendor == Vendor::Nvidia => None,
         // Which of several of NVIDIA's cards it is, their driver isn't asked.
         Seen::NvidiaDirect => {
-            let mut theirs = cards.iter().filter(|card| card.vendor == Vendor::Nvidia);
+            let mut theirs = cards.iter().filter(|card| card.vendor == Vendor::Nvidia && !card.made_up);
             theirs.next().filter(|_| theirs.next().is_none())
         }
         Seen::Monitor(luid) => other(luid).filter(|card| card.memory >= current.memory),
@@ -84,23 +86,32 @@ pub(super) fn card_to_use<'a>(current: &Card, seen: Seen, cards: &'a [Card]) -> 
 /// is better, also when nobody knows where the headset is connected.
 pub(super) fn card_instead_of<'a>(current: &Card, seen: Option<Seen>, cards: &'a [Card]) -> Option<&'a Card> {
     let known = cards.iter().any(|card| card.luid == current.luid);
-    let fastest = || cards.iter().max_by_key(|card| card.memory).filter(|_| !known);
+    let fastest = || cards.iter().filter(|card| !card.made_up).max_by_key(|card| card.memory).filter(|_| !known);
     seen.and_then(|seen| card_to_use(current, seen, cards)).or_else(fastest)
 }
 
 /// What to tell the user when no way finds the panel.  `vendors` are the
 /// makers of this PC's graphics cards.
+///
+/// SteamVR hides headsets through NVIDIA's and AMD's drivers.  Those of other
+/// makers can't do that, so there only the cable is left.
 pub(super) fn not_found(headset: &str, vendors: &[Vendor]) -> Refused {
-    let amd_only = vendors.contains(&Vendor::Amd) && !vendors.contains(&Vendor::Nvidia);
-    let hidden = if amd_only {
-        "AMD's graphics driver keeps it for SteamVR's \"direct mode\", which OpenVRX can't use on AMD's cards"
-    } else {
-        "the graphics driver keeps it for its \"direct mode\" in a way OpenVRX can't use"
+    const RUNS: &str = "Programs run, and the VR View shows what they draw.";
+    let has = |vendor: Vendor| vendors.contains(&vendor);
+    let missing = format!("Windows doesn't show the display of the {headset}, so nothing can be drawn on it.");
+    let hidden = match (has(Vendor::Nvidia), has(Vendor::Amd)) {
+        (false, true) => "AMD's graphics driver keeps it for SteamVR's \"direct mode\", which OpenVRX can't use on AMD's cards",
+        (false, false) if !vendors.is_empty() => {
+            return Refused::for_now(format!(
+                "{missing} Check that the headset has power and that its video cable is plugged into this PC's graphics card. {RUNS}"
+            ))
+        }
+        _ => "the graphics driver keeps it for its \"direct mode\" in a way OpenVRX can't use",
     };
     Refused::for_now(format!(
-        "Windows doesn't show the display of the {headset}, so nothing can be drawn on it. Either its video cable isn't connected, \
-         or {hidden}. To free it, start SteamVR once and choose \"Disable Direct Mode\" in its \
-         menu under \"Developer\"; SteamVR may switch it back on by itself later. Programs run, and the VR View shows what they draw."
+        "{missing} Either its video cable isn't connected, or {hidden}. To free it, quit OpenVRX, because SteamVR can't start while it is open. \
+         In SteamVR's Settings turn on \"Advanced Settings\", choose \"Developer\" and press \"Disable Direct Mode\". Then close SteamVR and open \
+         OpenVRX again. SteamVR may switch it back on by itself later. {RUNS}"
     ))
 }
 
@@ -113,7 +124,12 @@ mod tests {
     const GB: u64 = 1 << 30;
 
     fn card(luid: u64, vendor: Vendor, memory: u64) -> Card {
-        Card { luid, name: format!("card {luid}"), vendor, memory }
+        Card { luid, name: format!("card {luid}"), vendor, memory, made_up: false }
+    }
+
+    /// The same card again, as Windows lists it for made-up monitors.
+    fn again(luid: u64, card: &Card) -> Card {
+        Card { luid, made_up: true, ..card.clone() }
     }
 
     /// Ways that answer as given, and the order in which they were asked.
@@ -184,19 +200,25 @@ mod tests {
         assert_eq!(card_to_use(&amd, Seen::Reserved(2), &cards), None);
         // A card that isn't there any more.
         assert_eq!(card_to_use(&amd, Seen::Reserved(9), &cards), None);
+        // A driver's word counts just as much.
+        assert_eq!(card_to_use(&amd, Seen::Driver(1), &cards), Some(&intel));
+        assert_eq!(card_to_use(&amd, Seen::Driver(2), &cards), None);
     }
 
     #[test]
     fn nvidias_direct_mode_needs_one_of_nvidias_cards() {
         let (intel, nvidia) = (card(1, Vendor::Intel, 0), card(2, Vendor::Nvidia, 8 * GB));
         // As it is on the PC it was tried on: nothing changes.
-        assert_eq!(card_to_use(&nvidia, Seen::NvidiaDirect, &[nvidia.clone()]), None);
+        assert_eq!(card_to_use(&nvidia, Seen::NvidiaDirect, std::slice::from_ref(&nvidia)), None);
         assert_eq!(card_to_use(&nvidia, Seen::NvidiaDirect, &[intel.clone(), nvidia.clone()]), None);
         // A laptop that started on the processor's graphics.
         assert_eq!(card_to_use(&intel, Seen::NvidiaDirect, &[intel.clone(), nvidia.clone()]), Some(&nvidia));
         // Two of NVIDIA's cards: nobody knows which.
         let second = card(3, Vendor::Nvidia, 8 * GB);
-        assert_eq!(card_to_use(&intel, Seen::NvidiaDirect, &[intel.clone(), nvidia, second]), None);
+        assert_eq!(card_to_use(&intel, Seen::NvidiaDirect, &[intel.clone(), nvidia.clone(), second]), None);
+        // One that is listed twice, because a program makes up monitors.
+        let twice = [intel.clone(), nvidia.clone(), again(3, &nvidia)];
+        assert_eq!(card_to_use(&intel, Seen::NvidiaDirect, &twice), Some(&nvidia));
     }
 
     #[test]
@@ -223,6 +245,8 @@ mod tests {
         assert_eq!(card_instead_of(&software, Some(Seen::NvidiaDirect), &cards), Some(&nvidia));
         assert_eq!(card_instead_of(&software, None, &cards), Some(&nvidia));
         assert_eq!(card_instead_of(&software, None, &[]), None);
+        // The card itself, not its entry for made-up monitors.
+        assert_eq!(card_instead_of(&software, None, &[intel.clone(), nvidia.clone(), again(3, &nvidia)]), Some(&nvidia));
         // A card stays until the panel is seen on another one.
         assert_eq!(card_instead_of(&intel, None, &cards), None);
         assert_eq!(card_instead_of(&intel, Some(Seen::Reserved(1)), &cards), None);
@@ -234,8 +258,15 @@ mod tests {
         let text = |vendors: &[Vendor]| not_found("Vive", vendors).problem;
         let amd = text(&[Vendor::Amd]);
         assert!(amd.contains("AMD's graphics driver") && amd.contains("Disable Direct Mode"), "{amd}");
+        // SteamVR can't start as long as OpenVRX runs.
+        assert!(amd.contains("quit OpenVRX") && amd.contains("Advanced Settings"), "{amd}");
         assert!(text(&[Vendor::Intel, Vendor::Amd]).contains("AMD's graphics driver"));
-        for vendors in [&[Vendor::Nvidia][..], &[Vendor::Amd, Vendor::Nvidia], &[Vendor::Intel], &[]] {
+        // Nobody's driver but theirs has a direct mode.
+        for vendors in [&[Vendor::Intel][..], &[Vendor::Other(0x5143)]] {
+            let said = text(vendors);
+            assert!(!said.contains("irect") && said.contains("video cable") && said.contains("Vive"), "{said}");
+        }
+        for vendors in [&[Vendor::Nvidia][..], &[Vendor::Amd, Vendor::Nvidia], &[]] {
             let said = text(vendors);
             assert!(!said.contains("AMD") && said.contains("Disable Direct Mode") && said.contains("Vive"), "{said}");
         }

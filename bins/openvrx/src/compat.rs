@@ -1,13 +1,16 @@
 //! While the app runs, programs started by Steam or by shortcuts find
-//! OpenVRX, and can start its runtime (openvrx-compat).
+//! OpenVRX, and can start its runtime, and SteamVR can't start
+//! (openvrx-compat).
 
 use openvrx_compat::{data_folder, runtime_files, CompatEvent, CompatWatcher, Role};
 use openvrx_config::RuntimeConfig;
 use openvrx_ipc::launch::RuntimeProgram;
+use openvrx_ui::Announcements;
 
 /// Get the files ready that lead programs to OpenVRX, and hold the
-/// registration as the settings say until the returned watcher is dropped.
-pub fn start(libraries: Option<openvrxd::ClientLibraries>) -> Option<CompatWatcher> {
+/// registration and SteamVR's programs as the settings say until the returned
+/// watcher is dropped.
+pub fn start(libraries: Option<openvrxd::ClientLibraries>, user: Announcements) -> Option<CompatWatcher> {
     if let Err(reason) = openvrx_compat::may_register() {
         tracing::info!("{reason}");
         return None;
@@ -34,12 +37,13 @@ pub fn start(libraries: Option<openvrxd::ClientLibraries>) -> Option<CompatWatch
             Default::default()
         }
     };
-    let tell = |event: CompatEvent| match event {
+    let tell = move |event: CompatEvent| match event {
+        CompatEvent::SteamVrRefused => user.warn("SteamVR was closed again", openvrx_compat::REFUSED),
         // The app's window shows that by itself.
         CompatEvent::SteamVrStillRuns => {}
         event => tracing::info!(?event, "standing in for SteamVR"),
     };
-    match CompatWatcher::start(Role::App, runtime_files(), data_folder(), settings, tell) {
+    match CompatWatcher::start(Role::App, runtime_files(), data_folder(), settings, || false, tell) {
         Ok(watcher) => Some(watcher),
         Err(error) => {
             tracing::error!(%error, "programs started by Steam or shortcuts may not find OpenVRX");

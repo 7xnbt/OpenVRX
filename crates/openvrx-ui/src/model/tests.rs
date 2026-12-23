@@ -74,3 +74,18 @@ fn a_device_that_stays_on_after_turning_off_is_mentioned() {
     assert!(model.apply(Update::Devices(vec![controller], later)).is_empty());
     assert!(!model.turning_off.is_turning(3));
 }
+
+#[test]
+fn the_line_of_this_app_is_not_taken_for_the_headsets() {
+    let mut model = Model::default();
+    let line = |by| Update::Event(RuntimeEvent::RoomDrawing { line: vec![[0.0, 0.0], [1.0, 0.0]], wrong: false, by });
+    model.apply(line(Some(SetupPlace::Headset)));
+    assert!(model.room_line.is_some());
+    model.apply(line(Some(SetupPlace::Pc)));
+    assert!(model.room_line.is_none());
+    model.apply(line(None));
+    assert!(model.room_line.is_some(), "somebody who doesn't say who they are");
+    let status = RoomStatus { set_up_by: Some(SetupPlace::Headset), space: Some("lighthouse:7".into()), dashboard: true };
+    model.apply(Update::Room(toml::to_string(&RoomSetup::default()).unwrap(), status.clone()));
+    assert!(model.live.dashboard && model.room_status == status && model.room.is_some());
+}

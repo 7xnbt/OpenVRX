@@ -1,7 +1,23 @@
 //! The room and what a program sees of it: origins, boundary and the
 //! surroundings behind everything.
 
+use openvrx_core::events::SetupPlace;
 use serde::{Deserialize, Serialize};
+
+/// What there is to know about the room besides the room itself, for the
+/// apps that set it up.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomStatus {
+    /// Where it is being set up at the moment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set_up_by: Option<SetupPlace>,
+    /// The tracking space the room belongs to, once that is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+    /// The dashboard is open in the headset.
+    #[serde(default)]
+    pub dashboard: bool,
+}
 
 /// A place in the tracking space to count from.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]

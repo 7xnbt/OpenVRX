@@ -22,6 +22,7 @@ use super::paint::models::GpuModel;
 use super::picture::{Picture, Sampled};
 use super::plan::{self, Boundary, Head, Scenery};
 use super::reports::{Note, Reports};
+use super::reveal::Reveal;
 use super::sessions::{Session, Timing};
 use super::settings::Settings;
 use super::stage::Stage;
@@ -44,16 +45,16 @@ pub struct World {
     pub stage: Stage,
     /// The headset's camera.
     pub camera: CameraLayer,
+    reveal: Reveal,
     sessions: BTreeMap<u32, Session>,
     overlays: Vec<Overlay>,
     scene: Option<u32>,
     notes: Sender<Note>,
-    started_ns: u64,
 }
 
 impl World {
     /// An empty one.
-    pub fn new(settings: Settings, camera: CameraLayer, notes: Sender<Note>, started_ns: u64) -> Self {
+    pub fn new(settings: Settings, camera: CameraLayer, notes: Sender<Note>) -> Self {
         Self {
             settings,
             boundary: None,
@@ -61,11 +62,11 @@ impl World {
             models: BTreeMap::new(),
             stage: Stage::default(),
             camera,
+            reveal: Reveal::default(),
             sessions: BTreeMap::new(),
             overlays: Vec::new(),
             scene: None,
             notes,
-            started_ns,
         }
     }
 
@@ -187,12 +188,12 @@ impl World {
         self.sessions.values_mut().filter(|s| !s.ledger.is_lost()).fold(false, |busy, session| session.watch(now_ns) | busy)
     }
 
-    /// Read the newest finished frames, before any command is carried out
-    /// ([`Session::look`]).
-    pub fn look(&mut self, now_ns: u64) {
+    /// Read the newest finished frames for the refresh `vsync_ns`, before any
+    /// command is carried out ([`Session::look`]).
+    pub fn look(&mut self, now_ns: u64, vsync_ns: u64, refresh_ns: u64) {
         for session in self.sessions.values_mut().filter(|s| !s.ledger.is_lost()) {
             session.watch(now_ns);
-            session.look();
+            session.look(vsync_ns, refresh_ns);
         }
     }
 
@@ -236,8 +237,16 @@ impl World {
     }
 
     /// Write down what is seen when the picture lights up.  The head pose is
-    /// read last.
-    pub fn plan(&mut self, runtime: &RuntimeBlock, geometry: &DisplayGeometry, now_ns: u64, lights_up_ns: u64, picture: &mut Picture) -> Head {
+    /// read last.  `headset_turns` as in [`Scenery`].
+    pub fn plan(
+        &mut self,
+        runtime: &RuntimeBlock,
+        geometry: &DisplayGeometry,
+        headset_turns: bool,
+        now_ns: u64,
+        lights_up_ns: u64,
+        picture: &mut Picture,
+    ) -> Head {
         let scenery = Scenery {
             runtime,
             geometry,
@@ -248,13 +257,14 @@ impl World {
             stage: &self.stage,
             scene: self.scene,
             overlays: &self.overlays,
+            headset_turns,
             now_ns,
             lights_up_ns,
-            started_ns: self.started_ns,
         };
         let head = scenery.plan(&mut self.sessions, picture);
+        self.reveal.follow(picture.boundary.as_mut().map(|(_, look)| look), self.settings.walls.speed, now_ns);
         let showing = Showing { shown: self.camera.is_shown(), dashboard: dashboard_open(runtime), near_edge: self.head_near_edge(&head) };
-        self.camera.place(&self.settings.camera, showing, &head.placement, &mut picture.camera);
+        self.camera.place(&self.settings.camera, showing, &head.placement, lights_up_ns, &mut picture.camera);
         head
     }
 

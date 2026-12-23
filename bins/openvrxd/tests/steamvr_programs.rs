@@ -88,7 +88,7 @@ impl Loader {
 }
 
 /// Ends a runtime that a failed test left running: only the processes of
-/// this build's program.
+/// this program, a copy that no other test starts.
 struct EndLeftovers(PathBuf);
 
 impl Drop for EndLeftovers {
@@ -142,7 +142,8 @@ fn a_program_for_steamvr_finds_openvrx_and_starts_it() {
     std::fs::create_dir_all(&client).unwrap();
     std::fs::copy(&ours, client.join("vrclient_x64.dll")).unwrap();
     std::fs::write(client.join("version.txt"), b"test").unwrap();
-    let runtime = PathBuf::from(env!("CARGO_BIN_EXE_openvrxd"));
+    let runtime = folder.join("openvrxd.exe");
+    std::fs::copy(env!("CARGO_BIN_EXE_openvrxd"), &runtime).unwrap();
     let _leftovers = EndLeftovers(runtime.clone());
     RuntimeProgram { program: runtime.clone(), arguments: vec!["--simulate".into(), "vive".into(), "--no-compositor".into()] }.save().unwrap();
 

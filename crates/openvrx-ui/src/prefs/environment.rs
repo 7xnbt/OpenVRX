@@ -14,7 +14,8 @@ use crate::render::SceneColors;
 /// of the runtime, see [`HeadsetEnvironment`].
 ///
 /// Files of earlier versions may still have a time of day, haze, dunes, dust
-/// (`particles`) and a sky colour; those settings are gone and are ignored.
+/// (`particles`), a sky colour and the choice of a sky OpenVRX drew itself
+/// (`drawn`); those settings are gone and are ignored.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EnvironmentPrefs {
@@ -26,7 +27,7 @@ pub struct EnvironmentPrefs {
     pub play_area: bool,
     /// Render the device models.
     pub show_devices: bool,
-    /// Color at the horizon, and of the drawn sky above it.
+    /// Color at the horizon, and above it where there is no picture.
     pub horizon: Rgb,
     /// Color of the ground.
     pub ground: Rgb,
@@ -38,12 +39,9 @@ pub struct EnvironmentPrefs {
     /// Brightness of everything, 1 is normal.
     pub brightness: f32,
     /// A panorama picture (2:1) of the user's own, instead of SteamVR's
-    /// background or the drawn sky.
+    /// background.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub panorama: Option<PathBuf>,
-    /// Draw OpenVRX's sky and ground instead of SteamVR's background.  Only
-    /// counts without a panorama of the user's.
-    pub drawn: bool,
     /// Which of SteamVR's backgrounds, by its file name.
     pub steamvr_background: String,
 }
@@ -61,7 +59,6 @@ impl Default for EnvironmentPrefs {
             grid_spacing: 1.0,
             brightness: 1.0,
             panorama: None,
-            drawn: false,
             steamvr_background: STEAMVR_DEFAULT_BACKGROUND.to_owned(),
         }
     }
@@ -93,7 +90,6 @@ impl EnvironmentPrefs {
         EnvironmentConfig {
             enabled: self.enabled,
             panorama: self.panorama.clone(),
-            drawn: self.drawn,
             steamvr_background: self.steamvr_background.clone(),
             ..EnvironmentConfig::default()
         }
@@ -123,7 +119,6 @@ impl EnvironmentPrefs {
             floor_grid: self.grid,
             brightness: self.brightness,
             panorama: self.panorama.clone(),
-            drawn: self.drawn,
             steamvr_background: self.steamvr_background.clone(),
         }
     }
@@ -220,11 +215,12 @@ mod tests {
     #[test]
     fn settings_of_earlier_versions_still_load() {
         let old = "enabled = true\ndunes = false\nparticles = false\ntime_of_day = 0.8\nfog = 0.6\n\
-                   sky = \"#ACD1E9\"\nhorizon = \"#112233\"\nbrightness = 0.5\n";
+                   sky = \"#ACD1E9\"\nhorizon = \"#112233\"\nbrightness = 0.5\ndrawn = true\n";
         let env: EnvironmentPrefs = toml::from_str(old).unwrap();
         assert_eq!((env.horizon, env.ground, env.brightness), (Rgb(0x11, 0x22, 0x33), Rgb(0, 0, 0), 0.5));
+        assert_eq!(env.steamvr_background, STEAMVR_DEFAULT_BACKGROUND, "instead of the sky OpenVRX drew");
         let written = toml::to_string(&env).unwrap();
-        for old in ["dunes", "particles", "time_of_day", "fog", "sky"] {
+        for old in ["dunes", "particles", "time_of_day", "fog", "sky", "drawn"] {
             assert!(!written.lines().any(|line| line.starts_with(&format!("{old} ="))), "{old} is written again: {written}");
         }
     }

@@ -17,11 +17,16 @@ pub struct CompatConfig {
     pub start_runtime_for_programs: bool,
     /// Tell the user when SteamVR runs at the same time as the runtime.
     pub warn_about_steamvr: bool,
+    /// While the app is open, or a game or overlay uses the runtime,
+    /// SteamVR can't start: Windows refuses to run its programs.  One that ran
+    /// before stays, and Steam can't update SteamVR meanwhile.  A runtime that
+    /// nobody uses ends when SteamVR starts.
+    pub keep_steamvr_from_starting: bool,
 }
 
 impl Default for CompatConfig {
     fn default() -> Self {
-        Self { act_as_steamvr: false, start_runtime_for_programs: true, warn_about_steamvr: true }
+        Self { act_as_steamvr: false, start_runtime_for_programs: true, warn_about_steamvr: true, keep_steamvr_from_starting: true }
     }
 }
 
@@ -34,7 +39,7 @@ mod tests {
         let config: CompatConfig = toml::from_str("").unwrap();
         assert_eq!(config, CompatConfig::default());
         let config: CompatConfig = toml::from_str("act_as_steamvr = true").unwrap();
-        assert!(config.act_as_steamvr && config.start_runtime_for_programs);
+        assert!(config.act_as_steamvr && config.start_runtime_for_programs && config.keep_steamvr_from_starting);
         assert!(!CompatConfig::default().act_as_steamvr, "the user turns it on");
     }
 }

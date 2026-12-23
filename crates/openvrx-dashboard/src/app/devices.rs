@@ -261,7 +261,7 @@ mod tests {
         let library = Arc::new(AssetLibrary::new(SteamVrInstall::from_locations(Some(folder.clone()), &[])));
         let mut art = DeviceArt { generation: library.generation(), library: Some(library), ..DeviceArt::default() };
         let ctx = egui::Context::default();
-        let request = IconRequest { driver: None, key: None, kind: IconKind::Headset, state: IconState::Ready };
+        let request = IconRequest { driver: None, key: None, kind: IconKind::Headset, state: IconState::Ready, named: Vec::new() };
         let palette = Palette::new(Swatches::COASTAL, Mode::Dark);
 
         let mut state = State { icon_skin: IconSkin { tint: IconTint::Original, ..IconSkin::default() }, ..State::default() };
@@ -308,7 +308,7 @@ mod tests {
                 let mut art = DeviceArt { generation: library.generation(), library: Some(Arc::new(library)), ..DeviceArt::default() };
                 let palette = palette();
                 for (index, device) in state.devices.iter_mut().enumerate() {
-                    device.icon = IconRequest { driver: Some(drivers[index].into()), key: None, kind: kinds[index], state: states[index] };
+                    device.icon = IconRequest { driver: Some(drivers[index].into()), key: None, kind: kinds[index], state: states[index], named: Vec::new() };
                 }
                 let [width, height] = Panel::Main.pixels();
                 let canvas = Canvas::new(&gpu, width, height).unwrap();

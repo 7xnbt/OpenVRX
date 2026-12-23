@@ -20,7 +20,7 @@ use openvrx_ipc::session::{
 };
 use openvrx_ipc::shared::SessionState;
 use openvrx_ipc::status::{ApplicationEntry, ApplicationSource};
-use openvrx_room_setup::RoomSetup;
+use openvrx_room_setup::{CalibrationQuality, RoomSetup, SetupPlace, HEADSET_ON_FLOOR_M};
 
 const MOUSE: [u32; 7] = [
     events::MOUSE_MOVE,
@@ -251,7 +251,10 @@ fn limits_of_the_running_application_arrive_in_the_settings() {
     assert_eq!(bench.seen().page, Page::Playing);
     bench.click("app-resolution-");
     wait_until("the limit counts", || game.session.limits().render_scale != 1.0);
-    let saved = bench.test().config().applications["a.game"].render_scale.expect("a value");
+    // The runtime keeps the settings after it has passed the limits on.
+    let kept = || bench.test().config().applications.get("a.game").and_then(|profile| profile.render_scale);
+    wait_until("the limit is kept", || kept().is_some());
+    let saved = kept().expect("a value");
     assert_eq!(game.session.limits().render_scale, saved);
     // Other programs don't notice.
     assert_eq!(bench.test().config().compositor.render_scale, 1.0);
@@ -607,11 +610,15 @@ fn it_survives_the_loss_of_its_graphics_device_and_of_its_session() {
     wait_until("it starts over", || bench.seen().stages == 2);
     wait_until("it is closed", || !bench.test().manager.dashboard_open());
     bench.open();
-    assert!(bench.visible().iter().any(|o| o == "main"));
+    wait_until("the main panel is back", || bench.visible().iter().any(|o| o == "main"));
     let session = bench.overlay("main").setup.session;
     bench.test().manager.quit_session(session).unwrap();
     wait_until("it starts over again", || bench.seen().stages == 3);
+    wait_until("it is closed again", || !bench.test().manager.dashboard_open());
     bench.open();
+    // What was seen last is from before.
+    wait_until("the main panel is back again", || bench.visible().iter().any(|o| o == "main"));
+    bench.frames(25);
     bench.click("settings");
     assert_eq!(bench.seen().page, Page::Settings(Section::Video));
 }
@@ -666,22 +673,211 @@ fn a_controller_on_the_floor_tells_its_height() {
     assert_eq!((room.play_area_center, room.play_area_size), (Vec3::ZERO, RoomSetup::default().play_area_size), "nothing else has changed");
 }
 
+/// A runtime whose headset is tracked by base stations, and has no play area
+/// yet.
+fn with_base_stations() -> TestRuntime {
+    let test = TestRuntime::with(TestOptions::default());
+    test.device(HEADSET).update_descriptor(|headset| headset.tracking_system = "lighthouse".into());
+    test
+}
+
+/// Something with this name is on a panel.
+fn has(bench: &Bench, name: &str) -> bool {
+    bench.seen().marks.iter().any(|(_, m)| m.places.contains_key(name))
+}
+
+/// Lay the left controller on the floor and wait until it is measured.
+fn lay_down(bench: &Bench, place: Vec3) {
+    bench.test().set_pose(LEFT, Pose { position: place, orientation: Quat::IDENTITY, ..Pose::identity_valid() });
+    wait_until("the floor is measured", || has(bench, "floor-lower"));
+}
+
 #[test]
-fn without_a_play_area_the_room_page_opens_and_sets_up_standing_only() {
-    // The test runtime's room was never set up, and its headset is worn.
-    let bench = Bench::asking(TestRuntime::with(TestOptions::default()), true);
+fn without_a_play_area_the_room_page_opens_and_a_stationary_one_is_set_up() {
+    let bench = Bench::asking(with_base_stations(), true);
     bench.test().set_pose(HEADSET, Pose { position: Vec3::new(0.5, 1.7, -0.3), ..Pose::identity_valid() });
     wait_until("the room page opens by itself", || bench.seen().open && bench.seen().page == Page::Room);
     bench.frames(25);
-    bench.click("standing-only");
-    let on_the_floor = Vec3::new(0.3, -0.4, 0.2);
-    bench.test().set_pose(LEFT, Pose { position: on_the_floor, orientation: Quat::IDENTITY, ..Pose::identity_valid() });
-    wait_until("standing only is set up", || bench.test().room().floor_height.is_some());
+    bench.click("setup-next");
+    bench.click("kind-spot");
+    bench.click("setup-next");
+    // Measuring begins by itself.
+    lay_down(&bench, Vec3::new(0.3, -0.4, 0.2));
+    assert_eq!(bench.test().room(), RoomSetup::default(), "half a room isn't saved");
+    bench.click("setup-next");
+    let shown = || bench.test().compositor.boundary().drawing;
+    wait_until("the circle is on the floor", || shown().is_some_and(|line| line.points.len() > 20));
+    bench.click("setup-radius+");
+    bench.click("setup-next");
+    assert!(!bench.test().room().has_play_area(), "it is looked at first");
+    bench.click("setup-next");
+    wait_until("it is saved", || bench.test().room().has_play_area());
     let room = bench.test().room();
     assert!((-0.5..-0.35).contains(&room.floor_height.unwrap()), "{room:?}");
-    assert_eq!(room.play_area_size, Vec2::splat(openvrx_room_setup::STATIONARY_SIZE_M));
+    assert!(near(room.stationary_radius().unwrap(), 1.05, 0.01), "{room:?}");
     assert!(near(room.play_area_center.x, 0.5, 0.01) && near(room.play_area_center.z, -0.3, 0.01), "around the user: {room:?}");
-    assert!(room.chaperone.is_empty());
+    wait_until("the circle is gone", || shown().is_none());
+    bench.click("setup-next");
+    wait_until("the room is shown", || has(&bench, "set-up"));
+}
+
+#[test]
+fn nothing_is_asked_while_the_room_is_set_up_on_the_pc() {
+    let test = with_base_stations();
+    test.set_up_room(SetupPlace::Pc, true);
+    let bench = Bench::asking(test, true);
+    std::thread::sleep(Duration::from_secs(7));
+    assert!(!bench.seen().open, "the user follows the steps on the PC");
+    // Opened by hand, the page says where it goes on, and can take it over.
+    bench.open();
+    bench.click("room");
+    wait_until("it says where", || has(&bench, "setup-here"));
+    assert!(!has(&bench, "setup-next"));
+    bench.click("setup-here");
+    wait_until("it goes on here", || has(&bench, "setup-next"));
+    wait_until("the runtime knows", || bench.test().room_set_up_by() == Some(SetupPlace::Headset));
+    bench.click("setup-next");
+    bench.click("kind-spot");
+    // The PC takes it back, and gives it up: it goes on here.
+    bench.test().set_up_room(SetupPlace::Pc, true);
+    wait_until("it says where", || has(&bench, "setup-here"));
+    // Closed to use the triggers on the PC: it isn't for them to go on here.
+    bench.close();
+    assert_eq!(told(&bench, 2), Vec::<String>::new());
+    bench.open();
+    bench.test().set_up_room(SetupPlace::Pc, false);
+    wait_until("it is the same page", || has(&bench, "kind-spot"));
+    wait_until("the runtime knows", || bench.test().room_set_up_by() == Some(SetupPlace::Headset));
+    // Once the page knows that too, a tool that drags the room ends nothing.
+    std::thread::sleep(Duration::from_secs(3));
+    bench.test().set_room(RoomSetup { play_area_center: Vec3::X, ..bench.test().room() });
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(has(&bench, "kind-spot"), "it is still the same page");
+    bench.click("setup-cancel");
+    wait_until("nobody is at it", || bench.test().room_set_up_by().is_none());
+}
+
+#[test]
+fn a_play_area_from_the_pc_ends_the_setup_that_was_begun_here() {
+    let mut before = RoomSetup::default();
+    before.make_stationary(Vec3::ZERO, 0.0, 1.0, 0.0, CalibrationQuality::Good);
+    for closed in [false, true] {
+        let bench = Bench::with(TestOptions { room: before.clone(), ..TestOptions::default() });
+        bench.open();
+        bench.click("room");
+        bench.click("new-edge");
+        wait_until("the runtime knows", || bench.test().room_set_up_by() == Some(SetupPlace::Headset));
+        bench.test().set_up_room(SetupPlace::Pc, true);
+        wait_until("it says where", || has(&bench, "setup-here"));
+        if closed {
+            bench.close();
+        }
+        // They keep the floor, and save another circle.
+        let mut theirs = before.clone();
+        theirs.make_stationary(Vec3::X, 0.0, 1.3, 0.0, CalibrationQuality::Good);
+        bench.test().set_room(theirs.clone());
+        bench.test().set_up_room(SetupPlace::Pc, false);
+        if closed {
+            bench.frames(5);
+            std::thread::sleep(Duration::from_millis(500));
+            bench.open();
+        }
+        wait_until("the new play area is shown", || has(&bench, "set-up"));
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(bench.test().room_set_up_by(), None, "nobody goes on with the old one");
+        assert_eq!(bench.test().room(), theirs);
+    }
+}
+
+/// The titles of all messages within some seconds, while it is closed.
+fn told(bench: &Bench, seconds: u64) -> Vec<String> {
+    let (mut titles, start) = (Vec::new(), Instant::now());
+    while start.elapsed() < Duration::from_secs(seconds) {
+        let title = bench.seen().notice.map(|(title, _)| title);
+        titles.extend(title.filter(|title| titles.last() != Some(title)));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    titles
+}
+
+#[test]
+fn a_missing_play_area_is_mentioned_once_and_not_twice() {
+    let bench = Bench::asking(with_base_stations(), true);
+    wait_until("the room page opens by itself", || bench.seen().open && bench.seen().page == Page::Room);
+    bench.frames(25);
+    // Closed in the middle of it: only that is told.
+    bench.click("setup-next");
+    bench.close();
+    assert_eq!(told(&bench, 9), ["Your play area isn't finished"]);
+    // Given up: nothing new to say, however often it is closed.
+    bench.open();
+    bench.click("setup-cancel");
+    for _ in 0..2 {
+        bench.close();
+        assert!(told(&bench, 1).is_empty());
+        bench.open();
+    }
+}
+
+#[test]
+fn not_now_is_answered_once() {
+    let bench = Bench::asking(with_base_stations(), true);
+    wait_until("the room page opens by itself", || bench.seen().open && bench.seen().page == Page::Room);
+    bench.frames(25);
+    bench.click("room-later");
+    bench.close();
+    let missing = || bench.seen().notice.is_some_and(|(title, _)| title == "Your play area isn't set up");
+    wait_until("the user is told", missing);
+    std::thread::sleep(Duration::from_secs(4));
+    wait_until("they have read it", || bench.seen().notice.is_none());
+    bench.open();
+    bench.close();
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!missing());
+}
+
+#[test]
+fn the_headset_itself_finds_the_floor() {
+    let bench = Bench::on(with_base_stations());
+    let wear = |x: f32, y: f32| bench.test().set_pose(HEADSET, Pose { position: Vec3::new(x, y, 0.2), ..Pose::identity_valid() });
+    wear(0.4, 1.7);
+    bench.open();
+    bench.click("room");
+    bench.click("setup-next");
+    bench.click("kind-spot");
+    bench.click("setup-next");
+    bench.click("headset-floor");
+    wait_until("it waits for the headset", || has(&bench, "stop-floor"));
+    wear(0.4, -0.2);
+    wait_until("the floor is found", || has(&bench, "floor-lower"));
+    wear(0.4, 1.7);
+    bench.click("setup-next");
+    bench.frames(20);
+    bench.click("setup-next");
+    bench.click("setup-next");
+    wait_until("it is saved", || bench.test().room().has_play_area());
+    let room = bench.test().room();
+    assert!(near(room.floor_height.unwrap(), -0.2 - HEADSET_ON_FLOOR_M, 0.01) && near(room.play_area_center.x, 0.4, 0.01), "{room:?}");
+}
+
+#[test]
+fn a_headset_with_a_floor_of_its_own_is_never_asked() {
+    // The test runtime's headset says that it is tracked in another way.
+    let bench = Bench::asking(TestRuntime::with(TestOptions::default()), true);
+    std::thread::sleep(Duration::from_secs(7));
+    assert!(!bench.seen().open, "nobody has asked for the dashboard");
+    // By hand it works, and the floor needn't be measured.
+    bench.open();
+    bench.click("room");
+    bench.click("setup-next");
+    bench.click("kind-spot");
+    bench.click("setup-next");
+    bench.click("keep-floor");
+    bench.click("setup-next");
+    bench.click("setup-next");
+    bench.click("setup-next");
+    wait_until("it is saved", || bench.test().room().has_play_area());
+    assert_eq!(bench.test().room().floor_height, Some(0.0));
 }
 
 /// Hold a controller over the floor, pointing straight down.
@@ -704,133 +900,169 @@ fn walk(bench: &Bench, hand: u32, corners: &[(f32, f32)]) {
     }
 }
 
+/// Draw with one controller along these corners.
+fn draw(bench: &Bench, hand: u32, corners: &[(f32, f32)]) {
+    hold_over(bench, hand, corners[0].0, corners[0].1);
+    bench.frames(30);
+    bench.trigger(hand, 1.0);
+    walk(bench, hand, corners);
+    bench.trigger(hand, 0.0);
+}
+
+/// The page where the edge is made, on a floor that is there.
+fn at_the_edge(headset: Vec3) -> Bench {
+    let room = RoomSetup { floor_height: Some(0.0), ..RoomSetup::default() };
+    let bench = Bench::with(TestOptions { room, ..TestOptions::default() });
+    bench.test().set_pose(HEADSET, Pose { position: headset, ..Pose::identity_valid() });
+    // The other hand hangs down, or it would lead while this one draws.
+    hold_over(&bench, LEFT, -0.5, 0.0);
+    bench.open();
+    bench.click("room");
+    bench.click("new-edge");
+    wait_until("the edge can be made", || has(&bench, "setup-method:0"));
+    bench
+}
+
 #[test]
 fn the_boundary_is_drawn_on_the_floor_with_either_controller() {
-    let bench = Bench::asking(TestRuntime::with(TestOptions::default()), true);
+    let bench = Bench::asking(with_base_stations(), true);
     bench.test().set_pose(HEADSET, Pose { position: Vec3::new(0.0, 1.7, 0.0), ..Pose::identity_valid() });
     wait_until("the room page opens by itself", || bench.seen().open && bench.seen().page == Page::Room);
     bench.frames(25);
-    bench.click("draw-room");
-    // The floor comes first, and the drawing goes on from there by itself.
-    bench.test().set_pose(LEFT, Pose { position: Vec3::new(0.3, 0.02, 0.2), orientation: Quat::IDENTITY, ..Pose::identity_valid() });
-    wait_until("the line can be drawn", || bench.seen().marks.iter().any(|(_, m)| m.places.contains_key("cancel-line")));
-    assert_eq!(bench.test().room(), RoomSetup::default(), "half a room isn't saved");
-    // Given up: there still is no play area, and it still is asked for.
-    bench.click("cancel-line");
-    wait_until("the first page is back", || bench.seen().marks.iter().any(|(_, m)| m.places.contains_key("room-later")));
-    assert!(openvrx_room_setup::needs_setup(Some(&bench.test().room())));
-    bench.click("draw-room");
-    wait_until("the line can be drawn", || bench.seen().marks.iter().any(|(_, m)| m.places.contains_key("cancel-line")));
+    bench.click("setup-next");
+    bench.click("kind-room");
+    bench.click("setup-next");
+    lay_down(&bench, Vec3::new(0.3, 0.02, 0.2));
+    bench.click("setup-next");
 
     // Three sides with the left hand.
-    hold_over(&bench, LEFT, 1.6, 1.4);
-    bench.frames(30);
-    bench.trigger(LEFT, 1.0);
-    walk(&bench, LEFT, &[(1.6, 1.4), (-1.6, 1.4), (-1.6, -1.2), (1.6, -1.2)]);
     let shown = || bench.test().compositor.boundary().drawing;
+    draw(&bench, LEFT, &[(1.6, 1.4), (-1.6, 1.4), (-1.6, -1.2), (1.6, -1.2)]);
     wait_until("the line is on the floor", || shown().is_some_and(|line| line.points.len() >= 3 && !line.wrong));
     let floor = shown().and_then(|line| line.floor).expect("the one that was measured");
     assert!(floor.abs() < 0.1, "{floor}");
-    bench.trigger(LEFT, 0.0);
-    assert!(bench.test().room().chaperone.is_empty(), "it isn't done yet");
 
     // The last one with the other hand.
-    hold_over(&bench, RIGHT, 1.6, -1.2);
-    bench.frames(30);
-    bench.trigger(RIGHT, 1.0);
-    walk(&bench, RIGHT, &[(1.6, -1.2), (1.6, 1.38)]);
-    wait_until("it closes by itself", || bench.test().room().chaperone.len() >= 3);
-    bench.trigger(RIGHT, 0.0);
+    hold_over(&bench, LEFT, -0.5, 0.0);
+    draw(&bench, RIGHT, &[(1.6, -1.2), (1.6, 1.38)]);
+    wait_until("it closes by itself", || shown().is_some_and(|line| line.points.first() == line.points.last()));
+    assert_eq!(bench.test().room(), RoomSetup::default(), "it isn't saved yet");
+    bench.click("setup-next");
+    bench.click("setup-next");
+    wait_until("it is saved", || bench.test().room().chaperone.len() >= 3);
     let room = bench.test().room();
     assert_eq!(room.floor_height, Some(floor), "saved along with the walls");
     assert!(near(room.play_area_size.x, 3.2, 0.15) && near(room.play_area_size.y, 2.6, 0.15), "its front is where the user looked: {room:?}");
     assert!(near(room.play_area_center.x, 0.0, 0.1) && near(room.play_area_center.z, 0.1, 0.1) && room.play_area_fits(), "{room:?}");
     wait_until("the line is gone", || shown().is_none());
+    bench.click("setup-next");
 
     // Another one is begun and given up: nothing changes.
-    bench.click("draw-room");
-    bench.frames(10);
-    hold_over(&bench, RIGHT, 0.5, 1.0);
-    bench.frames(30);
-    bench.trigger(RIGHT, 1.0);
-    walk(&bench, RIGHT, &[(0.5, 1.0), (1.2, 1.0)]);
-    bench.trigger(RIGHT, 0.0);
+    bench.click("new-edge");
+    draw(&bench, RIGHT, &[(0.5, 1.0), (1.2, 1.0)]);
     wait_until("the line is on the floor", || shown().is_some());
-    bench.click("cancel-line");
+    bench.click("setup-cancel");
     wait_until("the line is gone", || shown().is_none());
     assert_eq!(bench.test().room(), room);
 }
 
 #[test]
 fn a_line_that_crosses_itself_is_red_until_it_is_taken_back() {
-    let room = RoomSetup { floor_height: Some(0.0), ..RoomSetup::default() };
-    let bench = Bench::with(TestOptions { room: room.clone(), ..TestOptions::default() });
-    bench.test().set_pose(HEADSET, Pose { position: Vec3::new(0.0, 1.7, 0.0), ..Pose::identity_valid() });
-    // The other hand hangs down, or it would lead while this one draws.
-    hold_over(&bench, LEFT, -0.5, 0.0);
-    bench.open();
-    bench.click("room");
-    bench.click("draw-room");
+    let bench = at_the_edge(Vec3::new(0.0, 1.7, 0.0));
+    let room = bench.test().room();
     let shown = || bench.test().compositor.boundary().drawing;
-    let draw = |corners: &[(f32, f32)]| {
-        hold_over(&bench, RIGHT, corners[0].0, corners[0].1);
-        bench.frames(30);
-        bench.trigger(RIGHT, 1.0);
-        walk(&bench, RIGHT, corners);
-        bench.trigger(RIGHT, 0.0);
-    };
-    draw(&[(1.4, 0.6), (-1.0, 0.6), (-1.0, 2.0)]);
-    draw(&[(-1.0, 2.0), (0.3, 2.0), (0.3, 0.1), (0.3, -0.6)]);
+    draw(&bench, RIGHT, &[(1.4, 0.6), (-1.0, 0.6), (-1.0, 2.0)]);
+    draw(&bench, RIGHT, &[(-1.0, 2.0), (0.3, 2.0), (0.3, 0.1), (0.3, -0.6)]);
     wait_until("it is red", || shown().is_some_and(|line| line.wrong));
-    bench.click("undo-line");
+    bench.click("setup-undo");
     wait_until("it is good again", || shown().is_some_and(|line| !line.wrong));
-    // Leaving the page interrupts it; it can be gone on with.
+    // Leaving the page interrupts it; coming back goes on with it.
     let points = shown().unwrap().points;
     bench.click("library");
     wait_until("the line is gone", || shown().is_none());
     assert_eq!(bench.test().room(), room);
     bench.click("room");
-    bench.click("resume-line");
     wait_until("the line is back", || shown().is_some_and(|line| line.points == points));
-    bench.click("cancel-line");
+    bench.click("setup-cancel");
     wait_until("the line is gone", || shown().is_none());
-    assert!(!bench.seen().marks.iter().any(|(_, m)| m.places.contains_key("resume-line")), "it was given up");
+    wait_until("the room is as it was", || has(&bench, "set-up"));
+    assert_eq!(bench.test().room(), room);
 }
 
 #[test]
-fn a_line_around_too_little_is_drawn_anew_or_becomes_standing_only() {
-    let room = RoomSetup { floor_height: Some(0.0), ..RoomSetup::default() };
-    let bench = Bench::with(TestOptions { room: room.clone(), ..TestOptions::default() });
-    bench.test().set_pose(HEADSET, Pose { position: Vec3::new(0.2, 1.7, 0.1), ..Pose::identity_valid() });
-    hold_over(&bench, LEFT, -0.5, 0.0);
-    bench.open();
-    bench.click("room");
-    bench.click("draw-room");
+fn a_line_around_too_little_is_drawn_anew_or_becomes_stationary() {
+    let bench = at_the_edge(Vec3::new(0.2, 1.7, 0.1));
     let shown = || bench.test().compositor.boundary().drawing;
-    let has = |name: &str| bench.seen().marks.iter().any(|(_, m)| m.places.contains_key(name));
-    let draw = |corners: &[(f32, f32)]| {
-        hold_over(&bench, RIGHT, corners[0].0, corners[0].1);
+    let small = [(0.4, 1.4), (1.4, 1.4), (1.4, 1.9), (0.4, 1.9), (0.4, 1.42)];
+    draw(&bench, RIGHT, &small);
+    wait_until("it can't be used", || shown().is_some_and(|line| line.wrong) && has(&bench, "use-spot"));
+    // Pulling the trigger again begins a new one.
+    draw(&bench, RIGHT, &[(1.4, 1.4), (-1.0, 1.4)]);
+    wait_until("only the new one is there", || shown().is_some_and(|line| !line.wrong && line.points[0][0] > 1.2));
+    assert!(!has(&bench, "use-spot"));
+    bench.click("setup-clear");
+    draw(&bench, RIGHT, &small);
+    wait_until("it can't be used", || has(&bench, "use-spot"));
+    bench.click("use-spot");
+    bench.click("setup-next");
+    bench.click("setup-next");
+    wait_until("it is saved", || bench.test().room().stationary_radius().is_some());
+    let room = bench.test().room();
+    assert!(near(room.play_area_center.x, 0.2, 0.01) && room.floor_height == Some(0.0), "{room:?}");
+    wait_until("the line is gone", || shown().is_none());
+}
+
+#[test]
+fn corners_are_marked_by_pointing_at_the_floor() {
+    let bench = at_the_edge(Vec3::new(0.0, 1.7, 0.0));
+    bench.click("setup-method:1");
+    let mark = |x: f32, z: f32| {
+        hold_over(&bench, RIGHT, x, z);
         bench.frames(30);
         bench.trigger(RIGHT, 1.0);
-        walk(&bench, RIGHT, corners);
+        bench.frames(10);
+        bench.trigger(RIGHT, 0.0);
+        bench.frames(10);
+    };
+    mark(-1.5, 0.9);
+    mark(1.5, 0.9);
+    let shown = || bench.test().compositor.boundary().drawing;
+    wait_until("the front is on the floor", || shown().is_some_and(|line| line.points.len() >= 2));
+    mark(1.5, 2.9);
+    wait_until("the rectangle is complete", || shown().is_some_and(|line| line.points.len() == 5));
+    bench.click("setup-next");
+    bench.click("setup-next");
+    wait_until("it is saved", || bench.test().room().has_play_area() && near(bench.test().room().play_area_size.x, 3.0, 0.05));
+    let room = bench.test().room();
+    assert!(near(room.play_area_size.y, 2.0, 0.05) && near(room.play_area_center.z, 1.9, 0.05), "{room:?}");
+}
+
+#[test]
+fn a_trigger_beside_the_panel_fixes_an_area_around_the_user() {
+    let wear = |bench: &Bench, x: f32| bench.test().set_pose(HEADSET, Pose { position: Vec3::new(x, 1.7, 0.1), ..Pose::identity_valid() });
+    let bench = at_the_edge(Vec3::new(0.3, 1.7, 0.1));
+    bench.click("setup-method:2");
+    bench.frames(20);
+    assert!(!has(&bench, "setup-free"), "a click on a button fixes nothing");
+    let pull = || {
+        hold_over(&bench, RIGHT, 1.5, 1.5);
+        bench.frames(30);
+        bench.trigger(RIGHT, 1.0);
         bench.trigger(RIGHT, 0.0);
     };
-    let small = [(0.4, 1.4), (1.4, 1.4), (1.4, 1.9), (0.4, 1.9), (0.4, 1.42)];
-    draw(&small);
-    wait_until("it can't be used", || shown().is_some_and(|line| line.wrong) && has("stand-instead"));
-    // Pulling the trigger again begins a new one.
-    draw(&[(1.4, 1.4), (-1.0, 1.4)]);
-    wait_until("only the new one is there", || shown().is_some_and(|line| !line.wrong && line.points[0][0] > 1.2));
-    assert!(!has("stand-instead"));
-    bench.click("clear-line");
-    draw(&small);
-    wait_until("it can't be used", || has("stand-instead"));
-    bench.click("stand-instead");
-    wait_until("standing only is set up", || bench.test().room() != room);
+    pull();
+    wait_until("it is fixed", || has(&bench, "setup-free"));
+    pull();
+    wait_until("it follows again", || !has(&bench, "setup-free"));
+    pull();
+    wait_until("it is fixed", || has(&bench, "setup-free"));
+    wear(&bench, 0.9);
+    bench.frames(20);
+    bench.click("setup-next");
+    bench.click("setup-next");
+    wait_until("it is saved", || bench.test().room().chaperone.len() >= 3 || bench.test().room().play_area_center != Vec3::ZERO);
     let room = bench.test().room();
-    assert_eq!((room.play_area_size, room.floor_height), (Vec2::splat(openvrx_room_setup::STATIONARY_SIZE_M), Some(0.0)));
-    assert!(near(room.play_area_center.x, 0.2, 0.01), "{room:?}");
-    wait_until("the line is gone", || shown().is_none());
+    assert!(near(room.play_area_center.x, 0.3, 0.01), "where it was fixed: {room:?}");
 }
 
 #[test]

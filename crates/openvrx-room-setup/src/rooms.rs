@@ -36,6 +36,14 @@ impl Universe {
     }
 }
 
+/// Whether two rooms are in the same tracking space, by what
+/// [`Rooms::space`] says about them.  While one of them doesn't know its
+/// number, or nothing at all, they may be.
+pub fn may_be_same_space(a: Option<&str>, b: Option<&str>) -> bool {
+    let (Some(a), Some(b)) = (a, b) else { return true };
+    a == b || (system_of(a) == system_of(b) && !(a.contains(':') && b.contains(':')))
+}
+
 /// The tracking system in a key.
 fn system_of(key: &str) -> &str {
     key.rsplit_once(':').map_or(key, |(system, _)| system)
@@ -67,6 +75,11 @@ impl Rooms {
     /// The room in use.
     pub fn room(&self) -> &RoomSetup {
         &self.room
+    }
+
+    /// The tracking space it belongs to, once that is known.
+    pub fn space(&self) -> Option<&str> {
+        self.universe.as_deref()
     }
 
     /// Whether there is a play area in any of them.
@@ -174,6 +187,19 @@ mod tests {
         assert_eq!(rooms.others.len(), 1);
         assert!(rooms.enter(&friend));
         assert_eq!(rooms.room(), &floor(0.2));
+    }
+
+    #[test]
+    fn rooms_without_a_play_area_differ_by_their_space() {
+        let mut rooms = Rooms::default();
+        assert_eq!(rooms.space(), None);
+        rooms.enter(&universe("lighthouse", 7));
+        let home = rooms.space().map(str::to_owned);
+        rooms.enter(&universe("lighthouse", 8));
+        assert!(!may_be_same_space(home.as_deref(), rooms.space()));
+        assert!(may_be_same_space(home.as_deref(), home.as_deref()) && may_be_same_space(None, home.as_deref()));
+        assert!(may_be_same_space(Some("lighthouse"), home.as_deref()), "its number came later");
+        assert!(!may_be_same_space(Some("oculus"), home.as_deref()));
     }
 
     #[test]

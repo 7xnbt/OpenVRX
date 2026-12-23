@@ -2,7 +2,7 @@
 //! of a motion sensor, for other programs to read.
 //!
 //! OpenVRX reads some of them itself: the camera pictures of drivers that put
-//! them there (Oasis does) instead of handing them over with
+//! them there (Oasis and `lighthouse` do) instead of handing them over with
 //! `GetVideoStreamFrame`.  A [`Reader`] says which, as long as it exists, and
 //! only then do such queues have a reader.  Of the others nobody reads
 //! anything.  They get real memory all the same, because the `lighthouse`
@@ -13,9 +13,12 @@
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void};
 use std::ptr::null_mut;
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
 
-use super::paths::Root;
+use openvrx_core::time::shared_now_ns;
+
+use super::paths::{PathValues, Root};
 use super::{give, serve, text};
 use crate::driver::Shared;
 use crate::openvr::host_side::{BlockQueueVtable, This};
@@ -48,6 +51,63 @@ fn owner(shared: &Shared, driver: usize) -> Owner {
     (std::ptr::from_ref(shared).addr(), driver)
 }
 
+/// What a driver files under a queue with pictures and its blocks.  Those
+/// of `lighthouse` say it there, and it can be something else than the camera
+/// itself says: the pictures of an Index that are sent as JPEG are already
+/// unpacked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Described {
+    /// `/width` and `/height` in pixels.
+    pub size: Option<[u32; 2]>,
+    /// `/format`, an `ECameraVideoStreamFormat`.
+    pub format: Option<i32>,
+    /// `/frame_size` of the block: how many of its bytes are the picture.
+    pub bytes: Option<usize>,
+    /// `/server_time_ticks` of the block: when it was taken, as a count of
+    /// the performance counter.  0, which is what `lighthouse` files for
+    /// cameras whose clock it doesn't know, counts as nothing.
+    pub ticks: Option<i64>,
+}
+
+impl Described {
+    /// What was filed under a block so far.
+    fn of(values: &PathValues, handle: u64, block: u64) -> Self {
+        let of_queue = |name| values.number(Root::Queue(handle, None), name);
+        let side = |name| of_queue(name).and_then(|value| u32::try_from(value).ok()).filter(|side| *side > 0);
+        let of_block = |name| queue::parts(block).and_then(|(_, index)| values.number(Root::Queue(handle, index), name));
+        Self {
+            size: side("/width").zip(side("/height")).map(|(width, height)| [width, height]),
+            format: of_queue("/format").and_then(|format| i32::try_from(format).ok()).filter(|format| *format > 0),
+            bytes: of_block("/frame_size").and_then(|bytes| usize::try_from(bytes).ok()).filter(|bytes| *bytes > 0),
+            ticks: of_block("/server_time_ticks").filter(|ticks| *ticks > 0),
+        }
+    }
+}
+
+/// Wakes a thread that waits for blocks, or for whatever else rings it.
+#[derive(Default)]
+pub(crate) struct Bell {
+    rung: Mutex<bool>,
+    heard: Condvar,
+}
+
+impl Bell {
+    /// Wake the thread, or let it not even fall asleep.
+    pub fn ring(&self) {
+        *lock(&self.rung) = true;
+        self.heard.notify_one();
+    }
+
+    /// Wait until it rings, but not longer than this.  A ring since the last
+    /// call counts.
+    pub fn wait(&self, longest: Duration) {
+        let rung = lock(&self.rung);
+        let (mut rung, _) =
+            self.heard.wait_timeout_while(rung, longest, |rung| !*rung).unwrap_or_else(std::sync::PoisonError::into_inner);
+        *rung = false;
+    }
+}
+
 /// A queue.  Its memory is never freed, even when the queue is destroyed: a
 /// driver may be writing into it on another thread.
 struct Queue {
@@ -65,6 +125,17 @@ struct Queue {
     finished: Option<u32>,
     /// How many blocks the driver finished so far.
     written: u64,
+    /// What it said about the last one, for queues that OpenVRX reads.
+    described: Described,
+    /// When it finished the last one, on the shared clock.
+    finished_ns: u64,
+}
+
+impl Queue {
+    /// Its path contains `part`, which is in lower case.
+    fn is_at(&self, part: &str) -> bool {
+        self.path.to_ascii_lowercase().contains(part)
+    }
 }
 
 #[derive(Default)]
@@ -76,8 +147,9 @@ struct Queues {
     /// Counts all queues there ever were.
     made: u32,
     bytes: usize,
-    /// What the paths of queues that OpenVRX reads contain, once per reader.
-    read: Vec<&'static str>,
+    /// What the paths of queues that OpenVRX reads contain, and what wakes
+    /// who reads them, once per reader.
+    read: Vec<(&'static str, Arc<Bell>)>,
 }
 
 fn queues() -> MutexGuard<'static, Queues> {
@@ -101,7 +173,19 @@ impl Queues {
         let memory = units.checked_mul(blocks as usize).and_then(|total| self.memory(total)).ok_or(queue_error::INTERNAL)?;
         self.made += 1;
         let handle = queue::handle(self.made);
-        let queue = Queue { owner, path: path.to_owned(), memory, block_size: units * 16, data_size: block_size, blocks, next: 0, finished: None, written: 0 };
+        let queue = Queue {
+            owner,
+            path: path.to_owned(),
+            memory,
+            block_size: units * 16,
+            data_size: block_size,
+            blocks,
+            next: 0,
+            finished: None,
+            written: 0,
+            described: Described::default(),
+            finished_ns: 0,
+        };
         self.by_handle.insert(handle, queue);
         Ok(handle)
     }
@@ -139,23 +223,28 @@ impl Queues {
         Some((queue::block(handle, index), queue.memory + index as usize * queue.block_size))
     }
 
-    /// The driver has finished a block.  Returns whether it is one of the
-    /// queue.
-    fn finished(&mut self, handle: u64, block: u64) -> bool {
+    /// The driver has finished a block, at `at_ns`.  Returns whether it is
+    /// one of the queue.
+    fn finished(&mut self, handle: u64, block: u64, described: Option<Described>, at_ns: u64) -> bool {
         let Some((owner, Some(index))) = queue::parts(block) else { return false };
-        match self.by_handle.get_mut(&handle) {
-            Some(queue) if owner == handle && index < queue.blocks => {
-                queue.finished = Some(index);
-                queue.written += 1;
-                true
-            }
-            _ => false,
+        let Some(queue) = self.by_handle.get_mut(&handle).filter(|queue| owner == handle && index < queue.blocks) else { return false };
+        queue.finished = Some(index);
+        queue.written += 1;
+        queue.described = described.unwrap_or_default();
+        queue.finished_ns = at_ns;
+        if described.is_some() {
+            self.read.iter().filter(|(part, _)| queue.is_at(part)).for_each(|(_, bell)| bell.ring());
         }
+        true
     }
 
     /// Whether OpenVRX reads this queue.
     fn is_read(&self, queue: &Queue) -> bool {
-        self.read.iter().any(|part| queue.path.to_ascii_lowercase().contains(part))
+        self.read.iter().any(|(part, _)| queue.is_at(part))
+    }
+
+    fn is_read_by_handle(&self, handle: u64) -> bool {
+        self.by_handle.get(&handle).is_some_and(|queue| self.is_read(queue))
     }
 
     /// Whether this is the handle of a queue or of one of its blocks.
@@ -253,8 +342,12 @@ unsafe extern "system" fn acquire_write_only_block(this: This, handle: u64, bloc
 }
 
 unsafe extern "system" fn release_write_only_block(this: This, handle: u64, block: u64) -> i32 {
-    serve(this, "IVRBlockQueue::ReleaseWriteOnlyBlock", queue_error::INVALID_HANDLE, |_| {
-        if queues().finished(handle, block) {
+    let at_ns = shared_now_ns();
+    serve(this, "IVRBlockQueue::ReleaseWriteOnlyBlock", queue_error::INVALID_HANDLE, |call| {
+        // Motion sensors finish a thousand blocks a second; nobody reads them.
+        let read = queues().is_read_by_handle(handle);
+        let described = read.then(|| Described::of(&call.shared.path_values, handle, block));
+        if queues().finished(handle, block, described, at_ns) {
             queue_error::NONE
         } else {
             queue_error::INVALID_HANDLE
@@ -318,8 +411,10 @@ unsafe extern "system" fn queue_has_reader(this: This, handle: u64, answer: *mut
 /// exists.
 pub(crate) struct Reader {
     part: &'static str,
-    /// How many blocks the queue had finished when one was read last.
-    seen: u64,
+    bell: Arc<Bell>,
+    /// How many blocks each queue had finished when one was read last, or when
+    /// this was made: what was written before that isn't new.
+    seen: HashMap<u64, u64>,
 }
 
 /// A block a [`Reader`] got.
@@ -330,37 +425,67 @@ pub(crate) struct Block {
     pub data: Vec<u8>,
     /// How many blocks the driver has finished, this one included.
     pub number: u64,
+    /// What the driver said about it.
+    pub described: Described,
+    /// When the driver finished it, on the shared clock.
+    pub finished_ns: u64,
 }
 
 impl Reader {
-    /// Read queues whose path contains `part`, in lower case.
-    pub fn new(part: &'static str) -> Self {
-        queues().read.push(part);
-        Self { part, seen: 0 }
+    /// Read queues whose path contains `part`, in lower case.  `bell` rings
+    /// whenever the driver has finished a block of one.
+    pub fn new(part: &'static str, bell: Arc<Bell>) -> Self {
+        let mut queues = queues();
+        queues.read.push((part, Arc::clone(&bell)));
+        let seen = queues.by_handle.iter().filter(|(_, queue)| queue.is_at(part)).map(|(handle, queue)| (*handle, queue.written)).collect();
+        Self { part, bell, seen }
     }
 
     /// The newest block of such a queue that the driver has finished since
     /// the last call.  Of several queues, the one written most.
     pub fn newest(&mut self) -> Option<Block> {
         let queues = queues();
-        let queue = queues.by_handle.values().filter(|queue| queue.path.to_ascii_lowercase().contains(self.part)).max_by_key(|queue| queue.written)?;
+        let news = |handle: &u64, queue: &Queue| queue.written > self.seen.get(handle).copied().unwrap_or(0);
+        let (handle, queue) = queues
+            .by_handle
+            .iter()
+            .filter(|(handle, queue)| queue.is_at(self.part) && news(handle, queue))
+            .max_by_key(|(_, queue)| queue.written)?;
         let index = queue.finished?;
-        if queue.written <= self.seen {
-            return None;
-        }
-        self.seen = queue.written;
+        self.seen.insert(*handle, queue.written);
         // SAFETY: the memory of a queue is never freed, and the block is one
         // of the queue.  The driver doesn't write into it until it acquires it
         // anew, which waits for the lock held here.
         let data = unsafe { std::slice::from_raw_parts((queue.memory + index as usize * queue.block_size) as *const u8, queue.data_size) };
-        Some(Block { path: queue.path.clone(), data: data.to_vec(), number: queue.written })
+        Some(Block {
+            path: queue.path.clone(),
+            data: data.to_vec(),
+            number: queue.written,
+            described: queue.described,
+            finished_ns: queue.finished_ns,
+        })
+    }
+
+    /// The queues there are for this reader and how many blocks were written
+    /// into each, in words for the log.
+    pub fn there(&self) -> String {
+        let queues = queues();
+        let matching = queues.by_handle.values().filter(|queue| queue.is_at(self.part));
+        let texts: Vec<String> = matching
+            .map(|queue| format!("`{}` with {} blocks of {} bytes, {} written", queue.path, queue.blocks, queue.data_size, queue.written))
+            .collect();
+        if texts.is_empty() {
+            "none".into()
+        } else {
+            texts.join(", ")
+        }
     }
 }
 
 impl Drop for Reader {
     fn drop(&mut self) {
         let mut queues = queues();
-        if let Some(place) = queues.read.iter().position(|part| *part == self.part) {
+        if let Some(place) = queues.read.iter().position(|(_, bell)| Arc::ptr_eq(bell, &self.bell)) {
             queues.read.swap_remove(place);
         }
     }
@@ -418,12 +543,12 @@ mod tests {
         let camera = queues.create(MINE, "/lighthouse/camera/raw_frames", 4, 2).unwrap();
         let imu = queues.create(MINE, "/lighthouse/imu", 4, 2).unwrap();
         assert!(!queues.is_read(&queues.by_handle[&camera]));
-        queues.read.push("/camera/");
+        queues.read.push(("/camera/", Arc::default()));
         assert!(queues.is_read(&queues.by_handle[&camera]) && !queues.is_read(&queues.by_handle[&imu]));
         let (block, place) = queues.next_block(camera).unwrap();
         assert_eq!(queues.by_handle[&camera].finished, None, "nothing is finished yet");
-        assert!(!queues.finished(imu, block), "the block is of another queue");
-        assert!(queues.finished(camera, block));
+        assert!(!queues.finished(imu, block, None, 1), "the block is of another queue");
+        assert!(queues.finished(camera, block, None, 1));
         assert_eq!((queues.by_handle[&camera].finished, queues.by_handle[&camera].written, place % 16), (Some(0), 1, 0));
         queues.next_block(camera).unwrap();
         queues.next_block(camera).unwrap();
@@ -435,18 +560,48 @@ mod tests {
         // The only test that uses the shared queues.
         let shared = (99, 0);
         let handle = queues().create(shared, "/test/Camera/frames", 3, 2).unwrap();
-        let mut reader = Reader::new("/test/camera/");
+        let bell = Arc::new(Bell::default());
+        let mut reader = Reader::new("/test/camera/", Arc::clone(&bell));
         assert!(reader.newest().is_none());
         let (block, place) = queues().next_block(handle).unwrap();
         // SAFETY: the block has room for three bytes.
         unsafe { std::ptr::copy_nonoverlapping([1u8, 2, 3].as_ptr(), place as *mut u8, 3) };
-        assert!(queues().finished(handle, block));
+        let described = Described { size: Some([1, 1]), format: Some(3), bytes: Some(3), ticks: None };
+        let waiting = std::thread::spawn(move || {
+            let start = std::time::Instant::now();
+            bell.wait(Duration::from_secs(20));
+            start.elapsed()
+        });
+        assert!(queues().finished(handle, block, Some(described), 77));
+        assert!(waiting.join().unwrap() < Duration::from_secs(10), "whoever waits is woken at once");
         let read = reader.newest().expect("a block");
+        assert_eq!(read.finished_ns, 77);
         assert_eq!((read.data, read.number, read.path.as_str()), (vec![1, 2, 3], 1, "/test/Camera/frames"));
+        assert_eq!(read.described, described);
+        assert!(reader.there().contains("2 blocks of 3 bytes, 1 written"), "{}", reader.there());
         assert!(reader.newest().is_none(), "nothing new");
-        assert!(queues().read.contains(&"/test/camera/"));
+        let is_read = || queues().read.iter().any(|(part, _)| *part == "/test/camera/");
+        assert!(is_read());
         drop(reader);
-        assert!(!queues().read.contains(&"/test/camera/"));
+        assert!(!is_read());
+
+        // What was written while nobody read is old, however long ago.
+        let write = || {
+            let (block, _) = queues().next_block(handle).unwrap();
+            assert!(queues().finished(handle, block, None, 1));
+        };
+        write();
+        let mut reader = Reader::new("/test/camera/", Arc::default());
+        assert!(reader.newest().is_none(), "from before");
+        write();
+        assert_eq!(reader.newest().map(|block| block.number), Some(3));
+        // Another queue counts for itself.
+        let second = queues().create(shared, "/test/camera/second", 3, 2).unwrap();
+        let (block, _) = queues().next_block(second).unwrap();
+        assert!(queues().finished(second, block, None, 1));
+        assert_eq!(reader.newest().map(|block| block.path), Some("/test/camera/second".to_owned()));
+        drop(reader);
+        queues().remove(second);
         queues().remove(handle);
     }
 

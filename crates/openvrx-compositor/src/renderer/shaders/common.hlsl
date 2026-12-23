@@ -44,16 +44,6 @@ float hash(float2 p) {
     return frac((q.x + q.y) * q.z);
 }
 
-// Smooth noise, 0 to 1, with one bump per unit.
-float noise(float2 p) {
-    float2 cell = floor(p);
-    float2 f = frac(p);
-    float2 u = f * f * (3.0 - 2.0 * f);
-    float2 low = float2(hash(cell), hash(cell + float2(1.0, 0.0)));
-    float2 high = float2(hash(cell + float2(0.0, 1.0)), hash(cell + float2(1.0, 1.0)));
-    return lerp(lerp(low.x, low.y, u.x), lerp(high.x, high.y, u.x), u.y);
-}
-
 // Eight bits are too few for a calm sky; a little noise hides the steps.
 // Its size follows the steps of the gamma encoding at that brightness.
 float3 dithered(float3 c, float2 pixel) {

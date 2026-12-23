@@ -31,12 +31,14 @@ pub struct Screen {
     pub output: Mutex<HeadsetOutput>,
     /// The last refresh it has reported.
     pub vsync: Mutex<Option<Timestamp>>,
+    /// The graphics card its driver asks for.
+    pub card: Mutex<Option<u64>>,
 }
 
 impl Screen {
     /// One that reports no refreshes.
     pub fn new(geometry: Arc<DisplayGeometry>, output: HeadsetOutput) -> Arc<Self> {
-        Arc::new(Self { geometry, output: Mutex::new(output), vsync: Mutex::default() })
+        Arc::new(Self { geometry, output: Mutex::new(output), vsync: Mutex::default(), card: Mutex::default() })
     }
 }
 
@@ -51,6 +53,10 @@ impl HeadsetDisplay for Screen {
 
     fn last_vsync(&self) -> Option<Timestamp> {
         *lock(&self.vsync)
+    }
+
+    fn graphics_card(&self) -> Option<u64> {
+        *lock(&self.card)
     }
 }
 
@@ -114,6 +120,11 @@ impl Direct {
             heard: AtomicU32::default(),
         };
         (Arc::new(driver), pictures, refresh)
+    }
+
+    /// Sets of textures it has ever made.
+    pub fn made(&self) -> usize {
+        lock(&self.textures).made
     }
 
     /// Textures it has made and not got back, in sets.

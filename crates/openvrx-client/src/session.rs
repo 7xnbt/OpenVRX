@@ -166,6 +166,7 @@ impl Session {
             let ticket = self.block.ticket.load();
             if ticket.index > *waited {
                 *waited = ticket.index;
+                self.block.taken.store(ticket.index as u32, Ordering::Release);
                 return Ok(ticket);
             }
             let left = deadline.saturating_duration_since(Instant::now());

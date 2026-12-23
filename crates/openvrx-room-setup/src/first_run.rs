@@ -1,60 +1,35 @@
-//! The first start: OpenVRX asks for a play area until there is one.
+//! The first start: OpenVRX asks for a play area until there is one, but
+//! only people whose headset is tracked by base stations.
+//!
+//! Base stations know nothing about the floor or the walls, so without a
+//! room setup games have neither.  Headsets that track themselves bring both:
+//! their own setup found the floor, and their own boundary guards the user.
+//! They are never asked; the setup is there for those who want it.
 //!
 //! Whether a play area exists is read from the saved room, not from a flag
 //! of its own: a room whose file is missing, or can't be read, has neither a
 //! floor nor a boundary, and is asked for again.  The PC app and the
 //! dashboard in the headset both use [`Asking`] to decide when to show the
 //! room setup.
-//!
-//! "Standing only" is SteamVR's quick setup for people who don't walk
-//! around: the floor is measured, and a small square around the user
-//! becomes the play area.
 
-use glam::{Vec2, Vec3};
-
+use openvrx_core::device::{DeviceClass, DeviceSnapshot};
 use openvrx_core::pose::Pose;
 
-use crate::{CalibrationQuality, RoomSetup, SeatedOrigin};
+use crate::{RoomSetup, SeatedOrigin};
 
-/// Side of the square play area of a standing-only setup, in metres: room
-/// for the arms around somebody who stays on the spot.
-pub const STATIONARY_SIZE_M: f32 = 1.5;
+/// What drivers call tracking by base stations
+/// (`Prop_TrackingSystemName_String`).
+const BASE_STATIONS: &str = "lighthouse";
+/// Nothing is asked before everything has looked the same for this long, in
+/// seconds: a headset that was just connected may not have said yet how it
+/// is tracked, and the runtime takes three seconds to change to its room.
+const SETTLED: f64 = 4.0;
 
 impl RoomSetup {
     /// Whether a play area was ever set up: the floor was found, or a
     /// boundary was drawn.
     pub fn has_play_area(&self) -> bool {
         self.floor_height.is_some() || self.chaperone.len() >= 3
-    }
-
-    /// Standing only: the floor at `floor`, and a square of
-    /// [`STATIONARY_SIZE_M`] on it around `center` (only x and z count),
-    /// its front at `yaw` (0 faces -z).  A drawn boundary is replaced by
-    /// the square.  Returns false and changes nothing when a number isn't
-    /// usable.
-    pub fn make_stationary(&mut self, center: Vec3, yaw: f32, floor: f32, quality: CalibrationQuality) -> bool {
-        if !center.is_finite() || !yaw.is_finite() || !floor.is_finite() {
-            return false;
-        }
-        self.floor_height = Some(floor);
-        self.play_area_center = Vec3::new(center.x, self.play_area_center.y, center.z);
-        self.play_area_yaw = yaw;
-        self.play_area_size = Vec2::splat(STATIONARY_SIZE_M);
-        self.chaperone.clear();
-        self.calibration_quality = quality;
-        true
-    }
-
-    /// Standing only with the headset lying on the floor, as in
-    /// [`RoomSetup::quick_calibrate`], with the small square around it.
-    pub fn quick_stationary(&mut self, head: &Pose) -> bool {
-        let mut room = self.clone();
-        if !room.quick_calibrate(head) {
-            return false;
-        }
-        room.play_area_size = Vec2::splat(STATIONARY_SIZE_M);
-        *self = room;
-        true
     }
 }
 
@@ -63,11 +38,45 @@ pub fn heading_of(head: &Pose) -> f32 {
     SeatedOrigin::from_head(head).yaw
 }
 
-/// Whether the user has to set up a play area.  `None` while the room
-/// isn't known (the runtime doesn't run, or hasn't told yet): then nobody
-/// can tell, and nothing is asked.
+/// Whether there is no play area.  `None` while the room isn't known (the
+/// runtime doesn't run, or hasn't told yet): then nobody can tell, and it
+/// doesn't count as missing.
 pub fn needs_setup(room: Option<&RoomSetup>) -> bool {
     room.is_some_and(|room| !room.has_play_area())
+}
+
+/// How the headset that is there finds its place in the room.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum HeadsetTracking {
+    /// There is no headset, or its driver hasn't said yet.
+    #[default]
+    Unknown,
+    /// With base stations, which know nothing about floor and walls.
+    BaseStations,
+    /// In a way of its own, with a floor and a boundary of its own.
+    Itself,
+}
+
+/// How the connected headset is tracked, from what the drivers say and not
+/// from a list of products.
+///
+/// The name of the headset's tracking system decides.  A driver may have a
+/// name of its own for base stations; then the ones it brought along do.
+/// Base stations of another driver mean nothing: people have them for their
+/// trackers next to a headset that tracks itself.
+pub fn headset_tracking<'a>(devices: impl IntoIterator<Item = &'a DeviceSnapshot> + Clone) -> HeadsetTracking {
+    let connected =
+        |class: DeviceClass| devices.clone().into_iter().filter(move |d| d.connected && d.descriptor.class == class).map(|d| &d.descriptor);
+    let by_stations = |system: &str| system.trim().eq_ignore_ascii_case(BASE_STATIONS);
+    let Some(headset) = connected(DeviceClass::HeadMountedDisplay).next() else { return HeadsetTracking::Unknown };
+    let own_stations = || connected(DeviceClass::TrackingReference).any(|s| s.provider == headset.provider && by_stations(&s.tracking_system));
+    if by_stations(&headset.tracking_system) || own_stations() {
+        HeadsetTracking::BaseStations
+    } else if headset.tracking_system.trim().is_empty() {
+        HeadsetTracking::Unknown
+    } else {
+        HeadsetTracking::Itself
+    }
 }
 
 /// What [`Asking::step`] wants done.
@@ -82,75 +91,99 @@ pub enum Ask {
     Closed,
 }
 
-/// Decides when to show the room setup while there is no play area.
+/// Decides when to show the room setup by itself.
 ///
-/// It is shown when the room becomes known without a play area (OpenVRX or
-/// its runtime started), when the play area is gone because another headset or
-/// other base stations are there, and again whenever the headset appears, so
-/// the user is asked until a play area exists.  Closing it without one is
-/// reported, never ignored.
-#[derive(Debug, Clone)]
+/// It is shown once a headset that needs base stations is there and its room
+/// has no play area: when OpenVRX or the headset starts, and when the play
+/// area is gone because the base stations are other ones.  Closing it without
+/// a play area is reported, never ignored, but only the first time, and the
+/// user is asked again when the headset comes back.  While somebody sets the
+/// room up in the other app, nothing is asked or reported.
+#[derive(Debug, Clone, Default)]
 pub struct Asking {
-    /// Only ask while the headset is there.
-    needs_headset: bool,
-    /// The room was known at the last step.
-    known: bool,
-    /// It had a play area.
-    had: bool,
-    /// The headset was there at the last step.
-    headset: bool,
+    /// Since when a play area is missing.
+    missing: Option<f64>,
+    /// The user was asked since then.
+    asked: bool,
+    /// They closed it since then and were told what that means.
+    told: bool,
     /// The room setup was shown at the last step.
     showing: bool,
 }
 
 impl Asking {
-    /// `needs_headset`: ask only while a headset is there (the dashboard in
-    /// the headset, or the PC app when it was started in the background).
-    pub fn new(needs_headset: bool) -> Self {
-        Self { needs_headset, known: false, had: false, headset: false, showing: false }
-    }
-
-    /// Look at the room now.  `headset`: a headset is there (connected, or
-    /// worn).  `showing`: the room setup is shown.
-    pub fn step(&mut self, room: Option<&RoomSetup>, headset: bool, showing: bool) -> Ask {
-        let headset_came = headset && !self.headset;
-        self.headset = headset;
-        let Some(room) = room else {
-            (self.known, self.showing) = (false, false);
-            return Ask::Nothing;
-        };
-        let fresh = !std::mem::replace(&mut self.known, true);
-        let gone = std::mem::replace(&mut self.had, room.has_play_area()) && !self.had;
-        if self.had {
-            self.showing = false;
-            return Ask::Nothing;
-        }
+    /// Look at the room now.  `present`: the user can see it (the headset is
+    /// connected, or worn).  `showing`: the room setup is shown.
+    /// `elsewhere`: the room is being set up in the other app.  `now` is in
+    /// seconds.
+    pub fn step(&mut self, room: Option<&RoomSetup>, tracking: HeadsetTracking, present: bool, showing: bool, elsewhere: bool, now: f64) -> Ask {
         let closed = std::mem::replace(&mut self.showing, showing) && !showing;
-        if closed {
-            return Ask::Closed;
+        if !needs_setup(room) || tracking != HeadsetTracking::BaseStations || !present {
+            (self.missing, self.asked, self.told) = (None, false, false);
+            return Ask::Nothing;
         }
-        let ready = headset || !self.needs_headset;
-        if (fresh || gone || headset_came) && ready {
-            return Ask::Show;
+        if elsewhere {
+            // If they give up there, it counts from then on.
+            self.missing = None;
+            return Ask::Nothing;
         }
-        Ask::Nothing
+        let since = *self.missing.get_or_insert(now);
+        if self.asked {
+            let tell = closed && !self.told;
+            self.told |= closed;
+            return if tell { Ask::Closed } else { Ask::Nothing };
+        }
+        if now - since < SETTLED {
+            return Ask::Nothing;
+        }
+        self.asked = true;
+        Ask::Show
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use glam::Quat;
-    use openvrx_core::pose::TrackingResult;
+    use glam::Vec2;
+    use openvrx_core::device::{DeviceAppearance, DeviceDescriptor, DeviceId, InputState};
     use openvrx_core::time::Timestamp;
 
+    use super::HeadsetTracking::{BaseStations, Itself, Unknown};
     use super::*;
-
-    fn pose(position: Vec3, orientation: Quat) -> Pose {
-        Pose::stationary(position, orientation, Timestamp::ZERO).with_result(TrackingResult::Valid)
-    }
 
     fn set_up() -> RoomSetup {
         RoomSetup { floor_height: Some(0.0), ..RoomSetup::default() }
+    }
+
+    fn device(class: DeviceClass, system: &str, provider: &str) -> DeviceSnapshot {
+        let descriptor = DeviceDescriptor {
+            id: DeviceId(0),
+            class,
+            serial: "SAMPLE".into(),
+            model: String::new(),
+            manufacturer: String::new(),
+            tracking_system: system.into(),
+            provider: provider.into(),
+            firmware: String::new(),
+            interfaces: Vec::new(),
+            autospawn: false,
+            handedness: None,
+            appearance: DeviceAppearance::default(),
+        };
+        DeviceSnapshot {
+            descriptor,
+            connected: true,
+            pose: Pose::identity_valid(),
+            input: InputState::default(),
+            battery: None,
+            first_seen: Timestamp::ZERO,
+            last_update: Timestamp::ZERO,
+            activated: true,
+            pose_updates: 0,
+            display_modes: Vec::new(),
+            quality: None,
+            can_power_off: false,
+            ipd: None,
+        }
     }
 
     #[test]
@@ -170,115 +203,122 @@ mod tests {
     }
 
     #[test]
-    fn standing_only_is_a_small_square_around_the_user() {
-        let mut room = RoomSetup { play_area_size: Vec2::new(4.0, 3.0), ..RoomSetup::default() };
-        room.chaperone = vec![Vec2::new(-3.0, -3.0), Vec2::new(3.0, -3.0), Vec2::new(0.0, 3.0)];
-        let head = pose(Vec3::new(0.4, 1.7, -0.2), Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
-        let yaw = heading_of(&head);
-        assert!((yaw - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
-        assert!(room.make_stationary(head.position, yaw, -0.03, CalibrationQuality::Good));
-        assert_eq!(room.floor_height, Some(-0.03));
-        assert_eq!(room.play_area_center, Vec3::new(0.4, 0.0, -0.2), "on the spot, not at the head's height");
-        assert_eq!(room.play_area_size, Vec2::splat(STATIONARY_SIZE_M));
-        assert!(room.chaperone.is_empty(), "the walls are the square's");
-        assert_eq!(room.calibration_quality, CalibrationQuality::Good);
-        assert!(room.has_play_area() && room.is_room_scale());
-        // The square is what the headset shows, and the user is inside it.
-        let size = room.boundary_size().unwrap();
-        assert!((size.area - STATIONARY_SIZE_M * STATIONARY_SIZE_M).abs() < 1e-4);
-        assert!(room.contains_xz(head.position));
-        assert!(!room.contains_xz(head.position + Vec3::X * STATIONARY_SIZE_M));
-        // The standing origin looks where the head looked.
-        let (origin, rotation) = room.standing_origin();
-        assert_eq!(origin, Vec3::new(0.4, -0.03, -0.2));
-        assert!((rotation * Vec3::NEG_Z - Vec3::NEG_X).length() < 1e-5);
+    fn the_driver_says_how_the_headset_is_tracked() {
+        let headset = |system: &str, provider: &str| device(DeviceClass::HeadMountedDisplay, system, provider);
+        let station = |system: &str, provider: &str| device(DeviceClass::TrackingReference, system, provider);
+        assert_eq!(headset_tracking(&[headset("lighthouse", "lighthouse")]), BaseStations, "even before one is seen");
+        assert_eq!(headset_tracking(&[headset("Lighthouse", "another driver for them")]), BaseStations);
+        for system in ["oculus", "holographic", "vrlink", "playstation_vr2", "anything new"] {
+            assert_eq!(headset_tracking(&[headset(system, system)]), Itself, "{system}");
+        }
+        // Somebody's base stations for trackers, next to a headset that
+        // doesn't use them.
+        assert_eq!(headset_tracking(&[headset("oculus", "alvr"), station("lighthouse", "lighthouse")]), Itself);
+        // Cameras on the desk are references as well.
+        assert_eq!(headset_tracking(&[headset("oculus", "oculus"), station("oculus", "oculus")]), Itself);
+        // A name of its own, but its own driver brings base stations.
+        let mut own = [station("lighthouse", "maker"), headset("maker", "maker")];
+        assert_eq!(headset_tracking(&own), BaseStations);
+        own[0].connected = false;
+        assert_eq!(headset_tracking(&own), Itself);
     }
 
     #[test]
-    fn standing_only_refuses_numbers_that_arent() {
-        let mut room = RoomSetup::default();
-        assert!(!room.make_stationary(Vec3::new(f32::NAN, 0.0, 0.0), 0.0, 0.0, CalibrationQuality::Good));
-        assert!(!room.make_stationary(Vec3::ZERO, 0.0, f32::INFINITY, CalibrationQuality::Good));
-        assert_eq!(room, RoomSetup::default());
+    fn nobody_can_tell_without_a_headset_or_before_its_driver_has_spoken() {
+        assert_eq!(headset_tracking(&[]), Unknown);
+        assert_eq!(headset_tracking(&[device(DeviceClass::TrackingReference, "lighthouse", "lighthouse")]), Unknown);
+        let mut headset = device(DeviceClass::HeadMountedDisplay, "", "somebody");
+        assert_eq!(headset_tracking([&headset]), Unknown);
+        headset.descriptor.tracking_system = "lighthouse".into();
+        headset.connected = false;
+        assert_eq!(headset_tracking([&headset]), Unknown);
+    }
+
+    /// The first step at which something is wanted within this many seconds,
+    /// ten steps to a second.
+    fn wait(asking: &mut Asking, room: Option<&RoomSetup>, tracking: HeadsetTracking, seen: (bool, bool), now: &mut f64, seconds: f64) -> Ask {
+        for _ in 0..(seconds * 10.0) as usize {
+            *now += 0.1;
+            match asking.step(room, tracking, seen.0, seen.1, false, *now) {
+                Ask::Nothing => {}
+                ask => return ask,
+            }
+        }
+        Ask::Nothing
     }
 
     #[test]
-    fn standing_only_with_the_headset_on_the_floor() {
-        let mut room = RoomSetup { play_area_size: Vec2::new(4.0, 3.0), ..RoomSetup::default() };
-        assert!(room.quick_stationary(&pose(Vec3::new(1.0, 0.1, 2.0), Quat::IDENTITY)));
-        assert!((room.floor_height.unwrap() - (0.1 - crate::HEADSET_ON_FLOOR_M)).abs() < 1e-6);
-        assert_eq!(room.play_area_size, Vec2::splat(STATIONARY_SIZE_M));
-        assert_eq!(room.calibration_quality, CalibrationQuality::Rough);
-        assert!(!needs_setup(Some(&room)));
-        // A lost headset changes nothing, the size included.
-        let mut lost = pose(Vec3::ONE, Quat::IDENTITY);
-        lost.result = TrackingResult::Lost;
-        let mut untouched = RoomSetup { play_area_size: Vec2::new(4.0, 3.0), ..RoomSetup::default() };
-        assert!(!untouched.quick_stationary(&lost));
-        assert_eq!(untouched.play_area_size, Vec2::new(4.0, 3.0));
-    }
-
-    #[test]
-    fn the_pc_app_asks_at_once_and_again_when_the_headset_comes() {
+    fn headsets_that_track_themselves_are_never_asked() {
         let empty = RoomSetup::default();
-        let mut asking = Asking::new(false);
-        // Nothing is known while the runtime doesn't run.
-        assert_eq!(asking.step(None, false, false), Ask::Nothing);
-        // Then the room is known, without a play area: show it, even without
-        // a headset (the window says what is needed).
-        assert_eq!(asking.step(Some(&empty), false, false), Ask::Show);
-        assert_eq!(asking.step(Some(&empty), false, true), Ask::Nothing, "it is shown");
-        assert_eq!(asking.step(Some(&empty), false, true), Ask::Nothing);
-        // Closed without a play area: the user is told.
-        assert_eq!(asking.step(Some(&empty), false, false), Ask::Closed);
-        assert_eq!(asking.step(Some(&empty), false, false), Ask::Nothing, "once");
-        // The headset is connected: ask again.
-        assert_eq!(asking.step(Some(&empty), true, false), Ask::Show);
-        assert_eq!(asking.step(Some(&empty), true, false), Ask::Nothing);
-        // The runtime starts again: ask again.
-        assert_eq!(asking.step(None, true, false), Ask::Nothing);
-        assert_eq!(asking.step(Some(&empty), true, false), Ask::Show);
-    }
-
-    #[test]
-    fn nothing_is_asked_once_there_is_a_play_area() {
-        let mut asking = Asking::new(false);
-        assert_eq!(asking.step(Some(&set_up()), true, false), Ask::Nothing);
-        let mut asking = Asking::new(false);
-        assert_eq!(asking.step(Some(&RoomSetup::default()), true, false), Ask::Show);
-        assert_eq!(asking.step(Some(&RoomSetup::default()), true, true), Ask::Nothing);
-        // Set up while it is shown, then closed: nothing to tell.
-        assert_eq!(asking.step(Some(&set_up()), true, true), Ask::Nothing);
-        assert_eq!(asking.step(Some(&set_up()), true, false), Ask::Nothing);
-        assert_eq!(asking.step(Some(&set_up()), false, false), Ask::Nothing);
-        assert_eq!(asking.step(Some(&set_up()), true, false), Ask::Nothing);
-    }
-
-    #[test]
-    fn it_asks_when_other_base_stations_or_another_headset_have_no_play_area() {
-        for needs_headset in [false, true] {
-            let mut asking = Asking::new(needs_headset);
-            assert_eq!(asking.step(Some(&set_up()), true, false), Ask::Nothing);
-            assert_eq!(asking.step(Some(&RoomSetup::default()), true, false), Ask::Show);
-            assert_eq!(asking.step(Some(&RoomSetup::default()), true, true), Ask::Nothing);
-            // Back at the first ones, whose play area is known.
-            assert_eq!(asking.step(Some(&set_up()), true, true), Ask::Nothing);
+        for tracking in [Itself, Unknown] {
+            let (mut asking, mut now) = (Asking::default(), 0.0);
+            assert_eq!(wait(&mut asking, Some(&empty), tracking, (true, false), &mut now, 60.0), Ask::Nothing, "{tracking:?}");
+            // Opened by hand and closed without a play area: that's fine.
+            assert_eq!(wait(&mut asking, Some(&empty), tracking, (true, true), &mut now, 5.0), Ask::Nothing);
+            assert_eq!(wait(&mut asking, Some(&empty), tracking, (true, false), &mut now, 5.0), Ask::Nothing, "and nobody nags");
         }
     }
 
     #[test]
-    fn the_headset_asks_only_while_it_is_worn() {
+    fn a_headset_with_base_stations_is_asked_until_there_is_a_play_area() {
         let empty = RoomSetup::default();
-        let mut asking = Asking::new(true);
-        assert_eq!(asking.step(Some(&empty), false, false), Ask::Nothing, "nobody would see it");
-        assert_eq!(asking.step(Some(&empty), true, false), Ask::Show, "put on");
-        assert_eq!(asking.step(Some(&empty), true, true), Ask::Nothing);
-        assert_eq!(asking.step(Some(&empty), true, false), Ask::Closed);
-        assert_eq!(asking.step(Some(&empty), true, false), Ask::Nothing, "not over and over");
-        assert_eq!(asking.step(Some(&empty), false, false), Ask::Nothing, "taken off");
-        assert_eq!(asking.step(Some(&empty), true, false), Ask::Show, "put on again");
-        // Already open when it is worn: shown there.
-        let mut asking = Asking::new(true);
-        assert_eq!(asking.step(Some(&empty), true, true), Ask::Show);
+        let (mut asking, mut now) = (Asking::default(), 0.0);
+        assert_eq!(wait(&mut asking, None, BaseStations, (true, false), &mut now, 10.0), Ask::Nothing, "the room isn't known");
+        assert_eq!(wait(&mut asking, Some(&empty), BaseStations, (true, false), &mut now, 10.0), Ask::Show);
+        assert_eq!(wait(&mut asking, Some(&empty), BaseStations, (true, true), &mut now, 10.0), Ask::Nothing, "it is shown");
+        assert_eq!(wait(&mut asking, Some(&empty), BaseStations, (true, false), &mut now, 10.0), Ask::Closed);
+        assert_eq!(wait(&mut asking, Some(&empty), BaseStations, (true, false), &mut now, 60.0), Ask::Nothing, "not over and over");
+        // Taken off or switched off, and back.
+        assert_eq!(wait(&mut asking, Some(&empty), BaseStations, (false, false), &mut now, 10.0), Ask::Nothing, "nobody would see it");
+        assert_eq!(wait(&mut asking, Some(&empty), BaseStations, (true, false), &mut now, 10.0), Ask::Show);
+        // Set up while it is shown, then closed: nothing to tell.
+        assert_eq!(wait(&mut asking, Some(&empty), BaseStations, (true, true), &mut now, 1.0), Ask::Nothing);
+        assert_eq!(wait(&mut asking, Some(&set_up()), BaseStations, (true, true), &mut now, 1.0), Ask::Nothing);
+        assert_eq!(wait(&mut asking, Some(&set_up()), BaseStations, (true, false), &mut now, 60.0), Ask::Nothing);
+        // Other base stations, where nothing is set up.
+        assert_eq!(wait(&mut asking, Some(&empty), BaseStations, (true, false), &mut now, 10.0), Ask::Show);
+    }
+
+    #[test]
+    fn opening_and_closing_the_dashboard_isnt_reported_again_and_again() {
+        let empty = RoomSetup::default();
+        let (mut asking, mut now) = (Asking::default(), 0.0);
+        for round in 0..2 {
+            assert_eq!(wait(&mut asking, Some(&empty), BaseStations, (true, false), &mut now, 10.0), Ask::Show, "round {round}");
+            assert_eq!(wait(&mut asking, Some(&empty), BaseStations, (true, true), &mut now, 5.0), Ask::Nothing);
+            assert_eq!(wait(&mut asking, Some(&empty), BaseStations, (true, false), &mut now, 5.0), Ask::Closed);
+            for _ in 0..5 {
+                assert_eq!(wait(&mut asking, Some(&empty), BaseStations, (true, true), &mut now, 5.0), Ask::Nothing);
+                assert_eq!(wait(&mut asking, Some(&empty), BaseStations, (true, false), &mut now, 5.0), Ask::Nothing);
+            }
+            // Taken off: they are asked, and told, again.
+            assert_eq!(wait(&mut asking, Some(&empty), BaseStations, (false, false), &mut now, 5.0), Ask::Nothing);
+        }
+    }
+
+    #[test]
+    fn nobody_is_asked_while_the_room_is_set_up_in_the_other_app() {
+        let empty = RoomSetup::default();
+        let mut asking = Asking::default();
+        let mut step = |showing: bool, elsewhere: bool, now: f64| asking.step(Some(&empty), BaseStations, true, showing, elsewhere, now);
+        assert!((0..60).all(|now| step(false, true, f64::from(now)) == Ask::Nothing));
+        // Given up there: it isn't asked in the same moment.
+        assert_eq!((step(false, false, 60.0), step(false, false, 62.0), step(false, false, 64.5)), (Ask::Nothing, Ask::Nothing, Ask::Show));
+        // The user goes on in the other app, and closes this one.
+        assert_eq!((step(true, false, 65.0), step(true, true, 70.0), step(false, true, 71.0)), (Ask::Nothing, Ask::Nothing, Ask::Nothing));
+    }
+
+    #[test]
+    fn nothing_is_asked_while_the_headset_and_its_room_are_still_coming() {
+        let empty = RoomSetup::default();
+        let (mut asking, mut now) = (Asking::default(), 0.0);
+        // The driver's first word is taken back a moment later.
+        assert_eq!(wait(&mut asking, Some(&empty), BaseStations, (true, false), &mut now, 2.0), Ask::Nothing);
+        assert_eq!(wait(&mut asking, Some(&empty), Itself, (true, false), &mut now, 30.0), Ask::Nothing);
+        // The room of the headset before is there until the runtime has
+        // changed to this one's.
+        let mut asking = Asking::default();
+        assert_eq!(wait(&mut asking, Some(&empty), BaseStations, (true, false), &mut now, 3.5), Ask::Nothing);
+        assert_eq!(wait(&mut asking, Some(&set_up()), BaseStations, (true, false), &mut now, 30.0), Ask::Nothing);
     }
 }

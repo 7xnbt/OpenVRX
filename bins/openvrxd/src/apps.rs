@@ -1,11 +1,14 @@
 //! The VR applications on this PC, for everybody who asks the runtime.
 
+mod switching;
+
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use openvrx_apps::{AppError, AppLibrary, Launched, LibraryOptions, RuntimeFiles};
 use openvrx_core::events::{NotificationLevel, RuntimeEvent};
 use openvrx_core::logging;
+use openvrx_ipc::session::AppKind;
 use openvrx_ipc::status::{ApplicationEntry, SessionSummary};
 use openvrx_sessions::lock;
 
@@ -29,6 +32,11 @@ pub struct Apps {
     searched: Mutex<Instant>,
     /// What was started and hasn't used OpenVRX yet.
     starting: Mutex<Vec<Arc<Launched>>>,
+    /// What starts once the game before it is gone.
+    waiting: Mutex<Option<switching::Waiting>>,
+    /// Held while something is started or taken back, so that nothing starts
+    /// twice.
+    changing: Mutex<()>,
 }
 
 impl Apps {
@@ -46,6 +54,8 @@ impl Apps {
             first: OnceLock::new(),
             searched: Mutex::new(Instant::now()),
             starting: Mutex::default(),
+            waiting: Mutex::default(),
+            changing: Mutex::default(),
         }
     }
 
@@ -69,7 +79,12 @@ impl Apps {
     }
 
     /// Whether it's time to search again.  Whoever is told so has to do it.
-    fn is_old(&self) -> bool {
+    /// Never while a game runs: it reads hundreds of files, which the game
+    /// would feel, and what was installed meanwhile can wait.
+    fn is_old(&self, sessions: &[SessionSummary]) -> bool {
+        if sessions.iter().any(|session| session.kind == AppKind::Scene) {
+            return false;
+        }
         let mut searched = lock(&self.searched);
         let old = searched.elapsed() > FRESH;
         if old {
@@ -81,6 +96,12 @@ impl Apps {
     /// The key that the user's settings for a program are kept under.
     pub fn settings_key(&self, key: &str) -> Option<String> {
         self.library.application(key).map(|application| application.key)
+    }
+
+    /// Whether the program that calls itself `key` is one the runtime starts
+    /// by itself.
+    pub fn starts_along(&self, key: &str) -> bool {
+        self.settings_key(key).is_some_and(|key| self.library.auto_launched().contains(&key))
     }
 
     fn entries(&self, sessions: &[SessionSummary]) -> Vec<ApplicationEntry> {
@@ -102,7 +123,7 @@ impl Daemon {
             if self.is_ending() {
                 return;
             }
-            if let Err(problem) = self.launch(&key) {
+            if let Err(problem) = self.start_now(&key) {
                 self.tell(format!("{key} can't be started with the runtime: {problem}"));
             }
         }
@@ -116,7 +137,7 @@ impl Daemon {
             daemon.apps.search_once();
             daemon.apps.entries(&daemon.sessions.sessions())
         });
-        if self.apps.is_old() {
+        if self.apps.is_old(&self.sessions.sessions()) {
             // For the next one who asks.
             tokio::task::spawn_blocking(move || {
                 again.apps.search();
@@ -133,8 +154,8 @@ impl Daemon {
         changed.map_err(|error| format!("that failed: {error}"))?.map_err(|error| error.to_string())
     }
 
-    /// Start an application by its key.  Takes a moment.
-    pub fn launch(&self, key: &str) -> Result<(), String> {
+    /// Start an application, whatever else runs.  Takes a moment.
+    fn start_now(&self, key: &str) -> Result<(), String> {
         self.apps.search_once();
         let launched = self.apps.library.launch(key, self.apps.files()).map_err(|error| error.to_string())?;
         self.launched(launched);
@@ -145,6 +166,10 @@ impl Daemon {
     /// is asked to quit, so that it can save; before that there is nobody to
     /// ask, and its process is ended.
     pub fn cancel(&self, key: &str) -> Result<(), String> {
+        let _changing = lock(&self.apps.changing);
+        if self.stop_waiting(key) {
+            return Ok(());
+        }
         let application = self.apps.library.application(key);
         let is_it = |other: &str| other == key || application.as_ref().is_some_and(|a| a.is_called(other));
         if let Some(session) = self.sessions.sessions().iter().find(|s| is_it(&s.app_key)) {
@@ -185,7 +210,17 @@ impl Daemon {
                 std::thread::sleep(Duration::from_secs(1));
                 let Some(daemon) = daemon.upgrade().filter(|daemon| !daemon.is_ending()) else { return };
                 let is_started = lock(&daemon.apps.starting).iter().any(|l| Arc::ptr_eq(l, &launched));
-                if !is_started || daemon.sessions.sessions().iter().any(|session| session.pid == launched.pid) {
+                if !is_started {
+                    return;
+                }
+                // A launcher passes the key that it was given on.
+                let is_it = |session: &&SessionSummary| session.pid == launched.pid || session.app_key == launched.key;
+                if let Some(session) = daemon.sessions.sessions().iter().find(is_it) {
+                    match session.kind {
+                        AppKind::Scene => daemon.apps.library.remember_world(&launched.key, true),
+                        AppKind::Overlay => daemon.apps.library.remember_world(&launched.key, false),
+                        _ => {}
+                    }
                     return;
                 }
                 let Some(code) = launched.exit_code() else { continue };
@@ -213,5 +248,38 @@ impl Daemon {
     fn tell(&self, text: String) {
         tracing::warn!("{text}");
         self.runtime.events().publish(RuntimeEvent::Notification { level: NotificationLevel::Warning, text });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use openvrx_ipc::session::AppApi;
+    use openvrx_ipc::shared::SessionState;
+
+    use super::*;
+
+    fn session(kind: AppKind) -> SessionSummary {
+        SessionSummary {
+            session: 1,
+            api: AppApi::OpenVr,
+            kind,
+            name: "Example".into(),
+            app_key: "example".into(),
+            pid: 1,
+            state: SessionState::Focused,
+            fps: 90.0,
+            render_size: [1000, 1000],
+        }
+    }
+
+    #[test]
+    fn the_pc_is_not_searched_again_while_a_game_runs() {
+        let apps = Apps::new();
+        assert!(!apps.is_old(&[]), "the list is new");
+        let Some(long_ago) = Instant::now().checked_sub(FRESH * 2) else { return };
+        *lock(&apps.searched) = long_ago;
+        assert!(!apps.is_old(&[session(AppKind::Overlay), session(AppKind::Scene)]));
+        assert!(apps.is_old(&[session(AppKind::Overlay)]), "as soon as it has ended");
+        assert!(!apps.is_old(&[]), "whoever was told so does it");
     }
 }

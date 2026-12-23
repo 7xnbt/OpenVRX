@@ -21,6 +21,7 @@ const SURROUNDINGS: &str = include_str!("../shaders/surroundings.hlsl");
 const BOUNDARY: &str = include_str!("../shaders/boundary.hlsl");
 const MODELS: &str = include_str!("../shaders/models.hlsl");
 const LENS: &str = include_str!("../shaders/lens.hlsl");
+const CAMERA: &str = include_str!("../shaders/camera.hlsl");
 
 macro_rules! programs {
     ($($(#[$doc:meta])* $name:ident = $source:ident $entry:literal $profile:literal,)*) => {
@@ -50,22 +51,26 @@ programs! {
     PanelPs = LAYERS "panel_ps" "ps_5_0",
     /// Part of a sphere.
     GlobePs = LAYERS "globe_ps" "ps_5_0",
-    /// Sky and ground.
-    DrawnPs = SURROUNDINGS "drawn_ps" "ps_5_0",
+    /// The headset's camera, all around.
+    CameraPs = CAMERA "camera_ps" "ps_5_0",
+    /// A flat screen for it.
+    CameraScreenVs = CAMERA "camera_screen_vs" "vs_5_0",
+    /// Its picture on that.
+    CameraScreenPs = CAMERA "camera_screen_ps" "ps_5_0",
+    /// A plain ground below a plain colour.
+    GroundPs = SURROUNDINGS "ground_ps" "ps_5_0",
     /// One colour.
     EmptyPs = SURROUNDINGS "empty_ps" "ps_5_0",
     /// A picture of all directions.
     PanoramaPs = SURROUNDINGS "panorama_ps" "ps_5_0",
-    /// The dunes' geometry.
-    DunesVs = SURROUNDINGS "dunes_vs" "vs_5_0",
-    /// The dunes' colour.
-    DunesPs = SURROUNDINGS "dunes_ps" "ps_5_0",
     /// Walls and floor line of the boundary.
     BoundaryVs = BOUNDARY "boundary_vs" "vs_5_0",
     /// A wall.
     WallPs = BOUNDARY "wall_ps" "ps_5_0",
     /// The line on the floor.
     LinePs = BOUNDARY "line_ps" "ps_5_0",
+    /// The floor beside that line.
+    FloorPs = BOUNDARY "floor_ps" "ps_5_0",
     /// A render model's geometry.
     ModelVs = MODELS "model_vs" "vs_5_0",
     /// A render model's surface.

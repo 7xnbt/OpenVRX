@@ -20,8 +20,10 @@
 //! asked for: `_SRGB` formats hold gamma-encoded colours, all others linear
 //! light, unless a layer says otherwise.  Blending happens in linear light.
 
+mod calm;
 mod camera;
 mod command;
+mod edge;
 mod frame_loop;
 mod frames;
 mod front;
@@ -38,6 +40,7 @@ mod plan;
 mod progress;
 mod ramp;
 mod reports;
+mod reveal;
 mod summary;
 mod schedule;
 mod sessions;

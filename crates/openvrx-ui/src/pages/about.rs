@@ -1,4 +1,4 @@
-//! About: version, folders, and where device artwork comes from.
+//! About: version, source code, folders, and where device artwork comes from.
 
 use std::path::PathBuf;
 
@@ -19,12 +19,10 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
         ctx,
         |ui, ctx| {
             about_card(ui, ctx);
-            status_card(ui);
-        },
-        |ui, ctx| {
+            source_card(ui);
             art_card(ui, ctx);
-            folders_card(ui, ctx);
         },
+        |ui, ctx| folders_card(ui, ctx),
     );
 }
 
@@ -49,30 +47,25 @@ fn about_card(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     });
 }
 
-/// What works today, stated plainly.
-fn status_card(ui: &mut Ui) {
-    let p = palette();
+/// Where OpenVRX is developed.
+const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
+
+/// The way to the source code.
+fn source_card(ui: &mut Ui) {
     widgets::card(ui, |ui| {
-        widgets::card_header(ui, icons::LIST_CHECKS, "What OpenVRX does today", None, |_| {});
-        ui.add_space(6.0);
-        let rows: [(bool, &str); 9] = [
-            (true, "VR programs made for OpenXR and OpenVR run on it"),
-            (true, "SteamVR's drivers run inside it and track real hardware"),
-            (true, "Its compositor draws applications, surroundings, boundary and dashboard"),
-            (true, "VR View, frame timing, room setup and debug console"),
-            (true, "Seen working in an HTC Vive and a Dell Visor"),
-            (true, "Fixed foveated rendering for Direct3D 11 on NVIDIA cards"),
-            (false, "Games and other headsets: most haven't been tried"),
-            (false, "Motion smoothing"),
-            (false, "Headsets without a SteamVR driver"),
-        ];
-        for (ok, text) in rows {
-            ui.horizontal_top(|ui| {
-                let (icon, color) = if ok { (icons::CHECK_CIRCLE, p.ok) } else { (icons::CIRCLE_DASHED, p.text_faint) };
-                widgets::line_icon(ui, icon, 15.0, color);
-                ui.add(egui::Label::new(RichText::new(text).color(if ok { p.text } else { p.text_dim })).wrap());
+        widgets::card_header(ui, icons::GITHUB_LOGO, "Source code", Some("Releases, questions and problems"), |_| {});
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if widgets::icon_button(ui, icons::COPY, "Copy the address").clicked() {
+                    ui.ctx().copy_text(REPOSITORY.to_owned());
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let shown = REPOSITORY.trim_start_matches("https://");
+                    ui.hyperlink_to(RichText::new(shown).font(font::regular(14.0)), REPOSITORY).on_hover_text("Open it in your browser");
+                });
             });
-        }
+        });
     });
 }
 
@@ -85,7 +78,7 @@ fn art_card(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
         ui.label(
             RichText::new(
                 "OpenVRX ships none of SteamVR's or any vendor's artwork. It reads the icons and render models from your \
-                own SteamVR and driver installs while it runs, and draws its own art where none is found.",
+                own SteamVR and driver installs while it runs, and uses SteamVR's generic models where a device has none.",
             )
             .color(p.text_dim),
         );

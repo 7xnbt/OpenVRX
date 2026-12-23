@@ -49,7 +49,9 @@ pub fn processes() -> io::Result<Vec<SteamVrProcess>> {
     let mut found = Vec::new();
     for listed in process::list()? {
         let Some(name) = PROGRAMS.iter().find(|name| name.eq_ignore_ascii_case(&listed.name)) else { continue };
-        let Some(program) = Process::open(listed.pid, false).and_then(|process| process.program()) else { continue };
+        // One that has just ended can still be listed.
+        let running = Process::open(listed.pid, false).filter(Process::is_running);
+        let Some(program) = running.and_then(|process| process.program()) else { continue };
         if install_of(&program).is_some() {
             found.push(SteamVrProcess { pid: listed.pid, name: (*name).to_owned(), program });
         }

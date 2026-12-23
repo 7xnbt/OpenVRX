@@ -61,6 +61,13 @@ pub(crate) fn turned(point: Vec2, yaw: f32) -> Vec2 {
     Vec2::new(point.x * cos + point.y * sin, point.y * cos - point.x * sin)
 }
 
+/// The least and the largest coordinates of these points, along the sides
+/// of a rectangle that is turned like this.
+pub(crate) fn extent(points: &[Vec2], yaw: f32) -> Option<(Vec2, Vec2)> {
+    let own = || points.iter().map(|point| turned(*point, -yaw));
+    Some((own().reduce(Vec2::min)?, own().reduce(Vec2::max)?))
+}
+
 /// The edges of a closed polygon.
 pub(crate) fn edges(corners: &[Vec2]) -> impl Iterator<Item = (Vec2, Vec2)> + Clone + '_ {
     corners.iter().copied().zip(corners.iter().copied().cycle().skip(1))

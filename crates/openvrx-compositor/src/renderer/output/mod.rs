@@ -18,6 +18,7 @@
 //! and the VR View shows what the headset would.
 
 mod choice;
+mod desktop;
 mod driver_direct;
 mod errands;
 #[cfg(test)]
@@ -27,7 +28,11 @@ pub use monitor::tests::first_monitor;
 mod host;
 mod monitor;
 mod nvidia_direct;
+mod queue;
+#[cfg(test)]
+mod race;
 mod reserved;
+mod scanout;
 mod shared;
 mod surface;
 #[cfg(test)]
@@ -42,7 +47,7 @@ use openvrx_core::display::{DisplayGeometry, HeadsetDisplay, HeadsetOutput};
 use openvrx_ipc::shared::Placement;
 
 use super::paint::{Canvas, Painter};
-use crate::gpu::{self, Card, Gpu, Vendor};
+use crate::gpu::{self, Card, Gpu, Rank, Vendor};
 use crate::timing::Vsync;
 
 pub use errands::Runners;
@@ -64,17 +69,24 @@ pub struct Refused {
     pub problem: String,
     /// It may work later without anybody changing a setting.
     pub retry: bool,
+    /// It would work if the compositor drew on this graphics card.
+    pub card: Option<Card>,
 }
 
 impl Refused {
     /// Nothing changes until the user changes something.
     pub fn for_good(problem: impl Into<String>) -> Self {
-        Self { problem: problem.into(), retry: false }
+        Self { problem: problem.into(), retry: false, card: None }
     }
 
     /// It is worth another try.
     pub fn for_now(problem: impl Into<String>) -> Self {
-        Self { problem: problem.into(), retry: true }
+        Self { problem: problem.into(), retry: true, card: None }
+    }
+
+    /// The same, but it works on that graphics card.
+    fn but_on(self, card: Option<Card>) -> Self {
+        Self { card, ..self }
     }
 
     /// The panel is there, but not in the size its driver asks for.  One that
@@ -109,6 +121,17 @@ pub struct Feedback {
     /// drawn for.  That is how it is when Windows puts the desktop together
     /// first instead of handing the pictures to the display directly.
     pub behind: u32,
+    /// How long a picture took from [`Output::present`] until the display
+    /// could show it: the longest since the last time, `None` when no
+    /// picture has got there or the output can't tell.
+    pub way_ns: Option<u64>,
+    /// Refreshes since the last time that showed the same picture as the one
+    /// before; `None` when the output can't tell.
+    pub repeated: Option<u32>,
+    /// Pictures since the last time that were shown at another refresh than the
+    /// others are ([`Self::behind`]): the head was somewhere else than they
+    /// were drawn for.
+    pub mistimed: u32,
 }
 
 /// What a picture was drawn for.
@@ -120,6 +143,19 @@ pub struct Moment {
     pub lights_up_ns: u64,
     /// Where the head is then, in the tracking space.
     pub head: Placement,
+    /// Pictures that may be on their way at the same time, this one included:
+    /// one, or as many as [`Output::deepest`] allows while the graphics card is
+    /// too busy to get one to the display within a refresh.
+    pub under_way: u32,
+}
+
+/// The refresh rates of modes, each once and in order.  Two that differ by
+/// less than a tenth are the same one, written down in two ways.
+fn distinct_rates(rates: impl IntoIterator<Item = f64>) -> Vec<f32> {
+    let mut rates: Vec<f32> = rates.into_iter().map(|hz| hz as f32).filter(|hz| hz.is_finite() && *hz > 1.0).collect();
+    rates.sort_unstable_by(f32::total_cmp);
+    rates.dedup_by(|a, b| *a - *b < 0.1);
+    rates
 }
 
 /// A place the picture goes to.  Only the frame loop uses it, and nothing
@@ -132,6 +168,30 @@ pub trait Output: Send {
     /// driver.
     fn refresh_ns(&self) -> Option<u64> {
         None
+    }
+
+    /// Every refresh rate the display could run at in this size, when that is
+    /// known.  Another one is used the next time it is opened.
+    fn rates(&self) -> Vec<f32> {
+        Vec::new()
+    }
+
+    /// It turns the pictures itself, from the head pose they were drawn for
+    /// to where the head is when they light up.
+    fn turns_pictures(&self) -> bool {
+        false
+    }
+
+    /// The most pictures it can have on their way at the same time, each for a
+    /// refresh of its own.
+    fn deepest(&self) -> u32 {
+        1
+    }
+
+    /// The rank on the graphics card the process may have while this is open.
+    /// The highest is for a panel, whose refreshes wait for nobody.
+    fn rank(&self) -> Rank {
+        Rank::High
     }
 
     /// Draw the finished eye images where they have to go.
@@ -186,7 +246,7 @@ fn own_panel(gpu: &Gpu, headset: &str, geometry: &DisplayGeometry) -> Result<Box
     let ways: Vec<choice::Way<'_, Box<dyn Output>>> = vec![
         ("Windows' interface for headsets", Box::new(|| reserved::Reserved::open_for(gpu, headset, geometry).map(boxed))),
         ("NVIDIA's direct mode", Box::new(|| nvidia_direct::NvidiaDirect::open_for(gpu, headset, geometry).map(boxed))),
-        ("the desktop", Box::new(|| monitor::Monitor::open_for(geometry).map(boxed))),
+        ("the desktop", Box::new(|| monitor::Monitor::open_for(headset, geometry).map(boxed))),
     ];
     choice::first_that_opens(ways, || {
         let vendors = gpu::cards().map(|cards| cards.iter().map(|card| card.vendor).collect::<Vec<_>>());
@@ -194,20 +254,32 @@ fn own_panel(gpu: &Gpu, headset: &str, geometry: &DisplayGeometry) -> Result<Box
     })
 }
 
-/// The graphics card the compositor should draw on for the headset's panel,
-/// when that is another one than the card of `gpu`.  Only looks; nothing is
-/// taken.  `None` also when it can't be told.
+/// The graphics card the compositor should draw on for the headset's panel, or
+/// for a driver that wants the finished picture on one, when that is another
+/// one than the card of `gpu`.  Only looks; nothing is taken.  `None` also when
+/// it can't be told.
+///
+/// Where a driver that shows the pictures itself wants them, its textures tell
+/// ([`Refused::card`]).  The card it names doesn't count, as in SteamVR: if that
+/// is another one, its textures can't be opened there.
 pub fn better_card(gpu: &Gpu, wanted: &Wanted) -> Option<Card> {
     let geometry = &wanted.geometry;
-    let panel = matches!(wanted.choice, OutputChoice::Automatic) && matches!(wanted.output, HeadsetOutput::Display) && geometry.real;
-    if !panel {
+    if !matches!(wanted.choice, OutputChoice::Automatic) {
         return None;
     }
+    let asked = match &wanted.output {
+        HeadsetOutput::Display if geometry.real => None,
+        HeadsetOutput::Display | HeadsetOutput::DriverDirect(_) => return None,
+        HeadsetOutput::Virtual(_) => Some(wanted.display.graphics_card()?),
+    };
     let cards = gpu::cards().inspect_err(|e| tracing::debug!("Windows doesn't list the graphics cards: {e}")).ok()?;
     // Microsoft's software renderer isn't listed: it is only used when no card
     // works.
-    let unlisted = || Card { luid: gpu.luid, name: gpu.name.clone(), vendor: gpu.vendor, memory: 0 };
+    let unlisted = || Card { luid: gpu.luid, name: gpu.name.clone(), vendor: gpu.vendor, memory: 0, made_up: false };
     let current = cards.iter().find(|card| card.luid == gpu.luid).cloned().unwrap_or_else(unlisted);
+    if let Some(luid) = asked {
+        return choice::card_to_use(&current, choice::Seen::Driver(luid), &cards).cloned();
+    }
     let looked = |found: Result<Option<u64>, Refused>| found.inspect_err(|e| tracing::debug!("{}", e.problem)).ok().flatten();
     let seen = looked(reserved::Reserved::adapter_of(geometry))
         .map(choice::Seen::Reserved)

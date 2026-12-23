@@ -146,9 +146,20 @@ fn headline(ui: &mut Ui, model: &Model, summary: &FrameSummary, hz: f32) {
             widgets::pill(ui, &format!("{:.0}% of refreshes had a new frame", share * 100.0), tone);
         }
         if summary.missed > 0 {
-            widgets::pill(ui, &format!("{} missed by the compositor", summary.missed), Tone::Bad);
+            widgets::pill(ui, &format!("{} refreshes without a new picture", summary.missed), Tone::Bad);
+        }
+        if summary.mistimed > 0 {
+            widgets::pill(ui, &wrong_refresh(summary.mistimed), Tone::Bad);
         }
     });
+}
+
+/// What the user reads about pictures that came at another refresh than theirs.
+fn wrong_refresh(count: u32) -> String {
+    match count {
+        1 => "1 picture shown at the wrong refresh".to_owned(),
+        _ => format!("{count} pictures shown at the wrong refresh"),
+    }
 }
 
 /// Round up to a number that divides well.
@@ -203,7 +214,7 @@ fn graph(ui: &mut Ui, size: egui::Vec2, frames: &[RefreshTiming], half: Half, sp
         Verdict::Fresh => "New frame",
         Verdict::Repeated => "Last frame shown again",
         Verdict::NoApplication => "No application",
-        Verdict::Missed => "Missed by the compositor",
+        Verdict::Missed => "No new picture from the compositor",
     };
     response.on_hover_text_at_pointer(format!("{shown}\nApplication {:.1} ms\nCompositor {:.1} ms", bar.app, bar.compositor));
 }
@@ -238,7 +249,7 @@ fn numbers_of(ui: &mut Ui, summary: &FrameSummary) {
     let counts = [
         (Verdict::Fresh, "New frames", summary.fresh),
         (Verdict::Repeated, "Shown again", summary.repeated),
-        (Verdict::Missed, "Missed", summary.missed),
+        (Verdict::Missed, "No new picture", summary.missed),
         (Verdict::NoApplication, "Without an application", without),
     ];
     ui.horizontal_wrapped(|ui| {
@@ -293,6 +304,12 @@ mod tests {
         assert_eq!(bars[1].verdict, Some(Verdict::Repeated));
         assert_eq!(bars[9].verdict, Some(Verdict::Missed));
         assert_eq!(bars[4], Bar { app: 5.0, compositor: 1.0, verdict: Some(Verdict::Fresh) });
+    }
+
+    #[test]
+    fn pictures_at_the_wrong_refresh_are_told() {
+        assert_eq!(wrong_refresh(1), "1 picture shown at the wrong refresh");
+        assert_eq!(wrong_refresh(90), "90 pictures shown at the wrong refresh");
     }
 
     #[test]

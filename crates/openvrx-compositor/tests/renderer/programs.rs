@@ -8,7 +8,7 @@ use openvrx_compositor::api::CompositorApi;
 use openvrx_config::{OutputChoice, RuntimeConfig};
 use openvrx_core::pose::Pose;
 use openvrx_ipc::session::SwapchainRequest;
-use openvrx_ipc::shared::FrameTicket;
+use openvrx_ipc::shared::{FrameSubmission, FrameTicket};
 use openvrx_sessions::testing::{wait_until, HEADSET};
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11Device1, ID3D11Texture2D, D3D11_CPU_ACCESS_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
@@ -76,7 +76,7 @@ fn a_program_gets_a_ticket_for_every_refresh_and_none_beyond_its_limit() {
     assert!(tickets.iter().all(|t| t.period_ns.abs_diff(11_111_111) < 100_000), "{:?}", tickets[0]);
 
     let mut config = RuntimeConfig { output: OutputChoice::Nothing, ..RuntimeConfig::default() };
-    config.environment.drawn = true;
+    config.environment.steamvr_background = String::new();
     config.compositor.frame_rate_cap = 45.0;
     room.test.manager.set_config(&config);
     wait_until("the limit is in force", || program.session.limits().frame_rate_cap == 45.0);
@@ -85,6 +85,46 @@ fn a_program_gets_a_ticket_for_every_refresh_and_none_beyond_its_limit() {
     let hz = rate(&tickets);
     assert!((35.0..45.5).contains(&hz), "{hz} frames per second with a limit of 45");
     assert!(tickets.iter().all(|t| t.period_ns.abs_diff(22_222_222) < 200_000), "{:?}", tickets[0]);
+}
+
+#[test]
+fn frames_that_take_about_a_refresh_are_all_shown() {
+    /// Refreshes until the compositor knows the program, and those that count.
+    const SETTLING: usize = 200;
+    const COUNTED: usize = 400;
+    let _room = Room::start();
+    let program = Program::scene("takes-a-refresh");
+    // Stands for the graphics card: it finishes one frame after the other.
+    let (hand_over, frames) = std::sync::mpsc::channel::<Duration>();
+    let lost = std::thread::scope(|threads| {
+        let program = &program;
+        threads.spawn(move || {
+            for work in frames {
+                std::thread::sleep(work);
+                program.session.signal(&program.graphics).expect("the fence can be signalled");
+            }
+        });
+        let mut before = program.session.stats();
+        for frame in 0..SETTLING + COUNTED {
+            if frame == SETTLING {
+                before = program.session.stats();
+            }
+            let ticket = program.session.wait_frame(2 * SECOND).expect("a ticket");
+            program.session.begin_frame(ticket.index);
+            std::thread::sleep(Duration::from_millis(3));
+            let submission =
+                FrameSubmission { frame: ticket.index, display_time_ns: ticket.display_time_ns, fence_value: frame as u64 + 1, ..Default::default() };
+            program.session.submit(submission);
+            // Now ready just before the next pick-up, now just after it.
+            hand_over.send(Duration::from_micros([5000, 8500, 6000, 7500][frame % 4])).expect("the card works");
+        }
+        drop(hand_over);
+        let after = program.session.stats();
+        println!("{before:?} {after:?}");
+        after.reprojected - before.reprojected
+    });
+    // A busy PC may be late now and then.
+    assert!(lost < COUNTED as u64 / 10, "{lost} refreshes without a new frame while {COUNTED} were drawn");
 }
 
 #[test]

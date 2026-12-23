@@ -7,9 +7,12 @@
 //! shared fence per session (see [`openvrx_ipc::shared`]), which works for
 //! Direct3D 11, Direct3D 12, Vulkan and OpenGL alike.
 
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+mod adapter_kind;
 
-use openvrx_ipc::formats;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::sync::{Arc, OnceLock};
+
+use openvrx_ipc::formats::{self, Format};
 use openvrx_ipc::session::{AppErrorCode, SwapchainRequest, USAGE_ALL_MIPS, USAGE_UNORDERED};
 use windows::core::{Interface, PCWSTR};
 use windows::Win32::Foundation::{HANDLE, HMODULE, LUID};
@@ -112,6 +115,10 @@ pub struct Card {
     /// Bytes of memory of its own; zero for graphics that use the main
     /// memory.  The card with more of it is nearly always the faster one.
     pub memory: u64,
+    /// It is no card of its own, but stands for the monitors a program makes
+    /// up, such as those for streaming the desktop.  Windows lists it under the
+    /// name and with the memory of the card that draws for them.
+    pub made_up: bool,
 }
 
 impl Card {
@@ -121,11 +128,13 @@ impl Card {
             name: String::from_utf16_lossy(&desc.Description).trim_end_matches('\0').to_owned(),
             vendor: Vendor::from_pci(desc.VendorId),
             memory: desc.DedicatedVideoMemory as u64,
+            made_up: adapter_kind::stands_for_made_up_monitors(desc.AdapterLuid),
         }
     }
 }
 
-/// The graphics cards of this PC, without Microsoft's software renderer.
+/// The graphics cards of this PC, without Microsoft's software renderer.  One
+/// can be there twice, see [`Card::made_up`].
 pub fn cards() -> windows::core::Result<Vec<Card>> {
     // SAFETY: plain COM calls whose results are checked.
     unsafe {
@@ -182,37 +191,59 @@ pub struct Gpu {
     pub name: String,
     /// Who made it.
     pub vendor: Vendor,
+    /// What [`Gpu::shareable_formats`] found out.
+    shareable: Arc<OnceLock<Vec<u32>>>,
 }
 
-/// `D3DKMT_SCHEDULINGPRIORITYCLASS_HIGH`.  `_REALTIME` needs a privilege that
-/// programs of users don't have.
-const GPU_PRIORITY_HIGH: i32 = 4;
+/// Before whose work the graphics card runs that of this process.
+///
+/// Measured on an RTX 4060 with Windows 11, where the card does its scheduling
+/// itself, while another program kept it busy: with `High` the compositor's
+/// pictures waited as long as without any rank, with `Realtime` nearly as short
+/// as on an idle card.  See `renderer/output/race.rs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rank {
+    /// `D3DKMT_SCHEDULINGPRIORITYCLASS_HIGH`.
+    High,
+    /// `D3DKMT_SCHEDULINGPRIORITYCLASS_REALTIME`.  Windows versions differ in
+    /// whom they give it to; where it is refused, `High` is taken.  NVIDIA's
+    /// video encoder is known to get stuck in a process that has it, so it is
+    /// only for pictures that no driver in this process encodes.
+    Realtime,
+}
+
+impl Rank {
+    fn class(self) -> i32 {
+        match self {
+            Self::High => 4,
+            Self::Realtime => 5,
+        }
+    }
+
+    /// Give it to this process, or the next lower one if Windows doesn't.
+    /// Returns which one it has now.
+    pub fn take(self) -> Result<Self, String> {
+        match (set_process_class(self.class()), self) {
+            (Ok(()), rank) => Ok(rank),
+            (Err(refused), Self::Realtime) => {
+                tracing::debug!("the realtime rank on the graphics card isn't given: {refused}");
+                Self::High.take()
+            }
+            (Err(refused), Self::High) => Err(refused),
+        }
+    }
+}
+
 /// The highest value of `IDXGIDevice::SetGPUThreadPriority`.
 const GPU_THREAD_PRIORITY: i32 = 7;
 
-/// How the graphics card was asked to put the compositor first.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Precedence {
-    /// The process's scheduling class on the graphics card is high.
-    pub process: Result<(), String>,
-    /// The device's threads have the highest priority.
-    pub device: Result<(), String>,
-}
-
 impl Gpu {
-    /// Ask the graphics card to run the compositor's work before that of
-    /// programs, as SteamVR's compositor does.  Without it the compositor
-    /// waits behind a game's next frame on a busy card and misses the
-    /// headset's refresh, which looks like stutter and lag.
-    pub fn take_precedence(&self) -> Precedence {
-        let device = self
-            .device
-            .cast::<IDXGIDevice>()
-            // SAFETY: a plain COM call on a live device.
-            .and_then(|device| unsafe { device.SetGPUThreadPriority(GPU_THREAD_PRIORITY) })
-            .map_err(|e| e.to_string());
-        Precedence { process: raise_process_gpu_priority(), device }
+    /// Run this device's work before that of others of the same [`Rank`].
+    pub fn go_first(&self) -> windows::core::Result<()> {
+        // SAFETY: a plain COM call on a live device.
+        self.device.cast::<IDXGIDevice>().and_then(|device| unsafe { device.SetGPUThreadPriority(GPU_THREAD_PRIORITY) })
     }
+
     /// Create a device.  With `debug`, the Direct3D debug layer is used when
     /// it is installed.
     pub fn new(choice: AdapterChoice, debug: bool) -> windows::core::Result<Self> {
@@ -262,8 +293,27 @@ impl Gpu {
                 luid: card.luid,
                 name: card.name,
                 vendor: card.vendor,
+                shareable: Arc::default(),
             })
         }
+    }
+
+    /// The formats of [`formats::FORMATS`] that this card shares with other
+    /// programs.
+    ///
+    /// Direct3D promises that only for some of them; the packed floats and
+    /// the depth formats are up to the driver.  A small texture of each tells,
+    /// once per device.
+    pub fn shareable_formats(&self) -> &[u32] {
+        self.shareable.get_or_init(|| {
+            let works = |format: &&Format| {
+                let desc = shared_desc(format, [16; 2]);
+                self.create_shared_texture(&desc)
+                    .inspect_err(|e| tracing::info!("{} doesn't share textures of format {}: {e}", self.name, format.format))
+                    .is_ok()
+            };
+            formats::FORMATS.iter().filter(works).map(|format| format.format).collect()
+        })
     }
 
     /// Allocate the images of a swapchain.
@@ -284,28 +334,19 @@ impl Gpu {
                 request.images, request.array_size, request.mip_count
             )));
         }
-        let mut bind = D3D11_BIND_SHADER_RESOURCE.0 as u32;
-        bind |= if format.depth { D3D11_BIND_DEPTH_STENCIL.0 } else { D3D11_BIND_RENDER_TARGET.0 } as u32;
+        let mut desc = shared_desc(format, [request.width, request.height]);
+        desc.MipLevels = if request.usage & USAGE_ALL_MIPS != 0 { most_mips } else { request.mip_count };
+        desc.ArraySize = request.array_size;
         if request.usage & USAGE_UNORDERED != 0 && !format.depth {
-            bind |= D3D11_BIND_UNORDERED_ACCESS.0 as u32;
+            desc.BindFlags |= D3D11_BIND_UNORDERED_ACCESS.0 as u32;
         }
-        let desc = D3D11_TEXTURE2D_DESC {
-            Width: request.width,
-            Height: request.height,
-            MipLevels: if request.usage & USAGE_ALL_MIPS != 0 { most_mips } else { request.mip_count },
-            ArraySize: request.array_size,
-            Format: DXGI_FORMAT(format.texture as i32),
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            Usage: D3D11_USAGE_DEFAULT,
-            BindFlags: bind,
-            CPUAccessFlags: 0,
-            MiscFlags: (D3D11_RESOURCE_MISC_SHARED.0 | D3D11_RESOURCE_MISC_SHARED_NTHANDLE.0) as u32,
-        };
         (0..request.images)
             .map(|_| {
                 self.create_shared_texture(&desc).map_err(|e| {
+                    // Another format helps only where this one never works.
+                    let never = !self.shareable_formats().contains(&request.format);
                     ApiError::new(
-                        AppErrorCode::Internal,
+                        if never { AppErrorCode::UnsupportedFormat } else { AppErrorCode::Internal },
                         format!("cannot allocate a shared {}x{} texture of format {}: {e}", request.width, request.height, request.format),
                     )
                 })
@@ -346,6 +387,23 @@ impl Gpu {
     pub fn is_lost(&self) -> bool {
         // SAFETY: plain COM call.
         unsafe { self.device.GetDeviceRemovedReason() }.is_err()
+    }
+}
+
+/// A texture other processes can open, with one slice and one mip level.
+fn shared_desc(format: &Format, [width, height]: [u32; 2]) -> D3D11_TEXTURE2D_DESC {
+    let drawn = if format.depth { D3D11_BIND_DEPTH_STENCIL } else { D3D11_BIND_RENDER_TARGET };
+    D3D11_TEXTURE2D_DESC {
+        Width: width,
+        Height: height,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT(format.texture as i32),
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | drawn.0) as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: (D3D11_RESOURCE_MISC_SHARED.0 | D3D11_RESOURCE_MISC_SHARED_NTHANDLE.0) as u32,
     }
 }
 
@@ -410,7 +468,7 @@ pub fn handle(value: u64) -> HANDLE {
 
 /// `D3DKMTSetProcessSchedulingPriorityClass` of `gdi32.dll`, which Windows
 /// documents for drivers' headers only, so it is looked up by name.
-fn raise_process_gpu_priority() -> Result<(), String> {
+fn set_process_class(class: i32) -> Result<(), String> {
     type SetClass = unsafe extern "system" fn(HANDLE, i32) -> i32;
     // SAFETY: gdi32 is part of every Windows; the function has had this
     // signature since Windows Vista.  Both calls are checked.
@@ -419,7 +477,7 @@ fn raise_process_gpu_priority() -> Result<(), String> {
         let found = GetProcAddress(gdi, windows::core::s!("D3DKMTSetProcessSchedulingPriorityClass"))
             .ok_or_else(|| "this Windows doesn't have D3DKMTSetProcessSchedulingPriorityClass".to_owned())?;
         let set: SetClass = std::mem::transmute(found);
-        match set(GetCurrentProcess(), GPU_PRIORITY_HIGH) {
+        match set(GetCurrentProcess(), class) {
             0 => Ok(()),
             status => Err(format!("Windows answered with status {:#010x}", status as u32)),
         }
@@ -449,8 +507,9 @@ mod tests {
     fn the_cards_of_this_pc_are_listed() {
         let cards = cards().expect("Windows lists its graphics cards");
         for card in &cards {
-            println!("{} ({}, {} MB)", card.name, card.vendor.name(), card.memory >> 20);
+            println!("{} ({}, {} MB{})", card.name, card.vendor.name(), card.memory >> 20, if card.made_up { ", for made-up monitors" } else { "" });
         }
+        assert!(cards.is_empty() || cards.iter().any(|card| !card.made_up), "somebody has to draw: {cards:?}");
         // The fastest one is a card of this list, unless there is none.
         let fastest = Gpu::new(AdapterChoice::Fastest, false);
         if let Ok(gpu) = fastest {
@@ -477,6 +536,31 @@ mod tests {
             unsafe { opened.GetDesc(&mut desc) };
             assert_eq!((desc.Width, desc.Height, desc.ArraySize, desc.MipLevels), (64, 32, 2, 3));
         }
+    }
+
+    /// Which formats a card shares is asked, not assumed.  Every one that is
+    /// named has to work, with views to draw and to look through.
+    #[test]
+    fn what_a_card_shares_is_found_out() {
+        for choice in [AdapterChoice::Software, AdapterChoice::First] {
+            let gpu = match Gpu::new(choice, false) {
+                Ok(gpu) => gpu,
+                Err(e) => {
+                    eprintln!("skipped: there is no graphics card to try it on ({e})");
+                    continue;
+                }
+            };
+            let shared = gpu.shareable_formats();
+            println!("{}: {shared:?}", gpu.name);
+            assert!(shared.contains(&RGBA8_SRGB), "{} can't even share the usual one", gpu.name);
+            for format in shared {
+                assert!(gpu.create_shared_images(&SwapchainRequest::new(64, 32, 2, *format)).is_ok(), "{format} on {}", gpu.name);
+            }
+        }
+        // A card that shares fewer says so in a way that programs understand.
+        let gpu = Gpu::new(AdapterChoice::Software, false).expect("software device");
+        let poor = Gpu { shareable: Arc::new(OnceLock::from(vec![RGBA8_SRGB])), ..gpu };
+        assert_eq!(poor.shareable_formats(), [RGBA8_SRGB]);
     }
 
     #[test]
@@ -524,6 +608,31 @@ mod tests {
         }
         // Again after it was lost, by its number.
         assert!(AdapterChoice::Software.allows(&software) && AdapterChoice::Luid(1).allows(&software));
+    }
+
+    /// What Windows says the process has.
+    fn process_class() -> i32 {
+        type GetClass = unsafe extern "system" fn(HANDLE, *mut i32) -> i32;
+        let mut class = -1;
+        // SAFETY: as in `set_process_class`; the call fills in `class`.
+        unsafe {
+            let gdi = LoadLibraryW(windows::core::w!("gdi32.dll")).expect("part of Windows");
+            let found = GetProcAddress(gdi, windows::core::s!("D3DKMTGetProcessSchedulingPriorityClass")).expect("part of Windows");
+            let get: GetClass = std::mem::transmute(found);
+            assert_eq!(get(GetCurrentProcess(), &mut class), 0);
+        }
+        class
+    }
+
+    #[test]
+    fn the_rank_that_is_reported_is_the_one_the_process_has() {
+        for wanted in [Rank::Realtime, Rank::High] {
+            // A Windows that gives none says so.
+            let Ok(got) = wanted.take().inspect_err(|e| println!("{wanted:?} is refused: {e}")) else { continue };
+            println!("asked for {wanted:?}, got {got:?}");
+            assert_eq!(process_class(), got.class());
+            assert!(got == wanted || wanted == Rank::Realtime, "only the highest one has something below it");
+        }
     }
 
     #[test]

@@ -189,8 +189,12 @@ pub(crate) struct App {
     /// opens on that one.
     page_asked: bool,
     floor: Option<floor::Measuring>,
-    /// The boundary that is being drawn, besides what `state` knows.
+    /// The floor is measured with the headset itself.
+    headset_floor: Option<openvrx_room_setup::HeadsetFloor>,
+    /// The setup of the play area, besides what `state` knows.
     tracer: room::Tracer,
+    /// Tells the runtime while the room is set up here.
+    claim: openvrx_room_setup::Claim,
     /// Asks for a play area while there is none; `None` when it mustn't.
     first_room: Option<openvrx_room_setup::Asking>,
     /// Changes of the settings that the runtime may not have yet.
@@ -242,8 +246,10 @@ impl App {
             batteries: Batteries::default(),
             page_asked: false,
             floor: None,
+            headset_floor: None,
             tracer: room::Tracer::default(),
-            first_room: options.ask_for_room.then(|| openvrx_room_setup::Asking::new(true)),
+            claim: openvrx_room_setup::Claim::new(openvrx_room_setup::SetupPlace::Headset),
+            first_room: options.ask_for_room.then(openvrx_room_setup::Asking::default),
             edits: Vec::new(),
             edit: 0,
             changed_sound: None,
@@ -350,7 +356,6 @@ impl App {
 
     fn step(&mut self, stage: &mut Stage) -> Result<(), Trouble> {
         self.hear_events(stage.tools.session.id());
-        self.ask_for_room();
         let open = self.link.block().flags.load(Ordering::Acquire) & RUNTIME_DASHBOARD_OPEN != 0;
         if open != self.view.open {
             if open {
@@ -359,6 +364,9 @@ impl App {
                 self.closed(stage)?;
             }
         }
+        // After closing, which tells the user about a setup they left.
+        self.ask_for_room();
+        self.claim_room();
         if !open && self.state.keyboard.is_none() {
             // The next keyboard appears where the user is by then.
             self.view.stand = None;

@@ -53,6 +53,9 @@ impl SessionManager {
         let changed = {
             let mut inner = lock(&self.inner);
             inner.config = config.clone();
+            if !config.games.close_running {
+                super::closing::leave_all_alone(&mut inner);
+            }
             renew_limits(&*self.host, &inner)
         };
         allow_camera(&self.runtime, config);

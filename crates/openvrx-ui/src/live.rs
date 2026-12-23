@@ -11,6 +11,7 @@ use openvrx_ipc::session::AppKind;
 use openvrx_ipc::shared::SessionState;
 use openvrx_ipc::protocol::CameraStatus;
 use openvrx_ipc::status::{ApplicationEntry, CompositorStatus, RefreshTiming, SessionSummary};
+use openvrx_ipc::switching::WaitingStart;
 
 pub use self::frames::{FrameSummary, Spread, Verdict};
 pub use self::headset::{headset_troubles, panel_text, Fix, Trouble};
@@ -25,8 +26,9 @@ pub enum LiveUpdate {
     Hardware(Result<HardwareReport, String>),
     /// How the compositor is doing.
     Compositor(CompositorStatus),
-    /// The programs that have a session.
-    Sessions(Vec<SessionSummary>),
+    /// The programs that have a session, and what waits until one of them is
+    /// gone.
+    Sessions(Vec<SessionSummary>, Option<WaitingStart>),
     /// The VR applications on this PC, or why the runtime can't tell.
     Applications(Result<Vec<ApplicationEntry>, String>),
     /// New display refreshes.
@@ -41,6 +43,8 @@ pub struct Live {
     pub hardware: Option<Result<HardwareReport, String>>,
     pub compositor: Option<CompositorStatus>,
     pub sessions: Vec<SessionSummary>,
+    /// A game that starts once the one before it is gone.
+    pub waiting: Option<WaitingStart>,
     pub applications: Option<Result<Vec<ApplicationEntry>, String>>,
     pub frames: VecDeque<RefreshTiming>,
     /// The headset's camera.
@@ -55,7 +59,7 @@ impl Live {
         match update {
             LiveUpdate::Hardware(report) => self.hardware = Some(report),
             LiveUpdate::Compositor(status) => self.compositor = Some(status),
-            LiveUpdate::Sessions(sessions) => self.sessions = sessions,
+            LiveUpdate::Sessions(sessions, waiting) => (self.sessions, self.waiting) = (sessions, waiting),
             LiveUpdate::Applications(applications) => self.applications = Some(applications),
             LiveUpdate::Camera(camera) => self.camera = Some(camera),
             LiveUpdate::Frames(new) => {
@@ -155,7 +159,7 @@ mod tests {
             session(2, AppKind::Scene, SessionState::Focused),
             session(3, AppKind::Overlay, SessionState::Focused),
             session(4, AppKind::Scene, SessionState::Stopping),
-        ]));
+        ], None));
         assert_eq!(live.scene().map(|s| s.session), Some(2));
         assert_eq!(live.name_of("test.program3"), "Program 3");
         assert_eq!(live.name_of("steam.app.1"), "steam.app.1", "without a name the key has to do");

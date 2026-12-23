@@ -81,6 +81,8 @@ pub mod id {
     pub const REPORTS_TIME_SINCE_VSYNC: u32 = 2000;
     pub const SECONDS_FROM_VSYNC_TO_PHOTONS: u32 = 2001;
     pub const DISPLAY_FREQUENCY: u32 = 2002;
+    /// `Prop_SecondsFromPhotonsToVblank_Float`.
+    pub const SECONDS_FROM_PHOTONS_TO_VBLANK: u32 = 2042;
     pub const USER_IPD_METERS: u32 = 2003;
     pub const CURRENT_UNIVERSE_ID: u32 = 2004;
     pub const IS_ON_DESKTOP: u32 = 2007;
@@ -133,6 +135,7 @@ pub mod id {
     pub const NAMED_ICON_PATH_NOT_READY: u32 = 5006;
     pub const NAMED_ICON_PATH_STANDBY: u32 = 5007;
     pub const NAMED_ICON_PATH_ALERT_LOW: u32 = 5008;
+    pub const NAMED_ICON_PATH_STANDBY_ALERT: u32 = 5009;
     /// First of the hidden-area meshes: `START + 2 * kind + eye`.
     pub const DISPLAY_HIDDEN_AREA_START: u32 = 5100;
     pub const USER_CONFIG_PATH: u32 = 6000;

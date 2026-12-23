@@ -15,6 +15,7 @@ use openvrx_ipc::events;
 use openvrx_ipc::session::{AppKind, AppRequest, AppResponse};
 use openvrx_ipc::shared::SessionState;
 use openvrx_ipc::status::SessionSummary;
+use openvrx_ipc::switching::WaitingStart;
 use serde::{Deserialize, Serialize};
 use windows::core::PCWSTR;
 use windows::Win32::Globalization::{GetTimeFormatEx, TIME_NOSECONDS};
@@ -198,7 +199,10 @@ impl App {
                 self.state.pictures.retain(|_, p| !matches!(p, Picture::Missing));
             }
             News::Applications(Err(problem)) => self.state.library_problem = Some(problem),
-            News::Sessions(sessions) => self.sessions_changed(sessions),
+            News::Sessions(sessions, waiting) => {
+                self.waiting_changed(waiting);
+                self.sessions_changed(sessions);
+            }
             News::Compositor(status) => self.state.compositor = status,
             News::Camera(status) => self.state.camera = Some(status),
             News::Runtime(info) => self.state.runtime = Some(*info),
@@ -214,8 +218,11 @@ impl App {
                 self.state.devices = devices;
                 self.check_turning_off();
             }
+            News::Tracking(tracking) => self.state.room.seen.tracking = tracking,
             News::TurningOff(device) => self.state.turning_off.asked(device, Instant::now()),
-            News::Room(room) if is_old(self.changed_room) => {
+            News::Room(_, status) if !is_old(self.changed_room) => self.state.room.status = status,
+            News::Room(room, status) => {
+                self.state.room.status = status;
                 // Changed by somebody else, or the room of another tracking
                 // space: undoing would bring back the wrong one.
                 if self.state.room.setup.as_ref().is_some_and(|old| *old != *room) {
@@ -224,7 +231,7 @@ impl App {
                 self.state.room.setup = Some(*room);
             }
             News::Sound(sound) if is_old(self.changed_sound) => self.state.sound = sound,
-            News::Room(_) | News::Sound(_) => {}
+            News::Sound(_) => {}
             News::Launched(key, Ok(())) => self.remember(key),
             News::Launched(key, Err(problem)) => {
                 let name = self.name_of(&key);
@@ -248,6 +255,22 @@ impl App {
     pub(super) fn name_of(&self, key: &str) -> String {
         let entry = self.state.applications.iter().flatten().find(|e| e.key == key);
         entry.map_or_else(|| key.to_owned(), |e| e.name.clone())
+    }
+
+    /// Something waits until the game before it is gone, or doesn't any more.
+    fn waiting_changed(&mut self, waiting: Option<WaitingStart>) {
+        if let Some(waiting) = &waiting {
+            match &mut self.state.starting {
+                // It starts only once the way is free, so its time does too.
+                Some(starting) if starting.key == waiting.key => starting.since = Instant::now(),
+                // Started on the PC.
+                _ if self.state.waiting.as_ref().is_none_or(|known| known.key != waiting.key) => {
+                    self.notices.add(icons::ROCKET_LAUNCH, Tone::Info, &waiting.name, &waiting.words());
+                }
+                _ => {}
+            }
+        }
+        self.state.waiting = waiting;
     }
 
     fn sessions_changed(&mut self, sessions: Vec<SessionSummary>) {
@@ -316,10 +339,7 @@ impl App {
     pub(super) fn read_headset(&mut self) {
         let Some(headset) = self.link.device(0) else { return };
         let rates = headset.properties.get(prop::DISPLAY_AVAILABLE_FRAME_RATES).and_then(|v| v.as_floats()).unwrap_or_default();
-        let mut rates: Vec<f32> = rates.into_iter().filter(|r| r.is_finite() && *r > 1.0).collect();
-        rates.sort_by(f32::total_cmp);
-        rates.dedup_by(|a, b| (*a - *b).abs() < 0.01);
-        self.state.refresh_rates = rates;
+        self.state.refresh_rates = whole_rates(&rates);
         self.view.dirty = true;
     }
 
@@ -349,12 +369,27 @@ impl App {
     }
 }
 
+/// The refresh rates to choose from, in order.  The setting keeps whole
+/// hertz, so 119.88 and 120 Hz are one choice.
+fn whole_rates(rates: &[f32]) -> Vec<u32> {
+    let mut rates: Vec<u32> = rates.iter().filter(|r| r.is_finite() && **r > 1.0).map(|r| r.round() as u32).collect();
+    rates.sort_unstable();
+    rates.dedup();
+    rates
+}
+
 #[cfg(test)]
 mod tests {
     use openvrx_assets::tint::IconTint;
     use openvrx_brand::color::Mode;
 
     use super::*;
+
+    #[test]
+    fn every_refresh_rate_is_offered_once() {
+        assert_eq!(whole_rates(&[143.86, 120.0, 119.88, 144.0, 89.53, f32::NAN, 0.0]), [90, 120, 144]);
+        assert!(whole_rates(&[]).is_empty());
+    }
 
     #[test]
     fn windows_tells_the_time() {

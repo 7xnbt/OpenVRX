@@ -96,7 +96,9 @@ impl Renderer {
         tracing::info!("the compositor draws on: {}", gpu.name);
         super::workshop::report_precedence(&gpu);
 
-        let settings = Settings::from(&RuntimeConfig::default());
+        // Which picture is all around is known when the settings come; until
+        // then none is loaded, which takes a while, for nothing.
+        let settings = Settings { panorama: None, ..Settings::from(&RuntimeConfig::default()) };
         let (commands, received) = channel();
         let (jobs, orders) = channel();
         let wake = Arc::new(Signal::new().map_err(StartError::Device)?);
@@ -164,6 +166,12 @@ impl Directory {
 impl CompositorApi for Renderer {
     fn adapter_luid(&self) -> Option<u64> {
         lock(&self.device).as_ref().map(|d| d.gpu.luid)
+    }
+
+    fn shareable_formats(&self) -> Vec<u32> {
+        // Not under the lock: the first time takes a moment.
+        let gpu = lock(&self.device).as_ref().map(|d| d.gpu.clone());
+        gpu.map(|gpu| gpu.shareable_formats().to_vec()).unwrap_or_default()
     }
 
     fn status(&self) -> CompositorStatus {

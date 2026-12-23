@@ -245,7 +245,7 @@ impl Shared {
             if ledger.is_lost() {
                 continue;
             }
-            match ledger.newest_frame() {
+            match ledger.newest_frame(|_| true) {
                 Some(submission) => {
                     if session.last.is_none() {
                         events.push(CompositorEvent::FirstFrame { session: *id });

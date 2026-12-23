@@ -50,6 +50,8 @@ impl SimulatedDisplay {
             vsync_to_photons_secs: 0.011,
             edid: None,
             dsc: None,
+            straight_cameras: false,
+            wanted_hz: None,
         };
         Self { geometry: RwLock::new(Arc::new(geometry)) }
     }

@@ -26,7 +26,7 @@ fn at(x: f32, y: f32, z: f32) -> Pose {
     Pose { position: Vec3::new(x, y, z), ..Pose::identity_valid() }
 }
 
-/// The sky of the drawn place is above, and neither eye sees a plain colour.
+/// The horizon's blue is above, and another colour below.
 fn is_the_place(image: &Image) -> bool {
     let [red, _, blue] = image.at(100, 5);
     blue > 150 && blue > red && image.at(100, 5) != image.at(100, 195)

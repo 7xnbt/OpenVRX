@@ -50,8 +50,11 @@ float4 model_ps(Point input, bool front : SV_IsFrontFace) : SV_Target {
         float4 t = skin.Sample(skin_sampler, input.uv);
         base = float4(t.rgb, base.a * t.a);
     }
-    float3 n = normalize(input.normal);
     float3 v = normalize(eye.xyz - input.at);
+    // Models can have normals that are missing or cancel out in the middle of
+    // a triangle.  What becomes of dividing by their length is up to the card.
+    float size = length(input.normal);
+    float3 n = size > 1e-6 ? input.normal / size : v;
     // Some models have their triangles turned around, some normals too.
     n = dot(n, v) < -0.2 ? -n : n;
     float3 around = lerp(from_below.rgb, from_above.rgb, n.y * 0.5 + 0.5);

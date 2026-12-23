@@ -126,6 +126,9 @@ impl Daemon {
 
     /// Keep the dashboard running.
     pub fn start_dashboard(self: &Arc<Self>, program: Program) {
+        if self.is_ending() {
+            return;
+        }
         let daemon = Arc::downgrade(self);
         let failed = move |problem: String| {
             if let Some(daemon) = daemon.upgrade() {
@@ -212,6 +215,12 @@ impl Daemon {
     /// still answered.
     pub async fn say_goodbye(&self) {
         self.ending.store(true, Ordering::Release);
+        // It leaves too, and must not be started again meanwhile.
+        if let Some(dashboard) = &*lock(&self.dashboard) {
+            dashboard.let_go();
+        }
+        // Takes some seconds, which the programs may need as well.
+        self.devices.begin_rest(self.settings.current().power.base_stations);
         self.runtime.events().publish(RuntimeEvent::ShuttingDown);
         let programs = self.sessions.quit_all();
         if programs == 0 {

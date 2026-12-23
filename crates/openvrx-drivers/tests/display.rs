@@ -89,6 +89,64 @@ fn a_refresh_rate_is_chosen_for_a_driver_that_offers_several() {
     wait_until("the driver hears of it", || started.ask(&headset, "events").lines().any(is_it));
 }
 
+/// The driver for the Valve Index always names the same rate; which one the
+/// panel gets is up to the compositor.
+#[test]
+fn the_panel_gets_the_users_rate_and_everybody_hears_what_became_of_it() {
+    let place = Place::new("the_panel_gets_the_users_rate_and_everybody_hears_what_became_of_it");
+    let (started, headset, display) = with_headset(&place, "headset", "panel");
+    let geometry = display.geometry();
+    assert_eq!((geometry.refresh_hz, geometry.wanted_hz, geometry.mode_hz()), (90.0, None, 90.0));
+    started.host.set_setting("steamvr", "preferredRefreshRate", 144.into()).unwrap();
+    wait_until("the user's choice arrives", || display.geometry().mode_hz() == 144.0);
+    assert_eq!(display.geometry().refresh_hz, 90.0, "nobody knows yet whether the panel can do that");
+
+    display.runs_at(120.0, &[80.0, 90.0, 120.0]);
+    wait_until("the geometry has the real rate", || display.geometry().refresh_hz == 120.0);
+    assert_eq!(display.geometry().mode_hz(), 144.0, "what the user wants stays");
+    let rates = || headset.display_modes().iter().map(|mode| mode.refresh_mhz).collect::<Vec<_>>();
+    wait_until("the settings can offer every rate", || rates() == [80_000, 90_000, 120_000]);
+    // `Prop_DisplayFrequency_Float`, as programs read it.
+    assert_eq!(headset.property(2002).and_then(|value| value.as_float()), Some(120.0));
+    started.host.remove_setting("steamvr", "preferredRefreshRate").unwrap();
+    wait_until("without a choice it is the driver's own again", || display.geometry().mode_hz() == 90.0);
+}
+
+/// Such a driver starts at the user's rate, but that isn't its own.
+#[test]
+fn without_a_choice_a_driver_that_names_no_rate_gets_the_usual_one_again() {
+    let place = Place::new("without_a_choice_a_driver_that_names_no_rate_gets_the_usual_one_again");
+    place.install("mine", "");
+    let started = place.start();
+    started.set("mine", "devices", "headset");
+    started.set("mine", "display", "panel");
+    started.set("mine", "rates", "60 90 120");
+    started.host.set_setting("steamvr", "preferredRefreshRate", 60.into()).unwrap();
+    started.run("mine");
+    let headset = started.device("mine-headset");
+    wait_until("the headset has a display", || headset.display().is_some());
+    let display = headset.display().unwrap();
+    assert_eq!(display.geometry().mode_hz(), 60.0);
+    display.runs_at(60.0, &[60.0, 90.0, 120.0]);
+    started.host.remove_setting("steamvr", "preferredRefreshRate").unwrap();
+    wait_until("it is the usual rate again", || display.geometry().mode_hz() == 90.0);
+    // The panel follows, and then nothing changes any more.
+    display.runs_at(90.0, &[60.0, 90.0, 120.0]);
+    wait_until("the real rate is known", || display.geometry().refresh_hz == 90.0);
+    assert_eq!(display.geometry().mode_hz(), 90.0);
+}
+
+/// `Prop_...` 2094, which the driver sets for the Valve Index: programs draw
+/// with eyes that look straight ahead, the panels stay turned.
+#[test]
+fn programs_draw_straight_ahead_when_the_driver_wants_it() {
+    let place = Place::new("programs_draw_straight_ahead_when_the_driver_wants_it");
+    let (started, headset, display) = with_headset(&place, "headset", "panel");
+    assert!(!display.geometry().straight_cameras);
+    assert_eq!(started.ask(&headset, "straight 1"), "error 0");
+    wait_until("the cameras are straight", || display.geometry().straight_cameras);
+}
+
 #[test]
 fn what_changes_about_the_display_arrives() {
     let place = Place::new("what_changes_about_the_display_arrives");
@@ -122,6 +180,22 @@ fn what_changes_about_the_display_arrives() {
     started.ask(&headset, "refresh 0");
     let age = started.runtime.now().diff_secs(display.last_vsync().unwrap());
     assert!((0.0..1.0).contains(&age), "{age}");
+}
+
+/// ALVR's driver says 0 and the first Vive's nothing at all.  Poses have to
+/// be predicted for the moment the panel lights up all the same.
+#[test]
+fn a_delay_the_driver_does_not_know_is_one_refresh() {
+    let place = Place::new("a_delay_the_driver_does_not_know_is_one_refresh");
+    let (started, headset, display) = with_headset(&place, "headset", "panel");
+    let delay = |what: &str, secs: f32| wait_until(what, || display.geometry().vsync_to_photons_secs == secs);
+    delay("what the driver says counts", 0.011);
+    assert_eq!(started.ask(&headset, "photons 0"), "error 0");
+    delay("0 is a refresh", 1.0 / 90.0);
+    assert_eq!(started.ask(&headset, "hz 120"), "error 0");
+    delay("it follows the refresh rate", 1.0 / 120.0);
+    assert_eq!(started.ask(&headset, "photons 0.005"), "error 0");
+    delay("what the driver says counts again", 0.005);
 }
 
 /// The PS VR2's driver asks for Display Stream Compression on the cable, with
@@ -255,6 +329,13 @@ fn a_driver_can_show_the_finished_picture() {
     let expected = "32 bytes Picture { texture: 85, vsync: 1, frame: 4294967297, time: 12.5 }\nwait";
     assert_eq!(calls, expected);
     assert_eq!(screen.time_since_last_vsync(), Some((0.004, 0x1_0000_0007)));
+
+    // It may ask for a graphics card, and change its mind.
+    assert_eq!(display.graphics_card(), None);
+    let mut events = started.runtime.events().subscribe();
+    assert_eq!(started.ask(&headset, "graphics-card 4294967298"), "error 0");
+    wait_until("the compositor can ask for the card", || display.graphics_card() == Some(4_294_967_298));
+    wait_until("everybody is told", || matches!(events.try_recv(), Ok(RuntimeEvent::DisplayChanged { device }) if device == headset.id()));
 }
 
 #[test]
@@ -266,6 +347,55 @@ fn another_device_can_take_over_the_picture() {
     let HeadsetOutput::Virtual(screen) = display.output() else { unreachable!() };
     screen.wait_for_present();
     assert_eq!(started.ask(&headset, "calls"), "wait");
+}
+
+/// Wireless adapters say on their own device which graphics card the picture
+/// has to be on.
+#[test]
+fn the_device_that_takes_over_the_picture_names_the_graphics_card() {
+    let place = Place::new("the_device_that_takes_over_the_picture_names_the_graphics_card");
+    let (started, headset, display) = with_headset(&place, "headset redirect", "panel");
+    let redirect = started.device("mine-redirect");
+    wait_until("the picture goes to the other device", || matches!(display.output(), HeadsetOutput::Virtual(_)));
+    assert_eq!(display.graphics_card(), None);
+    assert_eq!(started.ask(&headset, "graphics-card 7"), "error 0");
+    wait_until("the headset's card counts while the other device names none", || display.graphics_card() == Some(7));
+    let mut events = started.runtime.events().subscribe();
+    assert_eq!(started.ask(&redirect, "graphics-card 4294967298"), "error 0");
+    wait_until("its own card counts", || display.graphics_card() == Some(4_294_967_298));
+    wait_until("everybody is told", || matches!(events.try_recv(), Ok(RuntimeEvent::DisplayChanged { device }) if device == headset.id()));
+    // What else changes about the headset leaves the card as it is.
+    started.ask(&headset, "edid 4660");
+    wait_until("the headset was looked at again", || display.geometry().edid == Some(EdidId { vendor: 4660, product: 4660 }));
+    assert_eq!(display.graphics_card(), Some(4_294_967_298));
+}
+
+/// Drivers of smaller makers leave things out that others say, or get them wrong.
+#[test]
+fn a_headset_whose_driver_says_little_works_all_the_same() {
+    let place = Place::new("a_headset_whose_driver_says_little_works_all_the_same");
+    place.install("mine", "");
+    let started = place.start();
+    started.set("mine", "devices", "headset");
+    started.set("mine", "display", "panel");
+    started.set("mine", "rates", "wrong");
+    started.run("mine");
+    let headset = started.device("mine-headset");
+    wait_until("the headset has a display", || headset.display().is_some());
+    let display = headset.display().unwrap();
+    assert_eq!(display.geometry().refresh_hz, 90.0);
+    // What the panel does counts, as soon as somebody knows.
+    display.runs_at(72.0, &[72.0]);
+    wait_until("the real rate is known", || display.geometry().refresh_hz == 72.0);
+
+    // A lens correction that was never written returns nothing but zeros.
+    started.ask(&headset, "lens 0");
+    let point = |at| display.geometry().eyes[1].distortion.at(at);
+    wait_until("the picture is shown as it is", || {
+        let point = point([0.5, 0.25]);
+        [point.red, point.green, point.blue] == [[0.5, 0.25]; 3]
+    });
+    assert_eq!(started.status("mine").state, DriverState::Running);
 }
 
 #[test]

@@ -17,7 +17,7 @@ const GREEN: [u8; 4] = [0, 255, 0, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
 
 fn empty(color: [u8; 3]) -> Surroundings {
-    Surroundings { backdrop: Backdrop::Plain(color.map(light)), origin: Placement::default(), brightness: 1.0, seconds: 0.0 }
+    Surroundings { backdrop: Backdrop::Plain(color.map(light)), origin: Placement::default(), brightness: 1.0 }
 }
 
 #[test]
@@ -211,8 +211,26 @@ fn controllers_are_in_front_of_or_behind_a_panel() {
     assert!(before < 80 * 80 - 100, "it covers a part of the panel: {before}");
 }
 
+/// Dividing by a length of zero gives another colour on every card.
 #[test]
-fn a_place_without_dunes_needs_no_smoothing_and_looks_the_same() {
+fn a_model_without_normals_is_lit_as_if_it_faced_the_viewer() {
+    let mut bench = Bench::new();
+    let mut model = fallback::build(FallbackModel::Tracker, &FallbackColors::default());
+    let seen = |bench: &mut Bench, model: &openvrx_assets::model::RenderModel| {
+        let model = Arc::new(GpuModel::new(&bench.gpu, model).expect("a model"));
+        let placement = Placement::new(Vec3::new(0.0, 0.0, -0.4), Quat::from_rotation_x(1.2));
+        bench.picture.models = vec![ModelInstance { model, placement }];
+        let [eye, _] = bench.draw();
+        eye.lit()
+    };
+    let with = seen(&mut bench, &model);
+    model.meshes.iter_mut().for_each(|mesh| mesh.normals.fill([0.0; 3]));
+    let without = seen(&mut bench, &model);
+    assert!(with > 200 && without * 10 > with * 9, "{without} pixels instead of {with}");
+}
+
+#[test]
+fn a_picture_without_models_needs_no_smoothing_and_looks_the_same() {
     // Edges are smoothed with several samples per pixel only when there are
     // meshes; a layer must look the same either way.
     let mut bench = Bench::new();

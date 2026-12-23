@@ -99,8 +99,8 @@ void main() {
 }
 "#;
 
-/// Full-screen sky from the view ray: gradient, sun and haze, or a panorama
-/// picture.
+/// Full-screen sky from the view ray: a panorama picture, or plain colors
+/// that blend at the horizon.
 pub const SKY_VS: &str = r#"
 in vec2 a_pos;
 out vec2 v_ndc;
@@ -115,10 +115,6 @@ uniform mat4 u_inv_vp;
 uniform vec3 u_zenith;
 uniform vec3 u_horizon;
 uniform vec3 u_ground_haze;
-uniform vec3 u_sun_dir;
-uniform vec3 u_sun_color;
-uniform float u_time;
-uniform int u_plain;
 uniform sampler2D u_panorama;
 uniform int u_use_panorama;
 uniform float u_brightness;
@@ -141,17 +137,6 @@ void main() {
     float e = dir.y;
     vec3 col = mix(u_horizon, u_zenith, pow(clamp(e, 0.0, 1.0), 0.5));
     col = mix(col, u_ground_haze, smoothstep(0.0, -0.18, e));
-    if (u_plain == 0) {
-        float sd = max(dot(dir, u_sun_dir), 0.0);
-        col += u_sun_color * (pow(sd, 1600.0) * 14.0 + pow(sd, 40.0) * 0.35 + pow(sd, 6.0) * 0.12);
-        // Thin high clouds drifting slowly.
-        if (e > 0.02) {
-            vec2 uv = dir.xz / (e + 0.08) * 1.6 + vec2(u_time * 0.004, u_time * 0.0015);
-            float n = vnoise(uv) * 0.55 + vnoise(uv * 2.3) * 0.3 + vnoise(uv * 5.1) * 0.15;
-            float cloud = smoothstep(0.58, 0.85, n) * smoothstep(0.02, 0.25, e);
-            col = mix(col, mix(u_horizon, vec3(1.0), 0.6) + u_sun_color * 0.08, cloud * 0.45);
-        }
-    }
     frag = vec4(to_srgb(tonemap(col * u_brightness)), 1.0);
 }
 "#;

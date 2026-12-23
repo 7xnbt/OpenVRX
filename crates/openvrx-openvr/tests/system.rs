@@ -12,6 +12,7 @@ use std::time::Duration;
 use common::{text, written, Form, Interface, Library, BACKGROUND, OVERLAY, SCENE, UTILITY};
 use openvrx_core::display::HeadsetDisplay;
 use openvrx_core::pose::Pose;
+use openvrx_core::properties::PropertyValue;
 use openvrx_openvr::abi::slots;
 use openvrx_openvr::types::{ControllerState, Event, Matrix34, Matrix44, TrackedPose, Vector2, Vector3, NO_DEVICE};
 use openvrx_sessions::testing::{wait_until, TestOptions, TestRuntime, HEADSET, LEFT, RIGHT};
@@ -283,7 +284,7 @@ fn devices_have_hands_and_an_order() {
 #[test]
 fn properties_have_types_and_sizes() {
     let library = Library::load();
-    let _test = TestRuntime::start();
+    let test = TestRuntime::start();
     let game = library.start(SCENE).expect("VR");
     let system = game.object(CURRENT);
 
@@ -310,6 +311,12 @@ fn properties_have_types_and_sizes() {
     let (ipd, error) = float(HEADSET, 2003);
     assert!(close(ipd, 0.063) && error == 0, "{ipd} {error}");
     assert_eq!(float(LEFT, SERIAL), (0.0, 3), "text is larger than a number");
+    // `Prop_SecondsFromVsyncToPhotons_Float`: ALVR's driver says 0.
+    assert_eq!(float(HEADSET, 2001), (0.011, 0));
+    test.set_property(HEADSET, 2001, PropertyValue::float(0.004));
+    wait_until("the driver's delay counts", || float(HEADSET, 2001) == (0.004, 0));
+    test.set_property(HEADSET, 2001, PropertyValue::float(0.0));
+    wait_until("0 isn't a delay", || float(HEADSET, 2001) == (0.011, 0));
     let mut error = -1;
     assert_eq!(call!(system, GetInt32TrackedDeviceProperty(LEFT, 3007i32, &mut error) -> i32), 1, "its hand");
     assert_eq!(error, 0);

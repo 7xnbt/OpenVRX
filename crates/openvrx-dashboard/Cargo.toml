@@ -19,7 +19,7 @@ openvrx-assets = { workspace = true, features = ["devices", "tint"] }
 openvrx-config.workspace = true
 openvrx-core.workspace = true
 openvrx-ipc.workspace = true
-openvrx-room-setup.workspace = true
+openvrx-room-setup = { workspace = true, features = ["pictures"] }
 openvrx-tracking.workspace = true
 egui.workspace = true
 glam.workspace = true

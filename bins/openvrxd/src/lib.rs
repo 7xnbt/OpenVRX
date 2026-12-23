@@ -25,6 +25,7 @@ pub mod options;
 
 mod apps;
 mod base_stations;
+mod camera_view;
 mod client_files;
 mod comfort;
 #[cfg(windows)]
@@ -159,16 +160,19 @@ async fn run(options: &Options, programs: Programs, arguments: &[String]) -> Res
             tracing::error!(%error, "the libraries for VR programs can't be written, so programs may not find OpenVRX");
         }
     }
+    let hub = ServerHub::default();
     // After the libraries: programs are led to them.
     #[cfg(windows)]
-    let compat = compat::start(&daemon);
+    let compat = compat::start(&daemon, hub.clients.clone());
 
-    let hub = ServerHub::default();
     tokio::spawn(forward_events(daemon.runtime.events().subscribe(), hub.subscribers.clone()));
     tokio::spawn(save_room(Arc::clone(&daemon)));
     let housekeeping = daemon.start_housekeeping()?;
     let comfort = comfort::Comfort::start(&daemon, options.simulation.is_none())
         .inspect_err(|error| tracing::warn!(%error, "the sound devices, the idle devices and the leaving warning are left alone"))
+        .ok();
+    let camera_view = camera_view::CameraView::start(Arc::clone(daemon.runtime.registry().camera()))
+        .inspect_err(|error| tracing::warn!(%error, "no window on the desktop can show the headset's camera"))
         .ok();
     let (close, closing) = watch::channel(false);
     let mut server = tokio::spawn(serve(Arc::clone(&daemon) as Arc<dyn Service>, hub, closing));
@@ -209,6 +213,8 @@ async fn run(options: &Options, programs: Programs, arguments: &[String]) -> Res
     // Windows gets its sound devices back, and nothing is turned off any
     // more while the drivers end.
     drop(comfort);
+    // The camera goes off before its driver ends.
+    drop(camera_view);
     let ended = {
         let daemon = Arc::clone(&daemon);
         tokio::task::spawn_blocking(move || daemon.end()).await
@@ -278,7 +284,7 @@ async fn save_room(daemon: Arc<Daemon>) {
     let mut interval = tokio::time::interval(Duration::from_millis(250));
     loop {
         interval.tick().await;
-        daemon.room.forget_old_drawing(std::time::Instant::now());
+        daemon.room.forget_the_silent(std::time::Instant::now());
         if daemon.room.wants_saving() {
             let daemon = Arc::clone(&daemon);
             if let Err(error) = tokio::task::spawn_blocking(move || daemon.save_room()).await {

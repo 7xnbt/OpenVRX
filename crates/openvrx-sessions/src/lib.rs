@@ -14,7 +14,8 @@
 //!   program reads, on the thread it happens on;
 //! * [`manager`] answers the requests of programs, decides which of them the
 //!   user sees and hears, and applies the limits of their profiles;
-//! * [`process`] puts handles into other programs.
+//! * [`process`] puts handles into other programs, and ends those that don't
+//!   close by themselves.
 //!
 //! With the feature `testing` there is a [`testing::TestRuntime`], a runtime
 //! with a simulated headset and a compositor that shows nothing, for tests of
@@ -28,7 +29,7 @@ pub mod publisher;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
-pub use manager::{Host, HostResult, SessionManager};
+pub use manager::{Host, HostResult, Patience, SessionManager};
 pub use openvrx_compositor::api::DrawnLine;
 pub use publisher::StatePublisher;
 

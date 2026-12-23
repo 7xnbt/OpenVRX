@@ -6,7 +6,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use openvrx_core::time::performance_counter_to_ns;
 use windows::core::{Interface, Result};
 use windows::Win32::Foundation::{HANDLE, HWND, WAIT_OBJECT_0};
-use windows::Win32::Graphics::Direct3D11::{ID3D11RenderTargetView, ID3D11Texture2D};
+use windows::Win32::Graphics::Direct3D11::{ID3D11Fence, ID3D11RenderTargetView, ID3D11Texture2D, D3D11_FENCE_FLAG_NONE};
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
 };
@@ -14,6 +14,7 @@ use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::System::Threading::WaitForSingleObject;
 
 use super::host::Host;
+use super::queue::Stopwatch;
 use super::{Feedback, Refused, Shown};
 use crate::gpu::Gpu;
 use crate::renderer::paint::tools::target_view;
@@ -23,6 +24,8 @@ use crate::timing::{Recent, Vsync};
 /// Images of the window.  One is on the display, one on its way there, and
 /// one is drawn to.
 const BUFFERS: u32 = 3;
+/// Pictures that can be on their way at the same time.
+pub const DEEPEST: u32 = BUFFERS - 1;
 /// Pictures that show how long the way to the display usually is.
 const JUDGED: usize = 90;
 const FLAGS: DXGI_SWAP_CHAIN_FLAG = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
@@ -38,6 +41,8 @@ pub struct Surface {
     handed: VecDeque<(u32, u64)>,
     way: Way,
     reported_ns: u64,
+    /// Refreshes and pictures the display had counted at the last report.
+    counted: Option<(u32, u32)>,
 }
 
 /// How long pictures take to the display.
@@ -45,20 +50,21 @@ pub struct Surface {
 /// A display that gets them directly shows them at the refresh they are meant
 /// for.  When Windows puts the desktop together first, every one of them
 /// appears a refresh or two later.  That is the way they go, and only what
-/// takes longer than the others is late.
-struct Way {
+/// takes longer than the others is late.  One that is quicker once in a while
+/// doesn't make the others late: a quarter of them has to be.
+pub(super) struct Way {
     /// Refreshes by which the last ones appeared later than planned.
     delays: Recent,
 }
 
 impl Way {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self { delays: Recent::new(JUDGED) }
     }
 
     /// A picture meant for `planned_ns` appeared at `shown_ns`.  Says whether
     /// that was later than usual.
-    fn took(&mut self, planned_ns: u64, shown_ns: u64, period_ns: u64) -> bool {
+    pub fn took(&mut self, planned_ns: u64, shown_ns: u64, period_ns: u64) -> bool {
         let delay = (shown_ns.saturating_sub(planned_ns) + period_ns / 2) / period_ns.max(1);
         self.delays.push(delay);
         delay > u64::from(self.usual())
@@ -66,16 +72,37 @@ impl Way {
 
     /// Refreshes by which every picture appears later than planned.
     fn usual(&self) -> u32 {
-        self.delays.low().unwrap_or(0).min(u64::from(u32::MAX)) as u32
+        self.delays.lower_quarter().unwrap_or(0).min(u64::from(u32::MAX)) as u32
     }
 }
 
 struct Images {
     swapchain: IDXGISwapChain3,
     size: [u32; 2],
-    /// Set while there is room for another picture.
+    /// Counts the pictures there is room for.
     room: OwnedHandle,
-    has_room: bool,
+    /// As many of them were taken off that count already.
+    free: u32,
+    watch: Option<Watch>,
+}
+
+/// Measures how long the card takes for the pictures.
+struct Watch {
+    gpu: Gpu,
+    fence: ID3D11Fence,
+    number: u64,
+    stopwatch: Stopwatch,
+}
+
+impl Watch {
+    fn new(gpu: &Gpu) -> std::result::Result<Self, String> {
+        let mut fence: Option<ID3D11Fence> = None;
+        // SAFETY: plain COM call; the result is checked.
+        unsafe { gpu.device.CreateFence(0, D3D11_FENCE_FLAG_NONE, &mut fence) }.map_err(|e| e.to_string())?;
+        let fence = fence.ok_or("the graphics driver made no fence")?;
+        let stopwatch = Stopwatch::new(fence.clone()).map_err(|e| e.to_string())?;
+        Ok(Self { gpu: gpu.clone(), fence, number: 0, stopwatch })
+    }
 }
 
 impl Images {
@@ -101,12 +128,13 @@ impl Images {
             let factory: IDXGIFactory2 = gpu.device.cast::<IDXGIDevice>()?.GetAdapter()?.GetParent()?;
             let swapchain: IDXGISwapChain3 = factory.CreateSwapChainForHwnd(&gpu.device, window, &desc, None, None)?.cast()?;
             factory.MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES)?;
-            // One picture waits at most: every further one would be a
-            // refresh older when it is seen.  On the desktop nothing waits,
-            // the newer picture replaces the older.
-            swapchain.SetMaximumFrameLatency(if synced { 1 } else { BUFFERS - 1 })?;
+            // How many of them may wait is up to `present`.
+            swapchain.SetMaximumFrameLatency(DEEPEST)?;
             let room = OwnedHandle::from_raw_handle(swapchain.GetFrameLatencyWaitableObject().0);
-            Ok(Self { swapchain, size, room, has_room: false })
+            let watch = synced.then(|| Watch::new(gpu)).and_then(|made| {
+                made.inspect_err(|e| tracing::warn!("nobody can tell when pictures are ready ({e}); some may come late")).ok()
+            });
+            Ok(Self { swapchain, size, room, free: 0, watch })
         }
     }
 
@@ -125,7 +153,7 @@ impl Images {
 impl Surface {
     /// For a window that will be drawn to.
     pub fn new(synced: bool) -> Self {
-        Self { synced, images: None, handed: VecDeque::new(), way: Way::new(), reported_ns: 0 }
+        Self { synced, images: None, handed: VecDeque::new(), way: Way::new(), reported_ns: 0, counted: None }
     }
 
     /// Draw the panel's picture into the window.
@@ -146,14 +174,26 @@ impl Surface {
         painter.show(canvas, &target, images.size)
     }
 
-    /// Hand the picture over, without ever waiting.
-    pub fn present(&mut self, vsync: Vsync) -> std::result::Result<Shown, Refused> {
+    /// Hand the picture over, without ever waiting, if there are fewer than
+    /// `under_way` on their way.
+    pub fn present(&mut self, vsync: Vsync, under_way: u32) -> std::result::Result<Shown, Refused> {
         let Some(images) = &mut self.images else { return Ok(Shown::Busy) };
-        // SAFETY: the handle lives as long as `images`.  It counts the room
-        // in the queue, so it is looked at once per picture.
-        images.has_room = images.has_room || unsafe { WaitForSingleObject(HANDLE(images.room.as_raw_handle()), 0) } == WAIT_OBJECT_0;
-        if !images.has_room {
+        // SAFETY: the handle lives as long as `images`.
+        while images.free < DEEPEST && unsafe { WaitForSingleObject(HANDLE(images.room.as_raw_handle()), 0) } == WAIT_OBJECT_0 {
+            images.free += 1;
+        }
+        // Every picture that waits longer than it has to is a refresh older
+        // when it is seen.  On the desktop nothing waits, the newer picture
+        // replaces the older.
+        let most = if self.synced { under_way.min(DEEPEST) } else { DEEPEST };
+        if DEEPEST - images.free >= most {
             return Ok(Shown::Busy);
+        }
+        if let Some(watch) = &mut images.watch {
+            watch.number += 1;
+            // SAFETY: plain COM call on the thread that draws.  What is shown
+            // next is sent to the card together with this.
+            unsafe { watch.gpu.context.Signal(&watch.fence, watch.number)? };
         }
         // SAFETY: plain COM call on the thread that draws.
         let result = unsafe { images.swapchain.Present(u32::from(self.synced), DXGI_PRESENT_DO_NOT_WAIT) };
@@ -161,7 +201,10 @@ impl Surface {
             return Ok(Shown::Busy);
         }
         result.ok()?;
-        images.has_room = false;
+        images.free -= 1;
+        if let Some(watch) = &images.watch {
+            watch.stopwatch.start(watch.number);
+        }
         if self.synced {
             // SAFETY: plain COM call.  Without the number, nobody can tell
             // later whether this picture was late; the next one will do.
@@ -202,7 +245,22 @@ impl Surface {
                 late = self.way.took(planned_ns, vsync_ns.saturating_sub(since), period_ns);
             }
         }
-        Some(Feedback { vsync_ns: Some(vsync_ns), late, behind: self.way.usual() })
+        let counted = (report.SyncRefreshCount, report.PresentCount);
+        let repeated = self.counted.replace(counted).map(|last| repeated(last, counted));
+        let way_ns = images.watch.as_ref().and_then(|watch| watch.stopwatch.take());
+        Some(Feedback { vsync_ns: Some(vsync_ns), late, behind: self.way.usual(), way_ns, repeated, mistimed: u32::from(late) })
+    }
+}
+
+/// Refreshes between two reports that brought no new picture.  Both count the
+/// refreshes, and the pictures that were shown.
+fn repeated(last: (u32, u32), now: (u32, u32)) -> u32 {
+    let (refreshes, pictures) = (now.0.wrapping_sub(last.0), now.1.wrapping_sub(last.1));
+    // The counts start over when the display changes.
+    if refreshes < u32::MAX / 2 {
+        refreshes.saturating_sub(pictures)
+    } else {
+        0
     }
 }
 
@@ -224,20 +282,38 @@ mod tests {
         assert_eq!(way.usual(), 0);
         assert_eq!(judge(&mut way, &[1, 1, 1, 2, 1]), [false, false, false, true, false]);
         assert_eq!(way.usual(), 1);
-        // A direct way is noticed at once.
-        assert_eq!(judge(&mut way, &[0, 1]), [false, true]);
+        // A direct way is noticed as soon as a quarter of them took it.
+        assert_eq!(judge(&mut way, &[0, 0, 0, 1]), [false, false, false, true]);
         assert_eq!(way.usual(), 0);
         // So are pictures that appear a little early.
         assert!(!way.took(7 * PERIOD, 7 * PERIOD - 100_000, PERIOD));
     }
 
     #[test]
+    fn refreshes_without_a_new_picture_are_counted() {
+        assert_eq!(repeated((100, 7), (101, 8)), 0);
+        assert_eq!(repeated((100, 7), (103, 8)), 2);
+        assert_eq!(repeated((u32::MAX, 7), (1, 7)), 2);
+        assert_eq!(repeated((100, 7), (3, 1)), 0, "it was another display");
+    }
+
+    #[test]
+    fn a_picture_that_is_quicker_than_the_others_does_not_make_them_late() {
+        for seldom in [200, 80, 40, 10] {
+            let mut way = Way::new();
+            let delays: Vec<u64> = (1..=2000).map(|n| u64::from(n % seldom != 0)).collect();
+            assert!(!judge(&mut way, &delays).contains(&true), "one in {seldom}");
+            assert_eq!((way.usual(), judge(&mut way, &[2])), (1, vec![true]), "one in {seldom}");
+        }
+    }
+
+    #[test]
     fn a_way_that_stays_longer_becomes_the_usual_one() {
         let mut way = Way::new();
-        judge(&mut way, &[0; 3]);
+        judge(&mut way, &[0; JUDGED]);
         let late = judge(&mut way, &[2; JUDGED]);
-        assert!(late[..JUDGED - 1].iter().all(|l| *l));
-        assert!(!late[JUDGED - 1]);
+        let noticed = late.iter().position(|late| !late).expect("it becomes the usual one");
+        assert!((JUDGED / 2..JUDGED).contains(&noticed) && !late[noticed..].contains(&true), "{noticed}");
         assert_eq!(way.usual(), 2);
     }
 }

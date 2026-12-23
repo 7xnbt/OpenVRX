@@ -20,17 +20,27 @@ mod change;
 mod drawing;
 mod first_run;
 mod floor_search;
+mod headset_floor;
+#[cfg(feature = "pictures")]
+pub mod picture;
 mod quick;
 mod rectangle;
 mod rooms;
+mod stationary;
+mod turns;
+mod wizard;
 
 pub use change::{length_text, size_text, TOO_CLOSE_TO_CENTER};
 pub use drawing::{is_roomy, Drawing, Flaw, Step, Walls, ROOM_SCALE_M, SMALLEST_SIDE_M};
-pub use first_run::{heading_of, needs_setup, Ask, Asking, STATIONARY_SIZE_M};
+pub use first_run::{heading_of, headset_tracking, needs_setup, Ask, Asking, HeadsetTracking};
 pub use floor_search::{FloorFlaw, FloorSearch, FloorStep, Lying};
+pub use headset_floor::{Countdown, HeadsetFloor, HeadsetFloorStep};
 pub use quick::{BoundarySize, Crossing, LeavingWatch, HEADSET_ON_FLOOR_M, LEAVING_MARGIN_M};
 pub use rectangle::{largest_rectangle, Rectangle};
-pub use rooms::{Rooms, Universe};
+pub use rooms::{may_be_same_space, Rooms, Universe};
+pub use stationary::{circle, STATIONARY_RADII_M, STATIONARY_RADIUS_M};
+pub use turns::{set_up_there, Claim, SetupPlace, Told, Turns};
+pub use wizard::{Here, Method, Need, Said, Seen, SpaceKind, Stage, Warning, Wizard, SIDES_M};
 
 /// Which posture the user configured.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

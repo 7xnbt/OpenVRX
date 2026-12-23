@@ -14,8 +14,10 @@ use openvrx_client::{ClientError, ConnectOptions, RuntimeLink};
 use openvrx_config::RuntimeConfig;
 use openvrx_core::runtime::RuntimeState;
 use openvrx_ipc::protocol::{CameraStatus, Request, Response, RuntimeInfo};
+use openvrx_ipc::room::RoomStatus;
 use openvrx_ipc::status::{ApplicationEntry, CompositorStatus, RefreshTiming, SessionSummary};
-use openvrx_room_setup::RoomSetup;
+use openvrx_ipc::switching::WaitingStart;
+use openvrx_room_setup::{HeadsetTracking, RoomSetup, SetupPlace, Told};
 
 use crate::sound::{SoundControl, Wanted};
 use crate::state::{Device, Edit, Sound, SoundChange};
@@ -68,9 +70,10 @@ impl Topic {
             Topic::Applications if watch.open => 5.0,
             Topic::Refreshes if watch.open && watch.timing => 0.25,
             Topic::Room if watch.open && watch.room => 1.0,
-            // Whether a play area is set up decides whether the room page
-            // opens by itself (see `app::first_room`).
-            Topic::Room => 5.0,
+            // Whether a play area is set up, or somebody is at it on the PC,
+            // decides whether the room page opens by itself (see
+            // `app::first_room`), which waits four seconds.
+            Topic::Room => 2.0,
             Topic::Sound if watch.open => 1.0,
             Topic::Camera if watch.open => 1.0,
             Topic::Runtime if watch.open && watch.drivers => 2.0,
@@ -119,6 +122,8 @@ pub enum Order {
     /// just measured or on the room's, and whether something is wrong with
     /// it; without points it is over.
     RoomLine(Vec<[f32; 2]>, Option<f32>, bool),
+    /// Whether the room is being set up here.
+    RoomSetup(Told),
     /// Change the loudness.
     Sound(SoundChange),
     /// Show the headset's camera, or stop.
@@ -131,16 +136,18 @@ pub enum News {
     Config(Box<RuntimeConfig>, u64),
     /// The applications, or why there is no list.
     Applications(Result<Vec<ApplicationEntry>, String>),
-    /// The programs that run.
-    Sessions(Vec<SessionSummary>),
+    /// The programs that run, and what waits until one of them is gone.
+    Sessions(Vec<SessionSummary>, Option<WaitingStart>),
     /// The compositor.
     Compositor(CompositorStatus),
     /// New refreshes.
     Refreshes(Vec<RefreshTiming>),
     /// The devices.
     Devices(Vec<Device>),
-    /// The room.
-    Room(Box<RoomSetup>),
+    /// How the headset is tracked.
+    Tracking(HeadsetTracking),
+    /// The room, who sets it up, and where it belongs.
+    Room(Box<RoomSetup>, RoomStatus),
     /// The sound.
     Sound(Sound),
     /// The headset's camera.
@@ -350,8 +357,17 @@ impl Work {
             }
             Order::RoomLine(line, floor, wrong) => {
                 // Many a second; the page shows the line as well.
-                if let Err(problem) = self.request(Request::DrawRoom { line, floor, wrong }) {
+                if let Err(problem) = self.request(Request::DrawRoom { line, floor, wrong, by: Some(SetupPlace::Headset) }) {
                     tracing::warn!(problem, "the line that is drawn can't be shown on the floor");
+                }
+                Ok(())
+            }
+            Order::RoomSetup(Told { under_way, take_over }) => {
+                if take_over {
+                    self.refresh(Topic::Room);
+                }
+                if let Err(problem) = self.request(Request::SetUpRoom { by: SetupPlace::Headset, under_way, take_over }) {
+                    tracing::warn!(problem, "the PC doesn't know that the room is set up here");
                 }
                 Ok(())
             }
@@ -437,8 +453,11 @@ impl Work {
         };
         match answer {
             Ok(Response::Status { state: RuntimeState::Stopping, .. }) => self.tell(News::Ended),
-            Ok(Response::Sessions { sessions }) => self.tell(News::Sessions(sessions)),
-            Ok(Response::Devices { devices }) => self.tell(News::Devices(devices.iter().filter_map(Device::new).collect())),
+            Ok(Response::Sessions { sessions, waiting }) => self.tell(News::Sessions(sessions, waiting)),
+            Ok(Response::Devices { devices }) => {
+                self.tell(News::Tracking(openvrx_room_setup::headset_tracking(&devices)));
+                self.tell(News::Devices(devices.iter().filter_map(Device::new).collect()));
+            }
             Ok(Response::Compositor { status }) => self.tell(News::Compositor(status)),
             Ok(Response::Camera { status }) => self.tell(News::Camera(status)),
             Ok(Response::RuntimeInfo { info }) => self.tell(News::Runtime(Box::new(info))),
@@ -449,8 +468,8 @@ impl Work {
                     self.tell(News::Refreshes(refreshes));
                 }
             }
-            Ok(Response::RoomSetup { toml }) => match toml::from_str(&toml) {
-                Ok(room) => self.tell(News::Room(Box::new(room))),
+            Ok(Response::RoomSetup { toml, status }) => match toml::from_str(&toml) {
+                Ok(room) => self.tell(News::Room(Box::new(room), status)),
                 Err(error) => tracing::warn!(%error, "the room can't be read"),
             },
             Ok(_) => {}

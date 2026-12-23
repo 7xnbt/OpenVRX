@@ -44,6 +44,7 @@ windows-sys = { version = "0.59", features = [
 
 # For the example that shows which drivers would run with what is connected.
 [dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
 openvrx-hardware.workspace = true
 tracing-subscriber.workspace = true
 

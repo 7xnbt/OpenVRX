@@ -14,6 +14,8 @@ pub mod camera;
 pub mod ipd;
 pub mod compat;
 pub mod dashboard;
+pub mod frame_limit;
+pub mod games;
 pub mod headset;
 pub mod models;
 pub mod power;
@@ -27,6 +29,7 @@ use openvrx_core::logging;
 
 pub use camera::{CameraConfig, CameraEyes, CameraView};
 pub use dashboard::{Covers, DashboardLayout, OpensOn, RailButton, RailSide, TileSize};
+pub use games::GamesConfig;
 pub use ipd::IpdConfig;
 pub use headset::{BoundaryConfig, BoundaryStyle, DashboardColors, DashboardConfig, EnvironmentConfig, HexColor, OutputChoice};
 pub use models::DeviceModelsConfig;
@@ -64,6 +67,8 @@ pub struct RuntimeConfig {
     pub controllers: ControllerConfig,
     /// Standing in for SteamVR.
     pub compat: compat::CompatConfig,
+    /// The game that runs when another one starts.
+    pub games: GamesConfig,
     /// The headset's camera.
     pub camera: CameraConfig,
     /// The distance between the eyes the headset is drawn for.
@@ -95,9 +100,10 @@ pub struct CompositorConfig {
     /// Fraction of the headset's native field of view to render, 0.3..1.0.
     /// 1.0 is the full lenses; lower renders a narrower view for performance.
     pub field_of_view: f32,
-    /// Hold the headset to at most this many frames per second (0 = no cap,
-    /// run at the display's refresh rate).  A cap below the refresh rate lets
-    /// reprojection fill the gap for a heavy application.
+    /// Hold applications to this many frames per second (0 = no cap, a new
+    /// frame at every refresh).  Only whole parts of the refresh rate are
+    /// possible; [`frame_limit`] says which one a number stands for.  The last
+    /// frame, turned with the head, fills the refreshes in between.
     pub frame_rate_cap: f32,
     /// A program that stops drawing for a second fades out to the
     /// surroundings, as SteamVR's "Fade to grid on app hang".  Off, its last
@@ -198,6 +204,7 @@ impl Default for RuntimeConfig {
             power: PowerConfig::default(),
             controllers: ControllerConfig::default(),
             compat: compat::CompatConfig::default(),
+            games: GamesConfig::default(),
             camera: CameraConfig::default(),
             ipd: IpdConfig::default(),
             applications: BTreeMap::new(),
@@ -270,7 +277,8 @@ impl From<ConfigError> for openvrx_core::error::OpenVrXError {
 /// file is an error, never silently replaced, so corruption is visible.
 pub fn load(path: &Path) -> Result<RuntimeConfig, ConfigError> {
     if !path.exists() {
-        tracing::info!(path = %path.display(), "no configuration file; using defaults");
+        // The app looks every two seconds.
+        tracing::debug!(path = %path.display(), "no configuration file; using defaults");
         return Ok(RuntimeConfig::default());
     }
     let text = std::fs::read_to_string(path).map_err(|e| ConfigError::Io(e.to_string()))?;
@@ -287,6 +295,7 @@ pub fn parse(text: &str) -> Result<RuntimeConfig, ConfigError> {
         config.schema_version = 2;
     }
     headset::carry_over_old_mode(text, &mut config.dashboard);
+    config.boundary.update();
     config.validate()?;
     Ok(config)
 }

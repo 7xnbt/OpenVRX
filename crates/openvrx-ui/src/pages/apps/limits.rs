@@ -4,7 +4,7 @@ use egui::{RichText, Ui};
 use openvrx_brand::icons;
 use openvrx_brand::theme::{font, palette};
 use openvrx_brand::widgets::{self, Btn};
-use openvrx_config::ApplicationProfile;
+use openvrx_config::{frame_limit, ApplicationProfile};
 
 use crate::pages::display;
 
@@ -45,17 +45,13 @@ pub fn editor(ui: &mut Ui, profile: &mut ApplicationProfile, global: &openvrx_co
         ui.horizontal(|ui| {
             let mut on = profile.frame_rate_cap.is_some();
             if widgets::toggle(ui, &mut on).changed() {
-                // Starts from the global cap, or half rate where there is none.
-                let start = if global.frame_rate_cap > 0.0 { global.frame_rate_cap } else { display::cap_for(display::CapChoice::Half, 0.0, hz) };
-                profile.frame_rate_cap = on.then_some(start);
+                profile.frame_rate_cap = on.then_some(global.frame_rate_cap);
             }
             ui.label(RichText::new("Frame rate cap").color(p.text)).on_hover_text(display::FRAME_CAP_HELP);
             if let Some(cap) = profile.frame_rate_cap.as_mut() {
-                ui.vertical(|ui| {
-                    display::frame_cap_control(ui, cap, hz);
-                });
+                display::frame_cap_control(ui, "own-frame-cap", cap, hz);
             } else {
-                ui.label(RichText::new(format!("global ({})", display::cap_text(global.frame_rate_cap))).color(p.text_faint));
+                ui.label(RichText::new(format!("global: {}", frame_limit::name(frame_limit::refreshes_per_frame(global.frame_rate_cap, hz), hz))).color(p.text_faint));
             }
         });
         // Field of view.

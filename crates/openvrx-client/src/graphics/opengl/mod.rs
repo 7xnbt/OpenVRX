@@ -5,6 +5,7 @@
 //! textures, see [`Sharing`].  A driver that has neither is refused, as is
 //! Microsoft's software renderer.
 
+mod choice;
 mod context;
 mod copies;
 mod formats;
@@ -20,11 +21,10 @@ use std::sync::{Arc, Mutex, Weak};
 use openvrx_core::display::PixelRect;
 use openvrx_ipc::session::SwapchainRequest;
 
+use self::choice::Chosen;
 use self::context::{Context, Gl};
 use self::copies::Picture;
 use self::formats::to_opengl;
-use self::interop::Interop;
-use self::memory::MemoryObjects;
 use super::copying::{self, Texture};
 use super::{GraphicsDevice, Source, SourceInfo, SwapchainImages};
 use crate::connection::lock;
@@ -156,7 +156,7 @@ impl Image {
 /// [`Session::open_swapchain`]: crate::session::Session::open_swapchain
 pub struct OpenGl {
     context: Arc<Context>,
-    way: Box<dyn Way>,
+    way: Mutex<Chosen>,
     /// The swapchain images there are, by name.
     images: Mutex<HashMap<u32, Weak<Image>>>,
     /// Those that have been drawn into since the last signal.
@@ -182,21 +182,33 @@ impl OpenGl {
     /// Both must be live, and the context current on the calling thread or
     /// on none.
     pub unsafe fn new(device_context: *mut c_void, context: *mut c_void) -> Result<Self, ClientError> {
-        Self::open(Context::new(device_context, context, None)?)
+        Self::open(Context::new(device_context, context, None)?, true)
     }
 
     /// As [`OpenGl::new`], but only in this way.  `new` takes the best one the
-    /// driver has.
+    /// driver has, and the other one if that turns out not to work.
     ///
     /// # Safety
     /// As for [`OpenGl::new`].
     pub unsafe fn with_sharing(device_context: *mut c_void, context: *mut c_void, sharing: Sharing) -> Result<Self, ClientError> {
-        Self::open(Context::new(device_context, context, Some(sharing))?)
+        Self::open(Context::new(device_context, context, Some(sharing))?, false)
+    }
+
+    /// As [`OpenGl::new`] with a driver that promises memory objects and then
+    /// opens nothing with them.  For tests: nobody has such a driver at hand.
+    ///
+    /// # Safety
+    /// As for [`OpenGl::new`].
+    #[doc(hidden)]
+    pub unsafe fn with_empty_promises(device_context: *mut c_void, context: *mut c_void) -> Result<Self, ClientError> {
+        let context = Arc::new(Context::new(device_context, context, None)?);
+        let way = Chosen::empty_promise(&context, &context.enter()?)?;
+        Ok(Self { context, way: Mutex::new(way), images: Mutex::default(), changed: Changed::default() })
     }
 
     /// For the context that is current on the calling thread.
     pub fn current() -> Result<Self, ClientError> {
-        Self::open(Context::current()?)
+        Self::open(Context::current()?, true)
     }
 
     /// Whether the context is current on the calling thread.  OpenVR programs
@@ -206,20 +218,27 @@ impl OpenGl {
         self.context.is_current()
     }
 
-    /// How textures are shared.
+    /// How textures are shared.  It can only change while the fence or the
+    /// first swapchain is opened.
     pub fn sharing(&self) -> Sharing {
-        self.context.sharing
+        lock(&self.way).sharing()
     }
 
-    fn open(context: Context) -> Result<Self, ClientError> {
+    fn open(context: Context, may_change: bool) -> Result<Self, ClientError> {
         let context = Arc::new(context);
-        let gl = context.enter()?;
-        let way: Box<dyn Way> = match context.sharing {
-            Sharing::MemoryObjects => Box::new(MemoryObjects::new(&context, &gl)?),
-            Sharing::Interop => Box::new(Interop::new(&context, &gl)?),
-        };
-        drop(gl);
-        Ok(Self { context, way, images: Mutex::default(), changed: Changed::default() })
+        let way = Chosen::new(&context, &context.enter()?, may_change)?;
+        Ok(Self { context, way: Mutex::new(way), images: Mutex::default(), changed: Changed::default() })
+    }
+
+    /// The way in use.  Not to be held while OpenGL works: it is the
+    /// program's thread that calls, but nothing says that it's only one.
+    fn way(&self) -> Arc<dyn Way> {
+        lock(&self.way).way()
+    }
+
+    /// Whether a swapchain is open.
+    fn has_images(&self) -> bool {
+        lock(&self.images).values().any(|image| image.strong_count() > 0)
     }
 }
 
@@ -245,17 +264,18 @@ impl SwapchainImages for Images {
 
 impl GraphicsDevice for OpenGl {
     fn adapter_luid(&self) -> Option<u64> {
-        self.way.luid()
+        self.way().luid()
     }
 
     fn import_fence(&self, fence: OwnedHandle) -> Result<(), ClientError> {
-        self.way.open_fence(&self.context.enter()?, &fence)
+        let gl = self.context.enter()?;
+        lock(&self.way).open_fence(&self.context, &gl, fence)
     }
 
     fn signal(&self, value: u64) -> Result<(), ClientError> {
         let gl = self.context.enter()?;
         let changed = std::mem::take(&mut *lock(&self.changed));
-        self.way.signal(&gl, value, &changed).inspect_err(|_| {
+        self.way().signal(&gl, value, &changed).inspect_err(|_| {
             // The next signal has to make up for it: an image may be shown
             // for longer than one frame.
             changed.iter().for_each(|image| mark(&self.changed, image));
@@ -278,8 +298,19 @@ impl GraphicsDevice for OpenGl {
         let internal = to_opengl(request.format);
         let internal = internal.ok_or_else(|| refuse(format_args!("there is no internal format like DXGI_FORMAT {}", request.format)))?;
         let gl = self.context.enter()?;
-        let open = |image| self.way.open_image(&gl, image, request, internal).map(Arc::new);
-        let images = images.iter().map(open).collect::<Result<Vec<_>, _>>()?;
+        let open_all = |way: &dyn Way| {
+            let open = |image| way.open_image(&gl, image, request, internal).map(Arc::new);
+            images.iter().map(open).collect::<Result<Vec<_>, _>>()
+        };
+        let images = match open_all(&*self.way()) {
+            // Images of both kinds at once can't be signalled together.
+            Err(error) if !self.has_images() => {
+                lock(&self.way).change(&self.context, &gl, &error)?;
+                // Then it's the first way's problem that is worth telling.
+                open_all(&*self.way()).map_err(|_| error)?
+            }
+            other => other?,
+        };
         let mut known = lock(&self.images);
         known.retain(|_, image| image.strong_count() > 0);
         known.extend(images.iter().map(|image| (image.texture, Arc::downgrade(image))));

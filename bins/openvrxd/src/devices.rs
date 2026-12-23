@@ -9,9 +9,10 @@ use std::sync::{Arc, Mutex, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use openvrx_config::RuntimeConfig;
+use openvrx_config::{BaseStationPower, RuntimeConfig};
 use openvrx_core::events::RuntimeEvent;
 use openvrx_core::hardware::HardwareReport;
+use openvrx_core::processes::ProcessWatch;
 use openvrx_drivers::{steamvr_runs, DriverChoice, DriverHost, DriverState, HostEvent, HostOptions, Reason, Situation};
 use openvrx_hardware::{HardwareChange, HardwareWatcher, KnownDriver};
 use openvrx_ipc::NativeDriverSummary;
@@ -47,6 +48,8 @@ pub struct Devices {
     thread: Mutex<Option<JoinHandle<()>>>,
     /// Base stations, on while a headset of theirs is in use.
     pub(crate) stations: StationPower,
+    /// Puts them to rest while everything else ends.
+    resting: Mutex<Option<JoinHandle<()>>>,
 }
 
 /// Bring OpenVRX's own copy of SteamVR's drivers up to date with SteamVR,
@@ -151,13 +154,14 @@ impl Devices {
             inbox: Mutex::new(Some((inbox, events))),
             thread: Mutex::default(),
             stations: StationPower::new(),
+            resting: Mutex::default(),
         };
         devices.use_refresh_rate(config);
         devices.host.set_ipd_override(config.ipd.override_metres());
         devices.host.set_stick_deadzone(config.controllers.stick_deadzone);
         devices.host.set_tracking_filters(&config.tracking);
         devices.use_several(config);
-        devices.use_camera(config);
+        devices.offer_camera();
         Ok(devices)
     }
 
@@ -238,9 +242,6 @@ impl Devices {
         if old.tracking != new.tracking {
             self.host.set_tracking_filters(&new.tracking);
         }
-        if old.camera.enabled != new.camera.enabled {
-            self.use_camera(new);
-        }
         if old.drivers == new.drivers {
             return;
         }
@@ -273,12 +274,13 @@ impl Devices {
     }
 
     /// Drivers read whether the headset's camera may be used from SteamVR's
-    /// `camera/enableCamera`, which OpenVRX's camera setting stands in for:
-    /// the `lighthouse` driver keeps a camera it may not use from streaming.
-    /// That driver reads it when the headset starts, so a change counts from
-    /// the next start of the headset.
-    fn use_camera(&self, config: &RuntimeConfig) {
-        if let Err(error) = self.host.set_setting("camera", "enableCamera", config.camera.enabled.into()) {
+    /// `camera/enableCamera`.  The `lighthouse` driver does so once, when the
+    /// headset starts, and refuses everything from then on when it is off.  So
+    /// it is always on, and OpenVRX's own setting, which can change at any
+    /// time, decides alone: without it nothing ever starts the camera
+    /// ([`CameraFeed::wanted`](openvrx_core::camera::CameraFeed::wanted)).
+    fn offer_camera(&self) {
+        if let Err(error) = self.host.set_setting("camera", "enableCamera", true.into()) {
             tracing::warn!(%error, "drivers won't know whether the headset's camera may be used");
         }
     }
@@ -359,13 +361,20 @@ impl Devices {
         lock(&self.choices).iter().any(|choice| choice.name == name && choice.run)
     }
 
+    /// Begin to put the base stations to rest as the user chose.  It goes on
+    /// in the background until [`Self::end_with`].
+    pub fn begin_rest(&self, wanted: BaseStationPower) {
+        if self.real {
+            *lock(&self.resting) = self.stations.start_resting(wanted);
+        }
+    }
+
     /// Stop the drivers, asking them to turn their devices off or not
-    /// (SteamVR's "Turn off controllers when exiting SteamVR"), and put the
-    /// base stations to rest as the user chose.  The compositor must have
-    /// let go of the display.
+    /// (SteamVR's "Turn off controllers when exiting SteamVR"), and wait for
+    /// the base stations that [`Self::begin_rest`] told to rest.  The
+    /// compositor must have let go of the display.
     pub fn end_with(&self, power: &openvrx_config::PowerConfig) {
         let turn_off = power.turn_off_on_exit;
-        let resting = if self.real { self.stations.start_resting(power.base_stations) } else { None };
         // Nobody may hear of changes any more when the thread is gone.
         let watcher = lock(&self.watcher).take();
         drop(watcher);
@@ -381,6 +390,7 @@ impl Devices {
             // their devices to sleep.
             self.host.shutdown_to_restart();
         }
+        let resting = lock(&self.resting).take();
         if resting.is_some_and(|thread| thread.join().is_err()) {
             tracing::error!("putting the base stations to rest failed");
         }
@@ -389,6 +399,7 @@ impl Devices {
 
 /// The thread.
 fn work(daemon: &Weak<Daemon>, orders: &Receiver<Order>, events: &Receiver<HostEvent>) {
+    let mut programs = ProcessWatch::default();
     let mut steamvr = steamvr_runs();
     let mut looked = Instant::now();
     loop {
@@ -400,7 +411,8 @@ fn work(daemon: &Weak<Daemon>, orders: &Receiver<Order>, events: &Receiver<HostE
         let Some(daemon) = daemon.upgrade() else { return };
         if looked.elapsed() >= STEAMVR_INTERVAL {
             looked = Instant::now();
-            let runs = steamvr_runs();
+            // Listing the programs takes a game's time.
+            let runs = if programs.changed() { steamvr_runs() } else { steamvr };
             choose |= runs != steamvr;
             steamvr = runs;
         }

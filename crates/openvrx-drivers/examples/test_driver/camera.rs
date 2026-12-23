@@ -5,10 +5,12 @@
 //! writes them into the block queue `/test/camera/raw_frames` instead, as
 //! Oasis does, and only while the queue has a reader.  `empty` hands over
 //! pictures without pixels until a test asks for `camera-pixels`, and `silent`
-//! none at all until a test asks for `camera-empty`.  `lighthouse`
+//! none at all until a test asks for `camera-empty`.  `stuck` hands none over
+//! either, until it is stopped and started again.  `lighthouse`
 //! hands them over like `rgb24`, but only if the settings allow it the way they
 //! have to for SteamVR's `lighthouse` driver (`driver_lighthouse/
-//! trackedCamera`, which nothing but SteamVR's built-in defaults set).
+//! trackedCamera`, which nothing but SteamVR's built-in defaults set).  Cameras
+//! that behave like that driver's own are in [`crate::headset_camera`].
 
 use std::ffi::c_void;
 use std::ptr::null;
@@ -29,11 +31,14 @@ static QUEUE: AtomicU64 = AtomicU64::new(0);
 static EMPTY: AtomicBool = AtomicBool::new(false);
 /// Whether no pictures are handed over.
 static SILENT: AtomicBool = AtomicBool::new(false);
+/// Whether a stream that was stopped works again when it is started.
+static STUCK: AtomicBool = AtomicBool::new(false);
 static SEQUENCE: AtomicU32 = AtomicU32::new(0);
 /// What the host asked for, since a test last asked.
 static CALLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-fn called(text: String) {
+/// Note what the host asked for.
+pub fn called(text: String) {
     lock(&CALLS).push(text);
 }
 
@@ -101,6 +106,12 @@ pub fn without_pixels() -> *mut c_void {
 pub fn silent() -> *mut c_void {
     SILENT.store(true, Ordering::SeqCst);
     component()
+}
+
+/// The interface, handing over nothing until the stream was started again.
+pub fn stuck() -> *mut c_void {
+    STUCK.store(true, Ordering::SeqCst);
+    silent()
 }
 
 /// From now on there are pictures, but without pixels.
@@ -210,6 +221,9 @@ unsafe extern "system" fn start_video_stream(_: Object) -> u8 {
 unsafe extern "system" fn stop_video_stream(_: Object) {
     called("stop".into());
     STREAMING.store(false, Ordering::SeqCst);
+    if STUCK.load(Ordering::SeqCst) {
+        SILENT.store(false, Ordering::SeqCst);
+    }
 }
 
 unsafe extern "system" fn is_video_stream_active(_: Object, paused: *mut u8, elapsed: *mut f32) -> u8 {
@@ -292,8 +306,7 @@ unsafe extern "system" fn get_camera_frame_bounds(_: Object, _: i32, _: *mut u32
     0
 }
 
-/// Each camera is 2 × 2 pixels; it sees one to each side and half up and
-/// down.
+/// Each camera is 2 × 2 pixels; it sees one to each side, up and down.
 unsafe extern "system" fn get_camera_intrinsics(
     _: Object,
     camera: u32,
@@ -306,7 +319,7 @@ unsafe extern "system" fn get_camera_intrinsics(
     if camera > 1 {
         return 0;
     }
-    focal.write([1.0, 2.0]);
+    focal.write([1.0, 1.0]);
     center.write([1.0, 1.0]);
     kind.write(0);
     1

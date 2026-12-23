@@ -1,5 +1,5 @@
-//! The surroundings: the drawn place, pictures of all directions, and the
-//! six squares of a cube.
+//! The surroundings: plain colours, pictures of all directions, and the six
+//! squares of a cube.
 
 use std::f32::consts::{FRAC_PI_2, PI};
 
@@ -9,19 +9,18 @@ use openvrx_ipc::shared::Placement;
 use super::bench::{byte, close, facing, light, Bench};
 use crate::renderer::picture::{Backdrop, PlaceColors, Sampled, Surroundings};
 
-/// The stock colours of the settings.
+/// Colours of a day, which are easy to tell apart.
 fn colors() -> PlaceColors {
     let color = |r, g, b| [light(r), light(g), light(b)];
     PlaceColors {
-        sky: color(0xAC, 0xD1, 0xE9),
-        horizon: color(0xF5, 0xFA, 0xFA),
+        horizon: color(0xAC, 0xD1, 0xE9),
         ground: color(0xE8, 0xD0, 0xA9),
         grid: color(0x6D, 0x92, 0x9B),
     }
 }
 
 fn place(backdrop: Backdrop) -> Surroundings {
-    Surroundings { backdrop, origin: Placement::new(Vec3::new(0.0, -1.7, 0.0), Quat::IDENTITY), brightness: 1.0, seconds: 0.0 }
+    Surroundings { backdrop, origin: Placement::new(Vec3::new(0.0, -1.7, 0.0), Quat::IDENTITY), brightness: 1.0 }
 }
 
 fn surrounded(backdrop: Backdrop) -> Bench {
@@ -41,22 +40,25 @@ fn nothing_but_a_colour_is_exactly_that_colour() {
 }
 
 #[test]
-fn the_drawn_place_has_a_blue_sky_and_warm_ground() {
-    let mut bench = surrounded(Backdrop::Drawn { colors: colors(), grid: true, dunes: true });
-    bench.look(facing(0.9, 0.6));
-    let up = bench.draw()[0].at(100, 20);
-    assert!(up[2] > up[0] + 15, "the sky is {up:?}");
-    bench.look(facing(0.9, -0.9));
-    let down = bench.draw()[0].at(100, 150);
-    assert!(down[0] > down[2] + 25, "the ground is {down:?}");
-    // Calm: no pixel is black, or burnt out below the sun.
-    for yaw in [0.0, 1.5, 3.0, 4.5] {
-        bench.look(facing(yaw, 0.0));
+fn without_a_picture_there_are_the_chosen_colours_and_nothing_else() {
+    let mut bench = surrounded(Backdrop::Floor { colors: colors(), grid: false });
+    // The horizon's colour everywhere above it, whichever way one looks.
+    for (yaw, pitch) in [(0.0, 0.9), (0.9, 1.4), (3.0, 0.9), (4.5, 1.1)] {
+        bench.look(facing(yaw, pitch));
         let [eye, _] = bench.draw();
-        for (x, y) in (0..200).step_by(7).flat_map(|x| (0..200).step_by(5).map(move |y| (x, y))) {
-            let c = eye.at(x, y);
-            assert!(c.iter().all(|v| *v > 60), "{c:?} at {x}, {y}, looking at {yaw}");
+        for (x, y) in [(3, 3), (100, 100), (196, 3)] {
+            close(eye.at(x, y), [0xAC, 0xD1, 0xE9], 2);
         }
+    }
+    // The ground's at one's feet.
+    bench.look(facing(0.9, -FRAC_PI_2));
+    close(bench.draw()[0].at(100, 100), [0xE8, 0xD0, 0xA9], 4);
+    // They blend where they meet: the reds are 60 apart, and even in these
+    // rows, which are half a degree each, it takes several of them.
+    bench.look(facing(0.9, 0.0));
+    let [eye, _] = bench.draw();
+    for y in 1..200 {
+        close(eye.at(100, y), eye.at(100, y - 1), 20);
     }
 }
 
@@ -67,7 +69,7 @@ fn the_grid_is_on_the_rooms_floor() {
     // that is really there.
     for height in [1.0f32, 1.8] {
         let seen = |grid| {
-            let mut bench = surrounded(Backdrop::Drawn { colors: colors(), grid, dunes: false });
+            let mut bench = surrounded(Backdrop::Floor { colors: colors(), grid });
             bench.picture.surroundings.as_mut().expect("surroundings").origin = Placement::new(Vec3::new(5.0, -height, 2.0), Quat::IDENTITY);
             bench.look(Placement::new(Vec3::new(5.0, 0.0, 2.0), Quat::from_rotation_x(-FRAC_PI_2)));
             bench.draw().into_iter().next().expect("the left eye")

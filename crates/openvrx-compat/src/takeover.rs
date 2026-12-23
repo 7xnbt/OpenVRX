@@ -97,6 +97,12 @@ impl Takeover {
         &self.state
     }
 
+    /// For tests of other things: leave alone what crashed parts left behind.
+    #[cfg(test)]
+    pub(crate) fn others_are_fine(&mut self) {
+        self.looked_after_others = true;
+    }
+
     /// Let go now.  Returns what became of the registration when this was
     /// the last part that held it.
     pub fn release(&mut self) -> Result<Option<Restored>, String> {

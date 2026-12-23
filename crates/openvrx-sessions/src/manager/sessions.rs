@@ -18,9 +18,9 @@ use openvrx_ipc::shared::{NamedEvent, SessionBlock, SessionState, SharedBlock};
 use openvrx_ipc::status::SessionSummary;
 
 use super::limits::{limits_by_any_key, renew_limits, shared_limits};
-use super::{refuse, Answer, ApiError, Inner, SessionManager};
+use super::{closing, refuse, Answer, ApiError, Inner, SessionManager};
 use crate::lock;
-use crate::process::ClientProcess;
+use crate::process::{ClientProcess, RunningProcess};
 
 /// Swapchains a program may have at once.  Far more than any needs, but it
 /// ends a program that leaks them before the PC is out of video memory.
@@ -37,6 +37,9 @@ pub(super) struct Session {
     pub(super) request: SessionRequest,
     pub(super) pid: u32,
     process: Arc<ClientProcess>,
+    /// The same process to watch and to end; `None` when Windows doesn't let
+    /// this one look at it.
+    pub(super) running: Option<Arc<RunningProcess>>,
     pub(super) block: Arc<SharedBlock<SessionBlock>>,
     /// Named events last as long as somebody has them open, and a program
     /// that draws nothing has no compositor that would.
@@ -56,6 +59,13 @@ pub(super) fn stop(session: &mut Session) {
     session.stopping = true;
     session.block.quit.store(1, Ordering::Release);
     session.block.state.store(SessionState::Stopping as u32, Ordering::Release);
+}
+
+/// Take back that a program is asked to quit.  Its state follows with the
+/// next [`SessionManager::update_states`].
+pub(super) fn go_on(session: &mut Session) {
+    session.stopping = false;
+    session.block.quit.store(0, Ordering::Release);
 }
 
 /// Which program draws the world, and how far it is.
@@ -110,6 +120,9 @@ impl SessionManager {
         block.publish();
 
         let process = Arc::new(ClientProcess::open(pid));
+        // While its connection waits for the answer, nobody else can have the
+        // number.
+        let running = RunningProcess::open(pid).map(Arc::new);
         let fence = match &compositor {
             Some(compositor) => {
                 let setup = SessionSetup {
@@ -140,20 +153,13 @@ impl SessionManager {
         let application = client.kind == ClientKind::Application;
         let scene_changed = {
             let mut inner = lock(&self.inner);
-            if request.kind == AppKind::Scene {
-                // A program may close one session and open the next without
-                // ending; asking it to quit would end both.
-                for other in inner.sessions.values_mut().filter(|s| s.request.kind == AppKind::Scene && s.pid != pid && !s.stopping) {
-                    tracing::info!(app = other.request.name, "another program takes over; asking this one to quit");
-                    stop(other);
-                }
-            }
-            let session = Session {
+            let mut session = Session {
                 connection: client.connection,
                 trusted: client.kind != ClientKind::Application,
                 request,
                 pid,
                 process,
+                running,
                 block,
                 _events: [frame_event, image_event],
                 stopping: false,
@@ -161,6 +167,8 @@ impl SessionManager {
                 keyboard_text: String::new(),
                 keyboard_place: None,
             };
+            // Another game may be on its way.
+            closing::keep_out(&mut inner, id, &mut session);
             inner.by_connection.insert(session.connection, id);
             inner.sessions.insert(id, session);
             self.choose_scene(&mut inner)
@@ -168,6 +176,7 @@ impl SessionManager {
         if let (Some(scene), Some(compositor)) = (scene_changed, compositor) {
             compositor.show_scene(scene);
         }
+        self.displace_others(id);
         self.announce_process(events::PROCESS_CONNECTED, pid, 0);
         if application {
             self.runtime.events().publish(RuntimeEvent::ApplicationLaunched { app_key, pid: Some(pid) });
@@ -222,7 +231,7 @@ impl SessionManager {
 
     /// Pick the program that draws the world, and return it if it is another
     /// one than before.
-    fn choose_scene(&self, inner: &mut Inner) -> Option<Option<u32>> {
+    pub(super) fn choose_scene(&self, inner: &mut Inner) -> Option<Option<u32>> {
         let newest = inner.sessions.iter().rev().find(|(_, s)| s.request.kind == AppKind::Scene && !s.stopping).map(|(id, _)| *id);
         if newest == inner.scene {
             return None;
@@ -242,6 +251,14 @@ impl SessionManager {
     /// OpenVRX's own programs, such as its dashboard, are left out.
     pub fn application_sessions(&self) -> Vec<SessionSummary> {
         self.summaries(|session| !session.trusted)
+    }
+
+    /// What the program on a connection says it is, and its key; `None` while
+    /// it has no session.
+    pub fn program_on(&self, connection: u64) -> Option<(AppKind, String)> {
+        let inner = lock(&self.inner);
+        let session = inner.sessions.get(inner.by_connection.get(&connection)?)?;
+        Some((session.request.kind, session.request.app_key.clone()))
     }
 
     fn summaries(&self, shown: impl Fn(&Session) -> bool) -> Vec<SessionSummary> {
@@ -273,6 +290,7 @@ impl SessionManager {
     /// Ask a program to quit.
     pub fn quit_session(&self, session: u32) -> Result<(), String> {
         let mut inner = lock(&self.inner);
+        closing::note_asked(&mut inner, session);
         let record = inner.sessions.get_mut(&session).ok_or_else(|| format!("there is no session {session}"))?;
         tracing::info!(session, app = record.request.name, "asking a program to quit");
         stop(record);
@@ -283,6 +301,7 @@ impl SessionManager {
     /// are.
     pub fn quit_all(&self) -> usize {
         let mut inner = lock(&self.inner);
+        closing::leave_all_alone(&mut inner);
         inner.sessions.values_mut().for_each(stop);
         inner.sessions.len()
     }

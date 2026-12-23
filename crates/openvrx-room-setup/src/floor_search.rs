@@ -197,10 +197,14 @@ impl FloorSearch {
                 }
                 continue;
             }
-            best = best.max((rested / needed) as f32);
+            let surely = below.is_some_and(|below| below >= SURELY);
+            // One that has been on a table all the time is no progress.
+            if surely || followed.moved {
+                best = best.max((rested / needed) as f32);
+            }
             let Some((height, _)) = followed.calibrator.estimate().filter(|_| ready && !others().any(Followed::is_sinking)) else { continue };
             let lying = Lying { device: *device, place: Vec3::new(followed.place.x, height, followed.place.z), below_head: below };
-            if below.is_some_and(|below| below >= SURELY) {
+            if surely {
                 return FloorStep::Found(lying);
             }
             if followed.moved || now - start > ASK_AFTER {

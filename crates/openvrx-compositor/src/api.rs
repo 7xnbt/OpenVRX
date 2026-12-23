@@ -210,6 +210,12 @@ pub trait CompositorApi: Send + Sync {
     /// is no working graphics device.
     fn adapter_luid(&self) -> Option<u64>;
 
+    /// The formats of [`openvrx_ipc::formats::FORMATS`] that the adapter
+    /// shares with programs.  Empty while nobody knows.
+    fn shareable_formats(&self) -> Vec<u32> {
+        Vec::new()
+    }
+
     /// What it is doing.
     fn status(&self) -> CompositorStatus;
 

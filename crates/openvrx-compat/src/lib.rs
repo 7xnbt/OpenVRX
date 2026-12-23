@@ -15,6 +15,13 @@
 //!   `start.rs`); [`CompatWatcher`] leaves the file that allows or forbids
 //!   that, as the user set it.
 //! * [`steamvr`] tells whether SteamVR runs and closes it when the user asks.
+//! * [`StartGuard`] keeps SteamVR from starting while the app is open, or a
+//!   game, or an overlay that the user opened, uses the runtime.  Apart from
+//!   programs that use SteamVR's library, Steam itself starts it: it listens
+//!   for controllers that are turned on ("watchdog_controller" in SteamVR's
+//!   logs), which also happens when a game uses OpenVRX.  A runtime that
+//!   nobody uses makes way for a SteamVR that starts
+//!   ([`CompatEvent::SteamVrInstead`]).
 //! * [`openxr`] makes OpenVRX the OpenXR runtime, which needs administrator
 //!   rights and therefore a button.
 //!
@@ -29,6 +36,7 @@
 
 #![cfg(windows)]
 
+mod guard;
 mod holders;
 mod lock;
 pub mod openxr;
@@ -38,10 +46,11 @@ pub mod steamvr;
 mod takeover;
 mod watcher;
 
+pub use guard::{StartGuard, START_PROGRAMS};
 pub use holders::{Holder, Role};
 pub use place::{data_folder, may_register, openxr_data_folder, runtime_files, same_folder};
 pub use takeover::{registration, repair, Registration, Takeover, TakeoverState};
-pub use watcher::{CompatEvent, CompatWatcher, PACE};
+pub use watcher::{CompatEvent, CompatWatcher, PACE, REFUSED};
 
 /// The word that makes `openvrx.exe` run [`command`].
 pub const MODE: &str = "compat";

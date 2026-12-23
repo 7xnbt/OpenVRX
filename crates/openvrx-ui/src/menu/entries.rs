@@ -43,6 +43,7 @@ pub(super) fn main_menu(env: &MenuEnv<'_>) -> Vec<Entry> {
         Entry::when(tracked, NO_HEADSET, icons::CROSSHAIR, "Recenter", AppAction::Send(Command::ResetSeated)),
         Entry::Sep,
         Entry::item(icons::EYE, "Display VR view", AppAction::Open(WindowKind::VrView)),
+        Entry::item(icons::VIDEO_CAMERA, "Show headset camera", AppAction::Open(WindowKind::Camera)),
         Entry::checked(icons::CHART_LINE, "Display performance graph", graph, AppAction::ShowStatusGraph(!graph)),
         Entry::Sep,
         Entry::Sub {
@@ -135,6 +136,7 @@ pub(super) fn device_menu(env: &MenuEnv<'_>, id: u32) -> Vec<Entry> {
         DeviceClass::HeadMountedDisplay => vec![
             Entry::missing(icons::HAND_FIST, "Knock knock", "OpenVRX can't play sounds in the headset yet."),
             Entry::item(icons::EYE, "Display VR view", AppAction::Open(WindowKind::VrView)),
+            Entry::item(icons::VIDEO_CAMERA, "Show headset camera", AppAction::Open(WindowKind::Camera)),
             Entry::when(dev.pose.result.is_valid(), NO_HEADSET, icons::CROSSHAIR, "Recenter", AppAction::Send(Command::ResetSeated)),
             Entry::item(icons::MONITOR, "Video settings", AppAction::Navigate(Page::Video)),
             details,

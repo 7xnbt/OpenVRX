@@ -91,6 +91,8 @@ impl Drop for AudioService {
 
 struct Worker {
     memory: PathBuf,
+    /// What the file says, unless it couldn't be written.
+    remembered: Option<Switched>,
     endpoints: Box<dyn Endpoints>,
     router: Router,
     wanted: Wanted,
@@ -107,6 +109,7 @@ impl Worker {
         let router = Router::resume(read_memory(&memory));
         Self {
             memory,
+            remembered: None,
             endpoints,
             router,
             wanted: Wanted::default(),
@@ -165,8 +168,11 @@ impl Worker {
         self.remember();
     }
 
-    fn remember(&self) {
+    fn remember(&mut self) {
         let switched = self.router.switched();
+        if self.remembered.as_ref() == Some(switched) {
+            return;
+        }
         let result = if switched.is_empty() {
             match std::fs::remove_file(&self.memory) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
@@ -175,8 +181,9 @@ impl Worker {
         } else {
             toml::to_string(switched).map_err(std::io::Error::other).and_then(|text| std::fs::write(&self.memory, text))
         };
-        if let Err(error) = result {
-            tracing::warn!(%error, path = %self.memory.display(), "can't remember the switched sound devices");
+        match result {
+            Ok(()) => self.remembered = Some(switched.clone()),
+            Err(error) => tracing::warn!(%error, path = %self.memory.display(), "can't remember the switched sound devices"),
         }
     }
 
@@ -319,6 +326,21 @@ mod tests {
         assert!(memory.exists(), "remembered while switched");
         service.end();
         assert_eq!(pc.lock().unwrap().default_of(Flow::Playback), Some("{speakers}"));
+        assert!(!memory.exists());
+    }
+
+    #[test]
+    fn the_memory_is_only_written_when_something_was_switched() {
+        let pc = pc();
+        let memory = memory("calm");
+        let mut worker = Worker::new(memory.clone(), Box::new(Shared(Arc::clone(&pc))), false);
+        worker.wanted = headset();
+        worker.step();
+        assert!(memory.exists());
+        std::fs::write(&memory, "as it was").unwrap();
+        worker.step();
+        assert_eq!(std::fs::read_to_string(&memory).unwrap(), "as it was", "nothing was switched since");
+        worker.finish();
         assert!(!memory.exists());
     }
 

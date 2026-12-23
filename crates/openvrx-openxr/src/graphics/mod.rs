@@ -94,6 +94,14 @@ impl Graphics {
         Err(Failure::new(XrResult::ERROR_GRAPHICS_DEVICE_INVALID, text))
     }
 
+    /// The formats a swapchain can have, in the API's own numbers: those that
+    /// the program's API opens and the compositor's graphics card shares.
+    pub fn formats(&self, instance: &Instance) -> Vec<i64> {
+        let shared = instance.display().map(|display| display.formats.clone()).unwrap_or_default();
+        let is_shared = |native: &i64| shared.is_empty() || self.device.format_of(*native).is_some_and(|format| shared.contains(&format));
+        self.device.formats().into_iter().filter(is_shared).collect()
+    }
+
     /// The images of a swapchain, as the program's API names them.
     ///
     /// # Safety

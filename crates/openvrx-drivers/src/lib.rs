@@ -89,6 +89,7 @@ mod display;
 mod driver;
 mod driver_host;
 mod filters;
+mod gaps;
 mod hands;
 pub mod find;
 mod interfaces;

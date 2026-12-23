@@ -48,13 +48,19 @@ impl DashboardProcess {
         let thread = std::thread::Builder::new().name("dashboard".into()).spawn(move || look_after(&program, &stopped, &failed))?;
         Ok(Self { stop, thread: Some(thread) })
     }
+
+    /// The runtime ends: the dashboard sees that and leaves, which is no
+    /// failure, and it isn't started again.  Doesn't wait for it.
+    pub fn let_go(&self) {
+        // The thread may have ended already.
+        let _ = self.stop.send(());
+    }
 }
 
 impl Drop for DashboardProcess {
-    /// It sees that the runtime ends, and leaves; this makes sure of it.
+    /// Makes sure that it has left.
     fn drop(&mut self) {
-        // The thread may have ended already.
-        let _ = self.stop.send(());
+        self.let_go();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -183,6 +189,30 @@ mod tests {
         assert!(text.contains('7'), "{text}");
         drop(dashboard);
         assert!(failures.recv().is_err(), "told once");
+    }
+
+    #[test]
+    fn one_that_leaves_with_the_runtime_is_not_started_again() {
+        let folder = std::env::temp_dir().join(format!("openvrxd-dashboard-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let starts = folder.join("starts.txt");
+        let starts_so_far = || std::fs::read_to_string(&starts).unwrap_or_default().lines().count();
+        let (sender, failures) = mpsc::channel();
+        // It leaves by itself a second after its start.
+        let line = format!("echo started>>{}& ping -n 2 127.0.0.1 >nul", starts.display());
+        let dashboard = DashboardProcess::start(program(&line), move |text| sender.send(text).unwrap()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while starts_so_far() == 0 {
+            assert!(Instant::now() < deadline, "it doesn't start");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        dashboard.let_go();
+        // The runtime still waits for other programs meanwhile.
+        std::thread::sleep(Duration::from_secs(4));
+        assert_eq!(starts_so_far(), 1);
+        drop(dashboard);
+        assert!(failures.recv().is_err(), "that was no failure");
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

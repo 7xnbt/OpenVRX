@@ -10,14 +10,14 @@ use std::f32::consts::{PI, TAU};
 use std::sync::Arc;
 
 use glam::{Quat, Vec3};
-use openvrx_core::display::Fov;
+use openvrx_core::display::{DisplayGeometry, Fov};
 use openvrx_ipc::shared::{
     FrameSubmission, ImageRef, Layer, LayerView, Placement, LAYER_BLEND, LAYER_CUBE, LAYER_CYLINDER, LAYER_EQUIRECT, LAYER_FLIPPED, LAYER_GAMMA,
     LAYER_HEAD_LOCKED, LAYER_PROJECTION, LAYER_QUAD, LAYER_UNPREMULTIPLIED,
 };
 
 use super::images::Views;
-use super::picture::{Drawn, EyeView, Look, Sampled, Shape};
+use super::picture::{Drawn, Look, Sampled, Shape};
 
 /// Positions and sizes beyond this many metres are mistakes.
 const FARTHEST: f32 = 1e6;
@@ -172,10 +172,30 @@ impl Frame {
         Ok(())
     }
 
+    /// Where the head was in what the program drew, if it drew what both eyes
+    /// see of the room.
+    pub fn head(&self, geometry: &DisplayGeometry) -> Option<Placement> {
+        let head = |eye: usize| {
+            self.layers.iter().find_map(|layer| match layer.shape {
+                Shape::View { drawn_for, .. } if layer.base == Base::Room && layer.eye == Some(eye) => {
+                    Some(drawn_for.then(&Placement::from_rows(&geometry.camera(eye).eye_to_head).inverse()))
+                }
+                _ => None,
+            })
+        };
+        let (left, right) = (head(0)?, head(1)?);
+        // They only differ when the program took another distance between the
+        // eyes than the headset's.
+        let head = Placement::new((left.translation() + right.translation()) / 2.0, left.rotation());
+        head.is_finite().then_some(head)
+    }
+
     /// Write down what the eyes see of it now.  Without `turned`, images of
     /// whole views are shown as they were drawn, whatever the head has done
-    /// since.
-    pub fn place(&self, head: &Placement, eyes: &[EyeView; 2], turned: bool, into: &mut Vec<Drawn>) {
+    /// since.  `cameras`: where programs would draw the eyes' views from now,
+    /// which isn't how the eyes are turned in every headset
+    /// ([`DisplayGeometry::camera`]).
+    pub fn place(&self, head: &Placement, cameras: &[Placement; 2], turned: bool, into: &mut Vec<Drawn>) {
         into.extend(self.layers.iter().map(|layer| {
             let at = |placement: Placement| match layer.base {
                 Base::Room => placement,
@@ -185,7 +205,7 @@ impl Frame {
             let shape = match layer.shape {
                 Shape::View { fov, drawn_for } => {
                     let eye = layer.eye.unwrap_or(0).min(1);
-                    Shape::View { fov, drawn_for: if turned { at(drawn_for) } else { eyes[eye].pose } }
+                    Shape::View { fov, drawn_for: if turned { at(drawn_for) } else { cameras[eye] } }
                 }
                 Shape::Panel { placement, size, bend, tilt } => Shape::Panel { placement: at(placement), size, bend, tilt },
                 Shape::Sphere { placement, radius, across, upper, lower } => {
@@ -223,6 +243,7 @@ mod tests {
     use crate::gpu::{AdapterChoice, Gpu};
     use crate::renderer::images::Chain;
     use openvrx_ipc::session::SwapchainRequest;
+    use crate::renderer::paint::tests::bench::display;
 
     const FOV: [f32; 4] = [-1.0, 1.0, 1.0, -1.0];
 
@@ -252,8 +273,7 @@ mod tests {
 
     fn place(frame: &Frame, head: Placement, turned: bool) -> Vec<Drawn> {
         let mut drawn = Vec::new();
-        let fov = Fov { left: FOV[0], right: FOV[1], up: FOV[2], down: FOV[3] };
-        frame.place(&head, &[EyeView { pose: head, fov }; 2], turned, &mut drawn);
+        frame.place(&head, &[head; 2], turned, &mut drawn);
         drawn
     }
 
@@ -334,6 +354,32 @@ mod tests {
         };
         assert_eq!(drawn_for(true), Placement::default());
         assert_eq!(drawn_for(false), head);
+    }
+
+    #[test]
+    fn a_frame_tells_where_the_head_was() {
+        let views = views();
+        let mut geometry = display();
+        for (eye, side) in geometry.eyes.iter_mut().zip([-1.0, 1.0]) {
+            eye.eye_to_head = Placement::new(Vec3::new(side * 0.032, 0.0, 0.015), Quat::from_rotation_y(side * -0.09)).rows();
+        }
+        let head = Placement::new(Vec3::new(0.3, 1.6, -0.2), Quat::from_rotation_y(0.4) * Quat::from_rotation_x(-0.2));
+        for straight_cameras in [false, true] {
+            geometry.straight_cameras = straight_cameras;
+            let mut both = layer(LAYER_PROJECTION);
+            for (eye, view) in both.views.iter_mut().enumerate() {
+                view.pose = head.then(&Placement::from_rows(&geometry.camera(eye).eye_to_head));
+            }
+            let (frame, _) = check(&views, &[layer(LAYER_QUAD), both]);
+            let found = frame.head(&geometry).expect("both eyes were drawn");
+            assert!(found.translation().abs_diff_eq(head.translation(), 1e-5), "{found:?}");
+            assert!(found.rotation().angle_between(head.rotation()) < 1e-3, "{found:?}");
+            // What moves with the head says nothing about where it was.
+            let (locked, _) = check(&views, &[Layer { flags: LAYER_HEAD_LOCKED, ..both }]);
+            assert_eq!(locked.head(&geometry), None);
+        }
+        let (panels, _) = check(&views, &[layer(LAYER_QUAD)]);
+        assert_eq!(panels.head(&geometry), None);
     }
 
     #[test]

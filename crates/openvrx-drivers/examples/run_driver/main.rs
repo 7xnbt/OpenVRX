@@ -29,14 +29,15 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::mpsc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use openvrx_core::components::{ComponentKind, HapticEvent};
+use openvrx_core::components::{Component, ComponentKind, HapticEvent};
 use openvrx_core::display::{DistortionGrid, HeadsetDisplay, HeadsetOutput, SwapTextureDesc};
 use openvrx_core::properties::{tag, PropertyValue};
-use openvrx_core::registry::DeviceEntry;
-use openvrx_core::Runtime;
+use openvrx_core::registry::{DeviceEntry, DeviceObserver};
+use openvrx_core::time::{SystemClock, TimeSource};
+use openvrx_core::{Pose, Runtime};
 use openvrx_drivers::{DriverHost, DriverState, HostEvent, HostOptions, SettingValue, Situation};
 use openvrx_hardware::{HardwareError, HardwareWatcher, KnownDriver};
 
@@ -202,7 +203,9 @@ fn watch(
     runtime.add_provider(Arc::clone(&provider));
     println!("[{:6.3}] start() returned after {:.3} s", begin.elapsed().as_secs_f32(), start.elapsed().as_secs_f32());
 
-    let mut watch = Watch { begin, devices: HashMap::new() };
+    let ages = Arc::new(Ages::default());
+    runtime.registry().set_observer(Some(Arc::clone(&ages) as Arc<dyn DeviceObserver>));
+    let mut watch = Watch { begin, devices: HashMap::new(), ages };
     let mut next_report = Instant::now();
     let mut asked = false;
     let end = start + Duration::from_secs_f32(arguments.seconds);
@@ -250,10 +253,32 @@ fn watch(
     Ok(())
 }
 
+/// How far the moment a driver gives a pose is from when it hands the pose
+/// over: the youngest and the oldest since the last report, in milliseconds.
+/// Whoever predicts poses has to make up for that.
+#[derive(Default)]
+struct Ages {
+    clock: SystemClock,
+    spans: Mutex<HashMap<u32, [f32; 2]>>,
+}
+
+impl DeviceObserver for Ages {
+    fn pose_published(&self, device: &DeviceEntry, pose: &Pose) {
+        let Some(index) = device.tracked_index() else { return };
+        let age = (self.clock.now().diff_secs(pose.timestamp) * 1000.0) as f32;
+        let mut spans = self.spans.lock().unwrap_or_else(PoisonError::into_inner);
+        let span = spans.entry(index).or_insert([age; 2]);
+        *span = [span[0].min(age), span[1].max(age)];
+    }
+
+    fn component_updated(&self, _: &DeviceEntry, _: u32, _: &Component) {}
+}
+
 /// What was last seen of each device.
 struct Watch {
     begin: Instant,
     devices: HashMap<u32, Seen>,
+    ages: Arc<Ages>,
 }
 
 #[derive(Default)]
@@ -306,10 +331,13 @@ impl Watch {
             let updates = device.pose_updates();
             let [x, y, z] = pose.position.to_array();
             let [qx, qy, qz, qw] = pose.orientation.to_array();
+            let index = device.tracked_index().unwrap_or(u32::MAX);
+            let span = self.ages.spans.lock().unwrap_or_else(PoisonError::into_inner).remove(&index);
+            let ages = span.map_or(String::new(), |[least, most]| format!(", {least:.2} to {most:.2} ms old"));
             println!(
-                "[{:6.3}] device {:2}: {:?} at {x:7.3} {y:7.3} {z:7.3}, turned {qw:6.3} {qx:6.3} {qy:6.3} {qz:6.3}, {} new poses",
+                "[{:6.3}] device {:2}: {:?} at {x:7.3} {y:7.3} {z:7.3}, turned {qw:6.3} {qx:6.3} {qy:6.3} {qz:6.3}, {} new poses{ages}",
                 self.begin.elapsed().as_secs_f32(),
-                device.tracked_index().unwrap_or(u32::MAX),
+                index,
                 pose.result,
                 updates - seen.poses,
             );

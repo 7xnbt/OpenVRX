@@ -57,8 +57,15 @@ pub struct RefreshTiming {
     pub session: u32,
     /// A new frame of the application was shown, not an old one again.
     pub fresh: bool,
-    /// Refreshes since the previous entry the compositor itself missed.
+    /// Refreshes since the previous entry at which the display showed the
+    /// compositor's last picture again, because the next one wasn't there yet.
+    /// They have no entry of their own.
     pub missed: u32,
+    /// Pictures since the previous entry that the display showed at another
+    /// refresh than the one they were drawn for, so that the head was somewhere
+    /// else.
+    #[serde(default)]
+    pub mistimed: u32,
     /// Time the application took from its ticket to submitting.
     pub app_cpu_ms: f32,
     /// Time from submitting until its GPU work was done.

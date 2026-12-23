@@ -5,9 +5,11 @@ use std::time::{Duration, Instant};
 
 use openvrx_core::components::HapticEvent;
 use openvrx_core::device::{DeviceId, DeviceSnapshot};
+use openvrx_core::events::SetupPlace;
 use openvrx_core::logging;
 use openvrx_core::runtime::RuntimeState;
 use openvrx_diagnostics::{DeviceDiagnostics, FrameStats};
+use openvrx_ipc::room::RoomStatus;
 use openvrx_ipc::server::ClientIdentity;
 use openvrx_ipc::session::{AppErrorCode, AppRequest, AppResponse};
 use openvrx_ipc::status::{ApplicationEntry, CompositorStatus, RefreshTiming, SessionSummary};
@@ -65,8 +67,17 @@ impl Service for Daemon {
         Ok(())
     }
 
-    async fn draw_room(&self, line: Vec<[f32; 2]>, floor: Option<f32>, wrong: bool) -> Result<(), String> {
-        self.room.draw(line, floor, wrong, Instant::now())
+    async fn room_status(&self) -> RoomStatus {
+        RoomStatus { dashboard: self.sessions.dashboard_open(), ..self.room.status() }
+    }
+
+    async fn draw_room(&self, line: Vec<[f32; 2]>, floor: Option<f32>, wrong: bool, by: Option<SetupPlace>) -> Result<(), String> {
+        self.room.draw(line, floor, wrong, by, Instant::now())
+    }
+
+    async fn set_up_room(&self, by: SetupPlace, under_way: bool, take_over: bool) -> Result<(), String> {
+        self.room.set_up(by, under_way, take_over, Instant::now());
+        Ok(())
     }
 
     async fn hardware(&self) -> Result<openvrx_core::hardware::HardwareReport, String> {
@@ -205,6 +216,10 @@ impl Service for Daemon {
         self.sessions.application_sessions()
     }
 
+    async fn waiting_start(&self) -> Option<openvrx_ipc::switching::WaitingStart> {
+        self.apps.waiting()
+    }
+
     async fn quit_session(&self, session: u32) -> Result<(), String> {
         self.sessions.quit_session(session)
     }
@@ -220,7 +235,9 @@ impl Service for Daemon {
     }
 
     async fn cancel_launch(&self, key: &str) -> Result<(), String> {
-        self.cancel(key)
+        let daemon = self.me.upgrade().ok_or("the runtime has ended")?;
+        let key = key.to_owned();
+        tokio::task::spawn_blocking(move || daemon.cancel(&key)).await.map_err(|e| format!("taking it back failed: {e}"))?
     }
 
     async fn add_application(&self, path: &str) -> Result<(), String> {

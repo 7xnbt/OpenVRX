@@ -10,13 +10,15 @@
 //! both devices share and says when it is done, so it never waits for the
 //! driver, and the driver never touches the frame loop's context.
 //!
-//! It was tried on a Dell Visor with version 610.88 of the driver, and the
-//! picture looked right to the person who wore it. [`SWITCH`] turns it off,
-//! should another headset or version of the driver have trouble with it.
+//! It was tried on a Dell Visor and an HTC Vive with version 610.88 of the
+//! driver, and the picture looked right to the person who wore them.
+//! [`SWITCH`] turns it off, should another headset or version of the driver
+//! have trouble with it.
 
 mod interface;
 
 use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -33,27 +35,38 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB};
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects};
 
-use self::interface::{Failed, Interface, Mode, Taken};
-use super::reserved::{Queue, SILENCE_NS};
-use super::{Feedback, Moment, Output, Refused, Shown};
-use crate::gpu::{handle, AdapterChoice, FenceState, Gpu, SharedFence, SharedTexture};
+use self::interface::{Failed, Interface, Missing, Mode, Taken};
+use super::queue::{Longest, Queue};
+use super::reserved::SILENCE_NS;
+use super::{distinct_rates, Feedback, Moment, Output, Refused, Shown};
+use crate::gpu::{handle, AdapterChoice, FenceState, Gpu, Rank, SharedFence, SharedTexture};
 use crate::renderer::paint::tools::target_view;
 use crate::renderer::paint::{Canvas, Painter};
+use crate::renderer::wait::Precedence;
 
-/// The environment variable that allows this output, with the value 1.
+/// The environment variable that switches this output off, with the value 0.
 const SWITCH: &str = "OPENVRX_NVIDIA_DIRECT";
 /// Images of the display: one is on it, one waits for the next refresh, and
 /// one is copied to.
 const SURFACES: usize = 3;
-/// Images the frame loop draws to: one waits to be copied or is, the other
-/// one is drawn to.
-const DRAWN: u32 = 2;
+/// Pictures that can be on their way at the same time: the display's images
+/// but for the one that is on it.
+const DEEPEST: u32 = SURFACES as u32 - 1;
+/// Images the frame loop draws to: all but one wait to be copied or are, the
+/// last one is drawn to.
+const DRAWN: u32 = DEEPEST;
 /// The longest the thread sleeps before it looks whether it has to stop.
 const NAP_MS: u32 = 100;
 /// Switching a panel on takes less than a second.
 const PATIENCE: Duration = Duration::from_secs(10);
 /// A display that runs at another rate than it was told to: how far off.
 const WRONG_HZ: f64 = 5.0;
+/// More refreshes than there can be between two looks at the driver's count:
+/// after a second without one, the output is closed.
+const MOST_AT_ONCE: u32 = 1000;
+/// So many refreshes after a picture was given to the driver, it is on the
+/// display, whatever the count says.
+const LANDS_AFTER: u32 = 3;
 
 /// The mode with the panel's size whose rate is nearest to the wanted one.
 fn best(modes: &[Mode], size: [u32; 2], hz: f64) -> Option<&Mode> {
@@ -109,6 +122,23 @@ struct Parcel {
     number: u64,
     /// The drawn image it is in.
     image: usize,
+    /// When it was handed over.
+    handed_ns: u64,
+}
+
+/// A picture that goes into one of the display's images.
+struct Filling {
+    parcel: Parcel,
+    surface: u32,
+    /// The graphics card is done with it.
+    filled: bool,
+}
+
+/// Refreshes since the driver's count was `last`.  `None` when it has begun
+/// to count anew.
+fn passed(last: u32, now: u32) -> Option<u32> {
+    // After 2^32 it goes on with 0, which is something else.
+    Some(now.wrapping_sub(last)).filter(|count| *count <= MOST_AT_ONCE)
 }
 
 /// A picture the driver has been given.
@@ -117,23 +147,39 @@ struct Flight {
     number: u64,
     /// The last refresh there had been when the driver had it for certain.
     after: u32,
+    /// Refreshes that were noticed since.
+    noticed: u32,
 }
 
 impl Flight {
-    /// The picture is on the display since this refresh, or since one before.
-    fn has_landed(&self, refresh: u32) -> bool {
-        // The driver's count starts over after 2^32.
-        (refresh.wrapping_sub(self.after) as i32) > 0
+    /// There was a refresh, and the driver's count is this now, which is so
+    /// many more than before ([`passed`]).  Says whether the picture is on the
+    /// display since then, or since one before.
+    ///
+    /// If it never were, no other picture would get there any more.  So a count
+    /// that makes no sense isn't waited for.
+    fn has_landed(&mut self, refresh: u32, passed: Option<u32>) -> bool {
+        self.noticed += 1;
+        passed.is_none() || (refresh.wrapping_sub(self.after) as i32) > 0 || self.noticed >= LANDS_AFTER
     }
 }
 
 /// What the frame loop and the display's thread share.
 struct Counter {
     queue: Mutex<Queue>,
-    parcel: Mutex<Option<Parcel>>,
+    parcels: Mutex<VecDeque<Parcel>>,
+    /// From handing a picture over until the driver had it.
+    way: Longest,
     stop: AtomicBool,
     /// There is a parcel, or it is time to stop.
     alarm: Alarm,
+}
+
+impl Counter {
+    /// The next picture, without keeping the others locked.
+    fn next_parcel(&self) -> Option<Parcel> {
+        locked(&self.parcels).pop_front()
+    }
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -166,9 +212,12 @@ struct Panel {
     /// The display's image is filled.
     copied: SharedFence,
     copied_alarm: Alarm,
-    /// The picture that is being copied, and the surface it goes to.
-    filling: Option<(u64, u32)>,
+    /// The pictures that are being copied or wait until the one before is on
+    /// the display.
+    filling: VecDeque<Filling>,
     flight: Option<Flight>,
+    /// How long the driver took for the last picture.
+    showing_ns: u64,
     /// The last picture that has been on the display.
     landed: u64,
     refresh_event: HANDLE,
@@ -186,6 +235,10 @@ impl Panel {
             ))
         };
         let gpu = Gpu::new(AdapterChoice::Luid(adapter), false)?;
+        // The copy waits for the card as well as the drawing does.
+        if let Err(error) = gpu.go_first() {
+            tracing::warn!("the pictures' way to the headset may wait behind other work on the graphics card: {error}");
+        }
         let mut taken = Taken::take(interface, maker, display, gpu.device.cast()?).map_err(refused)?;
         let mut surfaces = Vec::new();
         for _ in 0..SURFACES {
@@ -239,8 +292,9 @@ impl Panel {
             ready,
             copied,
             copied_alarm,
-            filling: None,
+            filling: VecDeque::with_capacity(SURFACES),
             flight: None,
+            showing_ns: 0,
             landed: 0,
             refresh_event,
             taken,
@@ -255,6 +309,8 @@ impl Panel {
 
     /// Show pictures until it is time to stop.
     fn run(&mut self, counter: &Counter) -> Result<(), Refused> {
+        // Waking up late here costs a whole refresh.
+        let _precedence = Precedence::take();
         let events = [self.refresh_event, counter.alarm.handle(), self.copied_alarm.handle()];
         let mut last = self.taken.refreshes().map_err(|e| self.lost(e))?.number;
         while !counter.stop.load(Ordering::Relaxed) {
@@ -265,17 +321,21 @@ impl Panel {
             }
             let refreshes = self.taken.refreshes().map_err(|e| self.lost(e))?;
             if refreshes.number != last {
+                let count = passed(last, refreshes.number);
+                if count.is_none() {
+                    tracing::debug!(last, now = refreshes.number, "NVIDIA's driver counts the refreshes anew");
+                }
                 last = refreshes.number;
-                if let Some(flight) = self.flight.take_if(|f| f.has_landed(last)) {
+                if let Some(flight) = self.flight.take_if(|f| f.has_landed(last, count)) {
                     self.landed = flight.number;
                 }
-                locked(&counter.queue).refresh(performance_counter_to_ns(refreshes.time), self.landed);
+                locked(&counter.queue).refresh(performance_counter_to_ns(refreshes.time), count.unwrap_or(1), self.landed);
             }
-            let parcel = locked(&counter.parcel).take();
-            if let Some(parcel) = parcel {
+            while let Some(parcel) = counter.next_parcel() {
                 self.fill(parcel)?;
             }
-            self.show_when_filled()?;
+            self.look_at_filled(counter)?;
+            self.show(counter)?;
         }
         Ok(())
     }
@@ -294,24 +354,54 @@ impl Panel {
             self.gpu.context.Flush();
             self.copied.fence.SetEventOnCompletion(parcel.number, self.copied_alarm.handle())?;
         }
-        self.filling = Some((parcel.number, *surface));
+        self.filling.push_back(Filling { parcel, surface: *surface, filled: false });
         self.next = (self.next + 1) % self.surfaces.len();
         Ok(())
     }
 
-    /// Give the driver the picture once the graphics card is done with it.
-    fn show_when_filled(&mut self) -> Result<(), Refused> {
-        let Some((number, surface)) = self.filling else { return Ok(()) };
-        match self.copied.state(number) {
-            FenceState::Pending => return Ok(()),
-            FenceState::Lost => return Err(self.lost("the graphics driver has started over")),
-            FenceState::Reached => self.filling = None,
+    /// Notice which pictures the graphics card is done with.
+    fn look_at_filled(&mut self, counter: &Counter) -> Result<(), Refused> {
+        for index in 0..self.filling.len() {
+            let Filling { parcel, filled, .. } = &self.filling[index];
+            if *filled {
+                continue;
+            }
+            match self.copied.state(parcel.number) {
+                FenceState::Pending => break,
+                FenceState::Lost => return Err(self.lost("the graphics driver has started over")),
+                FenceState::Reached => {}
+            }
+            // One that has to wait for its turn could have been shown that
+            // much later.
+            let now_ns = shared_now_ns();
+            if index > 0 || !locked(&counter.queue).is_due(parcel.number, now_ns) {
+                counter.way.note(now_ns.saturating_sub(parcel.handed_ns) + self.showing_ns);
+                self.filling[index].filled = true;
+            }
         }
+        Ok(())
+    }
+
+    /// Give the driver the first picture if the graphics card is done with it
+    /// and it is meant for the next refresh, which is when the driver shows what
+    /// it is given.  The one before has to be on the display by then.
+    fn show(&mut self, counter: &Counter) -> Result<(), Refused> {
+        let Some(&Filling { parcel, surface, filled }) = self.filling.front() else { return Ok(()) };
+        if self.copied.state(parcel.number) != FenceState::Reached || !locked(&counter.queue).is_due(parcel.number, shared_now_ns()) {
+            return Ok(());
+        }
+        self.filling.pop_front();
+        let before_ns = shared_now_ns();
         self.taken.present(surface).map_err(|e| self.lost(e))?;
+        let now_ns = shared_now_ns();
+        self.showing_ns = now_ns - before_ns;
+        if !filled {
+            counter.way.note(now_ns.saturating_sub(parcel.handed_ns));
+        }
         // Whether it came before a refresh that happened meanwhile, nobody
         // knows. So it counts from the next one.
         let after = self.taken.refreshes().map_err(|e| self.lost(e))?.number;
-        self.flight = Some(Flight { number, after });
+        self.flight = Some(Flight { number: parcel.number, after, noticed: 0 });
         Ok(())
     }
 }
@@ -374,9 +464,12 @@ pub struct NvidiaDirect {
     headset: String,
     size: [u32; 2],
     hz: f64,
+    rates: Vec<f32>,
     thread: Thread,
     drawn: Vec<(SharedTexture, ID3D11RenderTargetView)>,
     next: usize,
+    /// The picture that was drawn last is in there.
+    has_drawn: bool,
     number: u64,
     started_ns: u64,
     fence: SharedFence,
@@ -396,7 +489,7 @@ impl NvidiaDirect {
             tracing::info!("NVIDIA's direct mode isn't used, because {SWITCH} is 0");
             return Ok(None);
         }
-        Self::find(gpu, headset, geometry)
+        Self::find(gpu, headset, geometry, Interface::load)
     }
 
     /// Whether NVIDIA's driver keeps the headset's panel, so that the
@@ -410,16 +503,16 @@ impl NvidiaDirect {
             displays.map(|id| Ok((id, interface.modes(id)?))).collect::<Result<Vec<_>, Failed>>()
         };
         let size = [geometry.window.width, geometry.window.height];
-        listed().is_ok_and(|displays| matches!(choose(&displays, size, f64::from(geometry.refresh_hz)), Found::One(..)))
+        listed().is_ok_and(|displays| matches!(choose(&displays, size, f64::from(geometry.mode_hz())), Found::One(..)))
     }
 
-    fn find(gpu: &Gpu, headset: &str, geometry: &DisplayGeometry) -> Result<Option<Self>, Refused> {
+    fn find(gpu: &Gpu, headset: &str, geometry: &DisplayGeometry, load: fn() -> Result<Interface, Missing>) -> Result<Option<Self>, Refused> {
         // Without its identification nobody could tell whose it is.  What
         // the driver says about the desktop doesn't count: SteamVR's driver
         // for the Vive says "on the desktop" also in direct mode.  NVIDIA's
         // driver lists only displays that are in direct mode now.
         let Some(edid) = geometry.edid else { return Ok(None) };
-        let interface = match Interface::load() {
+        let interface = match load() {
             Ok(interface) => interface,
             Err(missing) => {
                 tracing::debug!("no direct mode: {missing}");
@@ -427,7 +520,7 @@ impl NvidiaDirect {
             }
         };
         let size = [geometry.window.width, geometry.window.height];
-        let hz = f64::from(geometry.refresh_hz);
+        let hz = f64::from(geometry.mode_hz());
         let listed = || {
             let displays = interface.displays(edid.vendor)?.into_iter();
             displays.map(|id| Ok((id, interface.modes(id)?))).collect::<Result<Vec<_>, Failed>>()
@@ -447,6 +540,8 @@ impl NvidiaDirect {
                 )))
             }
         };
+        let fits = |mode: &&Mode| [mode.width, mode.height] == size && mode.is_rgba8();
+        let rates = distinct_rates(displays.iter().filter(|(id, _)| *id == display).flat_map(|(_, modes)| modes.iter().filter(fits).map(Mode::hz)));
         // A panel that expects the picture compressed stays dark without it.
         let mode = geometry.dsc.map_or(mode, |dsc| mode.compressed(dsc));
 
@@ -458,7 +553,13 @@ impl NvidiaDirect {
         };
         let drawn = images.into_iter().map(viewed).collect::<Result<Vec<_>, _>>()?;
         let fence = gpu.create_shared_fence()?;
-        let counter = Arc::new(Counter { queue: Mutex::default(), parcel: Mutex::default(), stop: AtomicBool::new(false), alarm: Alarm::new()? });
+        let counter = Arc::new(Counter {
+            queue: Mutex::default(),
+            parcels: Mutex::default(),
+            way: Longest::default(),
+            stop: AtomicBool::new(false),
+            alarm: Alarm::new()?,
+        });
         // SAFETY: the handles are those of `drawn` and `fence`, which are here.
         let copy = |number: u64| unsafe { BorrowedHandle::borrow_raw(handle(number).0) }.try_clone_to_owned();
         let cant_share = |e: std::io::Error| Refused::for_now(format!("Windows shares no images between two parts of OpenVRX: {e}"));
@@ -510,9 +611,11 @@ impl NvidiaDirect {
             headset: headset.to_owned(),
             size,
             hz,
+            rates,
             thread,
             drawn,
             next: 0,
+            has_drawn: false,
             number: 0,
             started_ns: shared_now_ns(),
             fence,
@@ -530,8 +633,25 @@ impl Output for NvidiaDirect {
         Some((1e9 / self.hz) as u64)
     }
 
-    fn draw(&mut self, painter: &Painter, canvas: &Canvas, _: &Moment) -> Result<(), Refused> {
-        Ok(painter.show(canvas, &self.drawn[self.next].1, self.size)?)
+    fn rates(&self) -> Vec<f32> {
+        self.rates.clone()
+    }
+
+    fn deepest(&self) -> u32 {
+        DEEPEST
+    }
+
+    fn rank(&self) -> Rank {
+        Rank::Realtime
+    }
+
+    fn draw(&mut self, painter: &Painter, canvas: &Canvas, moment: &Moment) -> Result<(), Refused> {
+        // Without room for it, its image may still be copied from.
+        self.has_drawn = locked(&self.thread.counter.queue).has_room(moment.under_way, moment.vsync.time_ns);
+        if self.has_drawn {
+            painter.show(canvas, &self.drawn[self.next].1, self.size)?;
+        }
+        Ok(())
     }
 
     fn present(&mut self, moment: &Moment) -> Result<Shown, Refused> {
@@ -547,9 +667,9 @@ impl Output for NvidiaDirect {
             if shared_now_ns().saturating_sub(queue.last_ns().max(self.started_ns)) > SILENCE_NS {
                 return Err(Refused::for_now(format!("The display of the {} doesn't refresh any more.", self.headset)));
             }
-            if !queue.has_room() {
-                return Ok(Shown::Busy);
-            }
+        }
+        if !std::mem::take(&mut self.has_drawn) {
+            return Ok(Shown::Busy);
         }
         self.number += 1;
         // SAFETY: plain COM calls on the thread that draws.
@@ -558,14 +678,15 @@ impl Output for NvidiaDirect {
             self.gpu.context.Flush();
         }
         locked(&self.thread.counter.queue).hand_over(self.number, moment.vsync.time_ns);
-        *locked(&self.thread.counter.parcel) = Some(Parcel { number: self.number, image: self.next });
+        locked(&self.thread.counter.parcels).push_back(Parcel { number: self.number, image: self.next, handed_ns: shared_now_ns() });
         self.thread.counter.alarm.ring()?;
         self.next = (self.next + 1) % self.drawn.len();
         Ok(Shown::Yes)
     }
 
     fn feedback(&mut self, _: u64) -> Option<Feedback> {
-        locked(&self.thread.counter.queue).feedback()
+        let way_ns = self.thread.counter.way.take();
+        locked(&self.thread.counter.queue).feedback(way_ns)
     }
 }
 

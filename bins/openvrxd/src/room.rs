@@ -5,10 +5,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
-use openvrx_core::events::RuntimeEvent;
+use openvrx_core::events::{RuntimeEvent, SetupPlace};
 use openvrx_core::logging;
 use openvrx_core::runtime::Runtime;
-use openvrx_room_setup::{RoomSetup, Rooms, Universe};
+use openvrx_ipc::room::RoomStatus;
+use openvrx_room_setup::{RoomSetup, Rooms, Turns, Universe};
 use openvrx_sessions::{lock, DrawnLine, SessionManager};
 use tokio::sync::watch;
 
@@ -108,9 +109,17 @@ pub struct RoomKeeper {
     /// time don't lose one.
     kept: Mutex<Kept>,
     sessions: OnceLock<Weak<SessionManager>>,
-    /// When the line of somebody who draws a boundary was sent the last
-    /// time, while there is one.
-    drawing: Mutex<Option<Instant>>,
+    work: Mutex<Work>,
+}
+
+/// What somebody is doing to the room at the moment.
+#[derive(Default)]
+struct Work {
+    /// Who draws a boundary, and when their line was sent the last time,
+    /// while there is one.
+    drawing: Option<(Option<SetupPlace>, Instant)>,
+    /// Who sets the room up step by step.
+    turns: Turns,
 }
 
 impl RoomKeeper {
@@ -119,7 +128,7 @@ impl RoomKeeper {
         let (rooms, damaged) = load(&path);
         let room = rooms.room().clone();
         let kept = Mutex::new(Kept { rooms, changed: None, problem: None, damaged, here: None });
-        Arc::new(Self { runtime, path, room: watch::Sender::new(room), kept, sessions: OnceLock::new(), drawing: Mutex::default() })
+        Arc::new(Self { runtime, path, room: watch::Sender::new(room), kept, sessions: OnceLock::new(), work: Mutex::default() })
     }
 
     /// Tell this manager about changes from now on.
@@ -155,8 +164,8 @@ impl RoomKeeper {
     }
 
     /// The headset that is there tracks in this space.  Once that is sure,
-    /// the room that belongs to it is used; the user is asked for one when
-    /// there is none.
+    /// the room that belongs to it is used.  When there is none, only users
+    /// of base stations are asked for one (`openvrx_room_setup::Asking`).
     pub fn follow(&self, here: Universe, now: Instant) {
         let mut kept = lock(&self.kept);
         let since = match &kept.here {
@@ -172,6 +181,9 @@ impl RoomKeeper {
             return;
         }
         kept.changed = Some(now);
+        // Two rooms without a play area look the same, but what somebody
+        // does to one doesn't belong into the other.
+        self.runtime.events().publish(RuntimeEvent::RoomStatusChanged);
         let room = kept.rooms.room().clone();
         if room != before {
             tracing::info!(system = here.system, id = here.id, set_up = room.has_play_area(), "another tracking space: its own room is used");
@@ -195,33 +207,64 @@ impl RoomKeeper {
         }
     }
 
+    /// Who sets it up, and where it belongs.
+    pub fn status(&self) -> RoomStatus {
+        let space = lock(&self.kept).rooms.space().map(str::to_owned);
+        RoomStatus { set_up_by: lock(&self.work).turns.holder(), space, dashboard: false }
+    }
+
+    /// The room is being set up somewhere, or isn't any more.  Only with
+    /// `take_over` that is taken from somebody else.
+    pub fn set_up(&self, by: SetupPlace, under_way: bool, take_over: bool, now: Instant) {
+        let mut work = lock(&self.work);
+        if !work.turns.tell(by, under_way, take_over, now) {
+            return;
+        }
+        let holder = work.turns.holder();
+        tracing::info!(?holder, "the room is set up by somebody else now");
+        // The line of the one before goes with them.
+        if work.drawing.is_some_and(|(owner, _)| owner.is_some() && owner != holder) {
+            self.show_line(&mut work, Vec::new(), None, false, None, now);
+        }
+        self.runtime.events().publish(RuntimeEvent::RoomStatusChanged);
+    }
+
     /// Somebody is drawing the edge of the room, on a floor at `floor` if
-    /// that isn't the room's; without points they are done.
-    pub fn draw(&self, line: Vec<[f32; 2]>, floor: Option<f32>, wrong: bool, now: Instant) -> Result<(), String> {
+    /// that isn't the room's; without points they are done.  While somebody
+    /// else sets the room up, or has a line there, nothing happens.
+    pub fn draw(&self, line: Vec<[f32; 2]>, floor: Option<f32>, wrong: bool, by: Option<SetupPlace>, now: Instant) -> Result<(), String> {
         let possible = line.iter().flatten().chain(&floor).all(|v| v.is_finite() && v.abs() <= FARTHEST_M);
         if line.len() > LONGEST_LINE || !possible {
             return Err("there can't be a line like that".into());
         }
-        let mut drawing = lock(&self.drawing);
-        if line.is_empty() && drawing.is_none() {
+        let mut work = lock(&self.work);
+        let mine = |(owner, _): (Option<SetupPlace>, Instant)| owner.is_none() || by.is_none() || owner == by;
+        if !work.turns.may_draw(by) || (line.is_empty() && !work.drawing.is_some_and(mine)) {
             return Ok(());
         }
-        *drawing = (!line.is_empty()).then_some(now);
-        if let Some(sessions) = self.sessions.get().and_then(Weak::upgrade) {
-            sessions.draw_room((!line.is_empty()).then(|| DrawnLine { points: line.clone(), floor, wrong }));
-        }
-        self.runtime.events().publish(RuntimeEvent::RoomDrawing { line, wrong });
+        self.show_line(&mut work, line, floor, wrong, by, now);
         Ok(())
     }
 
-    /// Whoever was drawing has ended without a word: the boundary has to
-    /// show again.
-    pub fn forget_old_drawing(&self, now: Instant) {
-        let old = lock(&self.drawing).is_some_and(|last| now.saturating_duration_since(last) >= FORGOTTEN);
-        if old {
+    fn show_line(&self, work: &mut Work, line: Vec<[f32; 2]>, floor: Option<f32>, wrong: bool, by: Option<SetupPlace>, now: Instant) {
+        work.drawing = (!line.is_empty()).then_some((by, now));
+        if let Some(sessions) = self.sessions.get().and_then(Weak::upgrade) {
+            sessions.draw_room((!line.is_empty()).then(|| DrawnLine { points: line.clone(), floor, wrong }));
+        }
+        self.runtime.events().publish(RuntimeEvent::RoomDrawing { line, wrong, by });
+    }
+
+    /// Whoever was drawing or setting the room up has ended without a word:
+    /// the boundary has to show again, and somebody else can begin.
+    pub fn forget_the_silent(&self, now: Instant) {
+        let mut work = lock(&self.work);
+        if work.drawing.is_some_and(|(_, last)| now.saturating_duration_since(last) >= FORGOTTEN) {
             tracing::warn!("nobody goes on with the line that was drawn; the boundary shows again");
-            // Without points there is nothing that could be refused.
-            let _ = self.draw(Vec::new(), None, false, now);
+            self.show_line(&mut work, Vec::new(), None, false, None, now);
+        }
+        if work.turns.forget(now) {
+            tracing::info!("whoever set the room up says nothing any more");
+            self.runtime.events().publish(RuntimeEvent::RoomStatusChanged);
         }
     }
 
@@ -346,16 +389,44 @@ mod tests {
         let keeper = RoomKeeper::load(Arc::clone(&runtime), std::env::temp_dir().join("openvrxd-no-such-room").join("room-setup.toml"));
         let mut events = runtime.events().subscribe();
         let now = Instant::now();
-        assert!(keeper.draw(vec![[f32::NAN, 0.0]], None, false, now).is_err());
-        assert!(keeper.draw(vec![[0.0; 2]; LONGEST_LINE + 1], None, false, now).is_err());
-        keeper.draw(Vec::new(), None, false, now).unwrap();
+        assert!(keeper.draw(vec![[f32::NAN, 0.0]], None, false, None, now).is_err());
+        assert!(keeper.draw(vec![[0.0; 2]; LONGEST_LINE + 1], None, false, None, now).is_err());
+        keeper.draw(Vec::new(), None, false, None, now).unwrap();
         assert!(events.try_recv().is_err(), "there was none");
-        keeper.draw(vec![[0.0, 0.0], [1.0, 0.0]], Some(-0.1), true, now).unwrap();
-        assert!(matches!(events.try_recv(), Ok(RuntimeEvent::RoomDrawing { line, wrong: true }) if line.len() == 2));
-        keeper.forget_old_drawing(now + FORGOTTEN / 2);
+        keeper.draw(vec![[0.0, 0.0], [1.0, 0.0]], Some(-0.1), true, None, now).unwrap();
+        assert!(matches!(events.try_recv(), Ok(RuntimeEvent::RoomDrawing { line, wrong: true, .. }) if line.len() == 2));
+        keeper.forget_the_silent(now + FORGOTTEN / 2);
         assert!(events.try_recv().is_err());
-        keeper.forget_old_drawing(now + FORGOTTEN);
+        keeper.forget_the_silent(now + FORGOTTEN);
         assert!(matches!(events.try_recv(), Ok(RuntimeEvent::RoomDrawing { line, .. }) if line.is_empty()));
+    }
+
+    #[test]
+    fn the_room_is_set_up_in_one_place_at_a_time() {
+        use SetupPlace::{Headset, Pc};
+        let runtime = Arc::new(Runtime::new());
+        let keeper = RoomKeeper::load(Arc::clone(&runtime), std::env::temp_dir().join("openvrxd-no-such-room").join("room-setup.toml"));
+        let mut events = runtime.events().subscribe();
+        let now = Instant::now();
+        let line = vec![[0.0, 0.0], [1.0, 0.0]];
+        keeper.set_up(Pc, true, false, now);
+        assert_eq!((keeper.status().set_up_by, events.try_recv()), (Some(Pc), Ok(RuntimeEvent::RoomStatusChanged)));
+        keeper.draw(line.clone(), None, false, Some(Pc), now).unwrap();
+        assert!(matches!(events.try_recv(), Ok(RuntimeEvent::RoomDrawing { by: Some(Pc), .. })));
+        // The headset can neither begin, nor draw, nor take the line away.
+        keeper.set_up(Headset, true, false, now);
+        keeper.draw(line.clone(), None, false, Some(Headset), now).unwrap();
+        keeper.draw(Vec::new(), None, false, Some(Headset), now).unwrap();
+        assert!(events.try_recv().is_err() && keeper.status().set_up_by == Some(Pc));
+        // Unless the user wants to go on there: then the line goes too.
+        keeper.set_up(Headset, true, true, now);
+        assert!(matches!(events.try_recv(), Ok(RuntimeEvent::RoomDrawing { line, .. }) if line.is_empty()));
+        assert_eq!((keeper.status().set_up_by, events.try_recv()), (Some(Headset), Ok(RuntimeEvent::RoomStatusChanged)));
+        // Its app has ended without a word.
+        keeper.forget_the_silent(now + Duration::from_secs(5));
+        assert_eq!(keeper.status().set_up_by, Some(Headset));
+        keeper.forget_the_silent(now + Duration::from_secs(10));
+        assert_eq!((keeper.status().set_up_by, events.try_recv()), (None, Ok(RuntimeEvent::RoomStatusChanged)));
     }
 
     #[test]
@@ -382,12 +453,21 @@ mod tests {
         keeper.follow(space(2), at(20));
         keeper.follow(space(2), at(24));
         assert!(!keeper.current().has_play_area());
+        // Yet another one, where nothing is set up either: everybody who
+        // shows the room hears that it isn't the same.
+        let (before, mut events) = (keeper.status().space, runtime.events().subscribe());
+        keeper.follow(space(3), at(25));
+        keeper.follow(space(3), at(29));
+        assert!(before.is_some() && keeper.status().space != before);
+        assert_eq!(events.try_recv(), Ok(RuntimeEvent::RoomStatusChanged));
+        keeper.follow(space(2), at(30));
+        keeper.follow(space(2), at(34));
         keeper.replace(floor(0.2)).unwrap();
         // Also after a restart.
         let keeper = RoomKeeper::load(runtime, path.clone());
         assert_eq!(keeper.current(), floor(0.2));
-        keeper.follow(space(1), at(30));
-        keeper.follow(space(1), at(34));
+        keeper.follow(space(1), at(40));
+        keeper.follow(space(1), at(44));
         assert_eq!(keeper.current(), floor(0.1));
         std::fs::remove_dir_all(folder).unwrap();
     }

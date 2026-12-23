@@ -18,6 +18,7 @@ use openvrx_config::{ApplicationProfile, RuntimeConfig};
 use openvrx_ipc::session::{AppApi, AppKind};
 use openvrx_ipc::shared::SessionState;
 use openvrx_ipc::status::{ApplicationSource, SessionSummary};
+use openvrx_ipc::switching::WaitingStart;
 
 use super::{display, runtime_required, PageCtx};
 use crate::backend::Command;
@@ -61,7 +62,7 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
         if let Some(key) = ctx.state.apps.open.clone() {
             one_application(ui, ctx, &mut config, &key);
         } else {
-            running_card(ui, ctx);
+            running_card(ui, ctx, &mut config);
             library::card(ui, ctx);
             profiles_card(ui, ctx, &mut config);
             import_card(ui, ctx, &mut config);
@@ -96,21 +97,50 @@ fn add_chosen(ctx: &mut PageCtx<'_>) {
 // ---------------------------------------------------------------------------
 // Running
 
-fn running_card(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
+fn running_card(ui: &mut Ui, ctx: &mut PageCtx<'_>, config: &mut RuntimeConfig) {
     let p = palette();
     let model = ctx.model;
     widgets::card(ui, |ui| {
         widgets::card_header(ui, icons::PLAY, "Running", Some("VR applications and overlays that use OpenVRX now"), |_| {});
-        if model.live.sessions.is_empty() {
+        if let Some(waiting) = &model.live.waiting {
+            waiting_row(ui, ctx, waiting);
+        } else if model.live.sessions.is_empty() {
             ui.add_space(2.0);
             ui.label(RichText::new("None at the moment.").color(p.text_dim));
         }
         for (i, session) in model.live.sessions.iter().enumerate() {
-            if i > 0 {
+            if i > 0 || model.live.waiting.is_some() {
                 ui.separator();
             }
             session_row(ui, ctx, session);
         }
+        ui.add_space(4.0);
+        widgets::setting_row(ui, "Close the game that is running when another starts", CLOSE_RUNNING, |ui| {
+            widgets::toggle(ui, &mut config.games.close_running)
+        });
+    });
+}
+
+/// What the switch about the running game does, for the user.
+const CLOSE_RUNNING: &str = "It is asked to quit. If it doesn't, its window is closed after 5 seconds and it is ended 10 seconds later. \
+                             It gets more time if it says that it needs some or asks something. A program that has left VR \
+                             and isn't known to be a game may stay open. Off: it is only asked, and may stay open.";
+
+/// A game that starts once the one before it is gone.
+fn waiting_row(ui: &mut Ui, ctx: &mut PageCtx<'_>, waiting: &WaitingStart) {
+    let p = palette();
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui.add(Btn::secondary("Cancel").icon(icons::X).small()).on_hover_text("Don't start it").clicked() {
+                ctx.send(Command::CancelLaunch { key: waiting.key.clone(), name: waiting.name.clone() });
+            }
+            ui.add_space(6.0);
+            ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.add(egui::Label::new(RichText::new(&waiting.name).font(font::semibold(14.0)).color(p.text_strong)).truncate());
+                ui.add(egui::Label::new(RichText::new(waiting.words()).font(font::regular(12.5)).color(p.text_dim)).wrap());
+            });
+        });
     });
 }
 

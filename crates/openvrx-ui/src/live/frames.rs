@@ -60,6 +60,8 @@ pub struct FrameSummary {
     pub repeated: u32,
     /// Refreshes the compositor missed.
     pub missed: u32,
+    /// Pictures the display showed at another refresh than theirs.
+    pub mistimed: u32,
     /// New frames per second.
     pub fps: f32,
     /// The application's times per new frame.
@@ -91,6 +93,7 @@ impl FrameSummary {
             fresh: fresh().count() as u32,
             repeated: app().filter(|r| !r.fresh).count() as u32,
             missed,
+            mistimed: refreshes.iter().map(|r| r.mistimed).sum(),
             fps: if seconds > 0.0 { shown as f32 / seconds } else { 0.0 },
             app_cpu: Spread::of(fresh().map(|r| r.app_cpu_ms)),
             app_gpu: Spread::of(fresh().map(|r| r.app_gpu_ms)),
@@ -121,6 +124,7 @@ mod tests {
                 session: 7,
                 fresh: i % 3 != 0,
                 missed: u32::from(i == 50) * 2,
+                mistimed: u32::from(i > 80),
                 app_cpu_ms: 4.0,
                 app_gpu_ms: if i == 20 { 30.0 } else { 9.0 },
                 compositor_cpu_ms: 0.4,
@@ -134,6 +138,7 @@ mod tests {
     fn a_summary_counts_new_repeated_and_missed_frames() {
         let summary = FrameSummary::of(&game());
         assert_eq!((summary.fresh, summary.repeated, summary.missed, summary.refreshes), (60, 31, 2, 93));
+        assert_eq!(summary.mistimed, 10);
         assert!((summary.fps - 60.0).abs() < 0.01, "{}", summary.fps);
         assert_eq!(summary.app_gpu, Some(Spread { median: 9.0, p99: 9.0 }));
         assert!((summary.fresh_share().unwrap() - 60.0 / 91.0).abs() < 1e-6);

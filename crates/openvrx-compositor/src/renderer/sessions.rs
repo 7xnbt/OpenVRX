@@ -8,7 +8,7 @@ use openvrx_ipc::shared::FrameSubmission;
 
 use super::frames::{Complaint, Frame};
 use super::images::Views;
-use super::pacing::Pacing;
+use super::pacing::{Pacing, Plan};
 use super::picture::Backdrop;
 use super::ramp::Ramp;
 use crate::api::{SessionActivity, SessionSetup};
@@ -23,6 +23,14 @@ const DEPARTURE_NS: u64 = 1_000_000_000;
 const WATCHED: usize = 4;
 /// Time over which frames are counted.
 const SECOND_NS: u64 = 1_000_000_000;
+/// Frames the graphics card may have in front of it when the program begins
+/// another one.  More of them would only wait there, with older poses.
+const MOST_WAITING: usize = 2;
+/// How long a program waits for that at most: a frame may never be finished.
+const LONGEST_WAIT_NS: u64 = 100_000_000;
+/// How far apart the calls of [`Session::watch`] are, at most, while a ticket
+/// is due.
+const WATCH_NS: u64 = 500_000;
 
 /// What tickets depend on at a refresh.
 #[derive(Debug, Clone, Copy)]
@@ -56,6 +64,21 @@ struct InFlight {
     submitted_ns: u64,
 }
 
+/// A ticket that is handed out a little later.
+#[derive(Debug, Clone, Copy)]
+struct Planned {
+    /// When.
+    begins_ns: u64,
+    /// When there first was one that the program didn't get.
+    since_ns: u64,
+    /// The refresh it was planned at, and the one its frame is for.
+    vsync_ns: u64,
+    for_ns: u64,
+    refresh_ns: u64,
+    lights_up_ns: u64,
+    should_render: bool,
+}
+
 /// Surroundings a program brings along.
 #[derive(Default)]
 struct OwnSky {
@@ -81,6 +104,7 @@ pub struct Session {
     /// Time it needed for its newest finished frame: its own, and the
     /// graphics card's.
     pub took_ns: [u64; 2],
+    planned: Option<Planned>,
     /// A frame that may be taken over at this refresh.
     candidate: Option<FrameSubmission>,
     sky: OwnSky,
@@ -106,6 +130,7 @@ impl Session {
             fade: Ramp::still([0.0; 4]),
             surroundings: Ramp::still([0.0]),
             took_ns: [0; 2],
+            planned: None,
             candidate: None,
             sky: OwnSky::default(),
             chains: HashMap::new(),
@@ -163,9 +188,10 @@ impl Session {
         self.sky.shown.as_ref()
     }
 
-    /// See how far the program is with its frames.  Called about twice per
-    /// millisecond while one is awaited, because nobody reports it.  Returns
-    /// whether it still works on one.
+    /// See how far the program is with its frames, and give it the ticket
+    /// that is due.  Called about twice per millisecond while there is
+    /// something to wait for, because nobody reports it.  Returns whether
+    /// there is.
     pub fn watch(&mut self, now_ns: u64) -> bool {
         let block = &self.ledger.setup.block;
         let begun = block.begun.load(Ordering::Acquire);
@@ -183,6 +209,7 @@ impl Session {
                 if self.in_flight.len() == WATCHED {
                     self.in_flight.pop_front();
                 }
+                self.pacing.handed_over(submission.frame, now_ns);
                 self.in_flight.push_back(InFlight { frame: submission.frame, fence_value: submission.fence_value, submitted_ns: now_ns });
             }
         }
@@ -197,14 +224,31 @@ impl Session {
             }
             self.finished_ns = now_ns;
         }
-        !self.in_flight.is_empty() || self.ledger.ticket_is_used()
+        if let Some(planned) = self.planned.filter(|planned| now_ns + WATCH_NS / 2 >= planned.begins_ns && self.may_begin(planned, now_ns)) {
+            self.hand_out(&planned, now_ns);
+        }
+        self.planned.is_some() || !self.in_flight.is_empty() || self.ledger.ticket_is_used()
     }
 
-    /// Read the newest finished frame.  Comes before the changes other
-    /// threads have asked for are carried out, so that every swapchain it
-    /// names is known.
-    pub fn look(&mut self) {
-        self.candidate = if self.ledger.is_lost() { None } else { self.ledger.newest_frame() };
+    /// Whether another frame would be drawn soon after the program has begun
+    /// it.
+    fn may_begin(&self, planned: &Planned, now_ns: u64) -> bool {
+        self.in_flight.len() < MOST_WAITING || now_ns.saturating_sub(planned.since_ns) > LONGEST_WAIT_NS
+    }
+
+    fn hand_out(&mut self, planned: &Planned, now_ns: u64) {
+        self.planned = None;
+        self.ledger.issue_ticket(false, planned.vsync_ns, planned.refresh_ns, planned.lights_up_ns, planned.should_render);
+        self.pacing.issued(self.ledger.ticket().index, now_ns, planned.for_ns, planned.should_render);
+    }
+
+    /// Read the newest finished frame for the refresh `vsync_ns`.  Those for
+    /// later ones wait.  Comes before the changes other threads have asked
+    /// for are carried out, so that every swapchain it names is known.
+    pub fn look(&mut self, vsync_ns: u64, refresh_ns: u64) {
+        let pacing = &self.pacing;
+        let is_due = |frame: &FrameSubmission| pacing.is_for(frame.frame, vsync_ns, refresh_ns);
+        self.candidate = if self.ledger.is_lost() { None } else { self.ledger.newest_frame(is_due) };
     }
 
     /// Take over what [`Self::look`] found.  It lights up at `lights_up_ns`;
@@ -240,33 +284,123 @@ impl Session {
         true
     }
 
-    /// Give the program its next ticket when it is time for that, or bring
-    /// the last one up to date as long as it hasn't used it.
+    /// Plan the program's next ticket when it is time for that, or bring the
+    /// last one up to date as long as the program hasn't got it.
     pub fn offer_ticket(&mut self, timing: &Timing, scene: Option<u32>) {
         let Timing { now_ns, vsync, refresh_ns, lead_ns, photons_ns, presenting } = *timing;
+        let mut since_ns = now_ns;
+        if let Some(planned) = self.planned {
+            if self.may_begin(&planned, now_ns) {
+                // The refreshes have moved.  It is better a little early than
+                // put off once more.
+                self.hand_out(&planned, now_ns);
+                return;
+            }
+            // The graphics card was busy all the time: another plan.
+            self.planned = None;
+            since_ns = planned.since_ns;
+        }
         let due = self.ledger.ticket_is_due(vsync.time_ns, refresh_ns);
-        if !due && self.ledger.ticket_is_used() {
+        if !due && self.ledger.ticket_is_taken() {
             return;
         }
-        let ahead = self.pacing.choose(now_ns, |ahead| vsync.time_ns + u64::from(ahead) * refresh_ns - lead_ns);
-        let mut lights_up_ns = vsync.time_ns + u64::from(ahead) * refresh_ns + photons_ns;
+        let period_ns = self.ledger.period_ns(refresh_ns);
+        let Plan { ahead, begins_ns } = self.pacing.choose(now_ns, period_ns, |ahead| vsync.time_ns + u64::from(ahead) * refresh_ns - lead_ns);
+        let mut for_ns = vsync.time_ns + u64::from(ahead) * refresh_ns;
         // Time never goes back for a program, and every frame has one of its
         // own: a whole period after the last, which is longer than a refresh
         // under a frame-rate limit.  Without that, a frame chosen to light up
         // fewer refreshes ahead than the last one did came a refresh early.
         let last_ns = self.ledger.ticket().display_time_ns;
-        let period_ns = self.ledger.period_ns(refresh_ns);
         let earliest_ns = if due { last_ns + period_ns - refresh_ns / 2 } else { last_ns.saturating_sub(refresh_ns / 2) };
-        if lights_up_ns < earliest_ns {
-            lights_up_ns += (earliest_ns - lights_up_ns).div_ceil(refresh_ns) * refresh_ns;
+        if for_ns + photons_ns < earliest_ns {
+            if due {
+                // The program is faster than it was, or the display shows
+                // pictures sooner.  Without a ticket this once, time catches
+                // up.  A later moment instead would be as far ahead as the
+                // last one, and so on for as long as the program keeps up:
+                // everything would be drawn for poses predicted too far.
+                return;
+            }
+            for_ns += (earliest_ns - for_ns - photons_ns).div_ceil(refresh_ns) * refresh_ns;
         }
-        let should_render = self.ledger.is_seen(presenting, scene);
-        self.ledger.issue_ticket(!due, vsync.time_ns, refresh_ns, lights_up_ns, should_render);
-        self.pacing.issued(self.ledger.ticket().index, now_ns, should_render);
+        let (lights_up_ns, should_render) = (for_ns + photons_ns, self.ledger.is_seen(presenting, scene));
+        if !due {
+            self.ledger.issue_ticket(true, vsync.time_ns, refresh_ns, lights_up_ns, should_render);
+            self.pacing.issued(self.ledger.ticket().index, now_ns, for_ns, should_render);
+            return;
+        }
+        let planned = Planned { begins_ns, since_ns, vsync_ns: vsync.time_ns, for_ns, refresh_ns, lights_up_ns, should_render };
+        if begins_ns <= now_ns && self.may_begin(&planned, now_ns) {
+            self.hand_out(&planned, now_ns);
+        } else {
+            self.planned = Some(planned);
+        }
     }
 
     /// Frame rate and size, for whoever asks.
     pub fn activity(&self) -> SessionActivity {
         SessionActivity { fps: self.taken_ns.len() as f32, render_size: self.frame.as_ref().map_or([0; 2], |f| f.size) }
+    }
+}
+
+#[cfg(test)]
+mod replay;
+
+#[cfg(test)]
+mod tests {
+    use openvrx_ipc::session::AppKind;
+    use openvrx_ipc::shared::SessionState;
+
+    use super::*;
+    use crate::gpu::{AdapterChoice, Gpu};
+    use crate::ledger::tests::setup;
+
+    const REFRESH: u64 = 11_111_111;
+    const PHOTONS: u64 = 11_000_000;
+    const LEAD: u64 = 2_000_000;
+
+    /// A program that needs `took` for each of its frames, refresh after
+    /// refresh.  Returns how far ahead of the refresh each ticket was, in
+    /// refreshes, and `None` where there was none.
+    fn work(session: &mut Session, first: u64, took: &[u64]) -> Vec<Option<u64>> {
+        let mut last = session.ledger.ticket().display_time_ns;
+        let tickets = took.iter().enumerate().map(|(i, took)| {
+            let index = first + i as u64;
+            let time_ns = index * REFRESH;
+            let now_ns = time_ns - LEAD;
+            let before = session.ledger.ticket().index;
+            let timing =
+                Timing { now_ns, vsync: Vsync { index, time_ns }, refresh_ns: REFRESH, lead_ns: LEAD, photons_ns: PHOTONS, presenting: true };
+            session.offer_ticket(&timing, Some(session.id()));
+            let ticket = *session.ledger.ticket();
+            (ticket.index != before).then(|| {
+                // It begins the frame at once.
+                session.ledger.setup.block.begun.store(ticket.index, Ordering::Release);
+                session.pacing.finished(ticket.index, now_ns + took);
+                assert!(ticket.display_time_ns >= last + REFRESH / 2, "time goes on at refresh {index}");
+                last = ticket.display_time_ns;
+                (ticket.display_time_ns - PHOTONS - time_ns + REFRESH / 2) / REFRESH
+            })
+        });
+        tickets.collect()
+    }
+
+    #[test]
+    fn a_program_that_gets_faster_draws_for_the_next_refresh_again() {
+        let gpu = Gpu::new(AdapterChoice::Software, false).expect("the software device");
+        let fence = gpu.create_shared_fence().expect("a fence");
+        let mut session = Session::new(setup(7, AppKind::Scene), fence);
+        session.ledger.setup.block.state.store(SessionState::Focused as u32, Ordering::Release);
+        // While it loads, every frame takes long.
+        let loading = work(&mut session, 1000, &[40_000_000; 30]);
+        assert_eq!(loading.last(), Some(&Some(4)), "{loading:?}");
+        let playing = work(&mut session, 1030, &[6_000_000; 150]);
+        assert_eq!(playing.last(), Some(&Some(1)), "{playing:?}");
+        assert_eq!(playing.iter().filter(|ticket| ticket.is_none()).count(), 3, "one refresh for each it was too far ahead: {playing:?}");
+        // One slow frame among many changes nothing.
+        let mut hitch = [6_000_000; 40];
+        hitch[5] = 40_000_000;
+        assert!(work(&mut session, 1180, &hitch).iter().all(|ticket| *ticket == Some(1)));
     }
 }

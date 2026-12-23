@@ -35,6 +35,7 @@ pub mod session;
 pub mod setting;
 pub mod shared;
 pub mod status;
+pub mod switching;
 pub mod tools;
 pub mod transport;
 pub mod turn_off;

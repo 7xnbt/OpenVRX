@@ -10,17 +10,21 @@ use openvrx_core::display::HeadsetOutput;
 use openvrx_core::events::EventBus;
 use openvrx_core::registry::DeviceRegistry;
 use openvrx_ipc::session::{AppKind, OverlayAnchor};
-use openvrx_ipc::shared::{NamedEvent, RuntimeBlock, SessionBlock, SessionState, SharedBlock};
+use openvrx_core::time::shared_now_ns;
+use openvrx_ipc::shared::{
+    DevicePose, FrameSubmission, ImageRef, Layer, LayerView, NamedEvent, Placement, RuntimeBlock, SessionBlock, SessionState, SharedBlock, DEVICE_ACTIVE,
+    DEVICE_CONNECTED, DEVICE_POSE_VALID, LAYER_PROJECTION,
+};
 use windows::Win32::Graphics::Direct3D11::{ID3D11Fence, ID3D11Texture2D};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
 
 use super::*;
 use crate::api::{CompositorEvent, OverlayLayer};
-use crate::gpu::{handle, AdapterChoice};
+use crate::gpu::{cards, handle, AdapterChoice};
 use crate::ledger::tests::setup;
 use crate::renderer::output::fakes::{Direct, Screen, Taken};
 use crate::renderer::output::first_monitor;
-use crate::renderer::paint::tests::bench::{close, display, SIDE};
+use crate::renderer::paint::tests::bench::{close, display, facing, SIDE};
 use crate::renderer::paint::tools::target_view;
 
 const LONG: Duration = Duration::from_secs(10);
@@ -30,6 +34,8 @@ const GREEN: [u8; 3] = [0, 255, 0];
 /// The compositor and a headset whose driver takes its pictures.
 struct House {
     renderer: Arc<Renderer>,
+    /// Where the devices are.
+    runtime: Arc<SharedBlock<RuntimeBlock>>,
     screen: Arc<Screen>,
     driver: Arc<Direct>,
     pictures: Receiver<Taken>,
@@ -57,13 +63,21 @@ fn services() -> (CompositorServices, Receiver<CompositorEvent>) {
 
 impl House {
     fn new() -> Self {
+        Self::with(AdapterChoice::Software, None)
+    }
+
+    /// The compositor starts on the software renderer, the driver works with
+    /// this card, and says that it is the one with the LUID `named`.
+    fn with(card: AdapterChoice, named: Option<u64>) -> Self {
         let (services, events) = services();
+        let runtime = Arc::clone(&services.runtime);
         let options = RendererOptions { adapter: AdapterChoice::Software, assets: None, debug: true };
         let renderer = Renderer::start(services, options).expect("the compositor starts");
-        let (driver, pictures, refresh) = Direct::new(AdapterChoice::Software);
+        let (driver, pictures, refresh) = Direct::new(card);
         let screen = Screen::new(Arc::new(display()), HeadsetOutput::DriverDirect(Arc::clone(&driver) as _));
+        *lock(&screen.card) = named;
         renderer.set_headset(Some(Headset { name: "Fake".into(), display: Arc::clone(&screen) as _ }));
-        Self { renderer, screen, driver, pictures, refresh: Some(refresh), events }
+        Self { renderer, runtime, screen, driver, pictures, refresh: Some(refresh), events }
     }
 
     /// With a driver that never waits for its display.
@@ -170,6 +184,16 @@ impl Guest {
         renderer.set_overlay(id, OverlayState { visible: true, width_m: size / 100.0, anchor, ..OverlayState::default() });
     }
 
+    /// Deliver a frame that shows a swapchain to both eyes, drawn for eyes
+    /// at `eye`.
+    fn submit(&self, swapchain: u32, fence_value: u64, eye: Placement) {
+        let image = ImageRef { swapchain, ..ImageRef::default() };
+        let view = LayerView { image, bounds: [0.0, 0.0, 1.0, 1.0], fov: [-1.0, 1.0, 1.0, -1.0], pose: eye, ..LayerView::default() };
+        let mut submission = FrameSubmission { fence_value, ..FrameSubmission::default() };
+        submission.push(Layer { kind: LAYER_PROJECTION, views: [view; 2], color_scale: [1.0; 4], ..Layer::default() });
+        self.block.submit(submission);
+    }
+
     fn show(&self, renderer: &Renderer, overlay: u32, swapchain: u32, fence_value: u64, update: u64) {
         let image = OverlayImage { swapchain, image: 0, slice: 0, fence_value, update };
         renderer.set_overlay_image(overlay, image).expect("the picture is taken");
@@ -186,6 +210,37 @@ impl Guest {
         }
         last - first
     }
+}
+
+/// A headset whose driver takes the pictures turns them itself, and has to
+/// know what they were drawn for, not where the head is by now.
+#[test]
+fn a_driver_is_told_the_pose_a_frame_was_drawn_for() {
+    let house = House::fast();
+    let renderer = &house.renderer;
+    let now = facing(0.5, 0.0);
+    let headset = &house.runtime.devices[0];
+    headset.class.store(1, Ordering::Release);
+    let flags = DEVICE_CONNECTED | DEVICE_ACTIVE | DEVICE_POSE_VALID;
+    headset.pose.store(DevicePose { timestamp_ns: shared_now_ns(), placement: now, flags, ..DevicePose::default() });
+    let told = |taken: &Taken, pose: &Placement| taken.layer.iter().all(|eye| Placement::from_rows(&eye.head_pose).rotation().angle_between(pose.rotation()) < 1e-3);
+    house.see("the head without any program", |taken| told(taken, &now));
+
+    let guest = Guest::enter(renderer, 1, AppKind::Scene).expect("a session");
+    renderer.show_scene(Some(1));
+    let drawn = guest.paint(renderer, [(1, GREEN)]);
+    let earlier = facing(0.4, 0.1);
+    // Its image isn't turned here: the headset does that.  The program goes
+    // on drawing, because a single frame leads only for a moment, which a
+    // busy computer can miss.
+    house.see("the frame with its own pose", |taken| {
+        guest.submit(1, drawn, earlier);
+        told(taken, &earlier)
+    });
+    // The program stops: what moves with the head has to move again.
+    let start = Instant::now();
+    house.see("the newest pose again", |taken| told(taken, &now));
+    assert!(start.elapsed() < Duration::from_secs(5));
 }
 
 #[test]
@@ -297,6 +352,24 @@ fn a_driver_that_hangs_holds_nobody_up_and_is_named() {
     house.refresh = None;
 }
 
+/// Its display refreshes as the driver wants, whatever the user has chosen.
+#[test]
+fn a_driver_keeps_its_textures_when_another_refresh_rate_is_chosen() {
+    let house = House::fast();
+    house.see("the first picture", |_| true);
+    let geometry = DisplayGeometry { refresh_hz: 72.0, wanted_hz: Some(144.0), ..display() };
+    let (other, pictures, refresh) = Direct::new(AdapterChoice::Software);
+    drop(refresh);
+    let headset = |output| Headset { name: "Fake".into(), display: Screen::new(Arc::new(geometry.clone()), output) };
+    house.renderer.set_headset(Some(headset(HeadsetOutput::DriverDirect(Arc::clone(&house.driver) as _))));
+    house.hear("the new rate", |status| status.refresh_hz == 72.0);
+    // Everything about the display happens in order, so what came before is
+    // done once another driver gets the pictures.
+    house.renderer.set_headset(Some(headset(HeadsetOutput::DriverDirect(Arc::clone(&other) as _))));
+    see(&pictures, "a picture at the other one", |_| true);
+    assert_eq!(house.driver.made(), 2, "one set for each eye, made once");
+}
+
 #[test]
 fn a_driver_that_starts_over_is_followed() {
     let house = House::fast();
@@ -313,6 +386,25 @@ fn a_driver_that_starts_over_is_followed() {
         assert!(start.elapsed() < LONG, "it never gets them back");
         std::thread::sleep(Duration::from_millis(2));
     }
+}
+
+/// The software renderer and a graphics card stand for the two cards of a
+/// laptop: neither can open what the other has made.
+#[test]
+fn the_compositor_draws_on_the_card_of_the_drivers_textures_whatever_card_it_names() {
+    let cards = cards().expect("Windows lists the cards");
+    let Some(card) = cards.iter().find(|card| !card.made_up) else { return eprintln!("skipped: there is no graphics card") };
+    let gets_pictures = |on: AdapterChoice, named: Option<u64>| {
+        let mut house = House::with(on, named);
+        house.refresh = None;
+        house.see("a picture", |_| true);
+        house.hear("that all is well", |status| status.presenting && status.problem.is_none());
+    };
+    // Its textures are where the compositor draws already.
+    gets_pictures(AdapterChoice::Software, Some(card.luid));
+    // They are on another card, and it names that one, another one or none.
+    let others = cards.iter().map(|card| Some(card.luid));
+    others.chain([None]).for_each(|named| gets_pictures(AdapterChoice::Luid(card.luid), named));
 }
 
 #[test]

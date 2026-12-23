@@ -5,14 +5,16 @@ use std::time::{Duration, Instant};
 
 use glam::{Quat, Vec3};
 use openvrx_config::OutputChoice;
-use openvrx_core::display::{EdidId, HeadsetOutput};
+use openvrx_core::display::{DriverDirectMode, EdidId, HeadsetOutput, SwapTextureDesc};
 use openvrx_core::time::{shared_now_ns, SystemClock};
+use openvrx_ipc::formats::RGBA8_SRGB;
 use openvrx_ipc::shared::Placement;
 
+use super::driver_direct::on_made_up_twin;
 use super::fakes::{Direct, Passing, Screen, Taken};
 use super::monitor::tests::panel;
 use super::{better_card, open, Moment, Output, Refused, Runners, Shown, Wanted};
-use crate::gpu::{cards, AdapterChoice};
+use crate::gpu::{cards, AdapterChoice, Card, Gpu};
 use crate::renderer::paint::tests::bench::{close, display, Bench, SIDE};
 use crate::renderer::paint::tests::brake::Brake;
 use crate::renderer::reports::lock;
@@ -32,7 +34,7 @@ fn moment(number: u64) -> Moment {
 fn moment_at(number: u64, time_ns: u64) -> Moment {
     let vsync = Vsync { index: number, time_ns };
     let head = Placement::new(Vec3::new(0.0, 1.5, number as f32), Quat::from_rotation_y(0.1));
-    Moment { vsync, lights_up_ns: vsync.time_ns + 20_000_000, head }
+    Moment { vsync, lights_up_ns: vsync.time_ns + 20_000_000, head, under_way: 1 }
 }
 
 /// A picture of one colour for each eye.
@@ -195,7 +197,7 @@ fn the_driver_sets_the_pace() {
         let heard = feedback(&mut *output);
         let vsync = heard.vsync_ns.expect("it was blocked until its refresh");
         assert!(vsync >= before && vsync <= shared_now_ns());
-        assert_eq!(heard.late, late);
+        assert_eq!((heard.late, heard.mistimed), (late, u32::from(late)));
     }
 
     // It reports its refreshes: those count, not how long it waits.
@@ -268,10 +270,106 @@ fn the_processor_gives_way_to_a_graphics_card_for_a_real_panel() {
     assert_eq!(better_card(&bench.gpu, &wanted), None);
 }
 
+/// The software renderer and a graphics card stand for the two cards of a
+/// laptop: neither can open what the other has made.
+#[test]
+fn the_compositor_hears_which_card_a_drivers_textures_are_on() {
+    let bench = Bench::new();
+    let cards = cards().expect("Windows lists the cards");
+    let Some(card) = cards.iter().find(|card| card.luid != bench.gpu.luid) else {
+        eprintln!("skipped: there is no graphics card");
+        return;
+    };
+    let (driver, _pictures, _refresh) = Direct::new(AdapterChoice::Luid(card.luid));
+    let (wanted, _) = wanted(&bench, HeadsetOutput::DriverDirect(Arc::clone(&driver) as _));
+    let refused = open(&bench.gpu, &wanted, &mut Runners::default()).err().expect("its textures are on the other card");
+    assert_eq!(refused.card.as_ref().map(|card| card.luid), Some(card.luid), "{refused:?}");
+    // There it works.
+    let there = Gpu::new(AdapterChoice::Luid(card.luid), false).expect("the card works");
+    assert!(open(&there, &wanted, &mut Runners::default()).expect("the textures can be used").is_some());
+}
+
+#[test]
+fn a_driver_that_names_its_card_gets_pictures_on_it() {
+    let bench = Bench::new();
+    let cards = cards().expect("Windows lists the cards");
+    let (driver, _pictures) = Passing::new(AdapterChoice::Luid(bench.gpu.luid));
+    let (wanted, screen) = wanted(&bench, HeadsetOutput::Virtual(driver as _));
+    // It says nothing, or names the card in use.
+    assert_eq!(better_card(&bench.gpu, &wanted), None);
+    *lock(&screen.card) = Some(bench.gpu.luid);
+    assert_eq!(better_card(&bench.gpu, &wanted), None);
+    for card in cards.iter().filter(|card| card.luid != bench.gpu.luid) {
+        *lock(&screen.card) = Some(card.luid);
+        assert_eq!(better_card(&bench.gpu, &wanted).as_ref(), Some(card));
+    }
+}
+
+/// The textures of a driver that shows pictures itself are on its card,
+/// whatever it says.
+#[test]
+fn the_card_a_driver_names_does_not_count_when_it_shows_pictures_itself() {
+    let bench = Bench::new();
+    let (driver, _pictures, _refresh) = Direct::new(AdapterChoice::Luid(bench.gpu.luid));
+    let (wanted, screen) = wanted(&bench, HeadsetOutput::DriverDirect(driver as _));
+    for card in cards().expect("Windows lists the cards") {
+        *lock(&screen.card) = Some(card.luid);
+        assert_eq!(better_card(&bench.gpu, &wanted), None);
+    }
+}
+
+/// Needs a PC with a program that makes up monitors.
+#[test]
+fn a_driver_on_the_entry_for_made_up_monitors_is_noticed() {
+    let cards = cards().expect("Windows lists the cards");
+    let twins = cards.iter().filter(|card| card.made_up).find_map(|twin| {
+        let real = cards.iter().find(|card| !card.made_up && card.name == twin.name)?;
+        Some((real, twin))
+    });
+    let Some((real, twin)) = twins else { return eprintln!("skipped: no card is listed twice") };
+    let gpu = Gpu::new(AdapterChoice::Luid(real.luid), false).expect("the card works");
+    let size = [16, 16];
+    let noticed = |on: &Card| {
+        let (driver, _pictures, _refresh) = Direct::new(AdapterChoice::Luid(on.luid));
+        let desc = SwapTextureDesc { width: size[0], height: size[1], format: RGBA8_SRGB, sample_count: 1 };
+        let set = driver.create_textures(std::process::id(), desc).expect("textures");
+        on_made_up_twin(&gpu, &set, size).map(|card| card.luid)
+    };
+    assert_eq!(noticed(twin), Some(twin.luid));
+    assert_eq!(noticed(real), None);
+}
+
 #[test]
 fn a_panel_without_its_mode_yet_is_tried_again() {
     let refused = Refused::no_mode("Fake", [4000, 2040]);
     assert!(refused.retry && refused.problem.contains("4000 x 2040"), "{refused:?}");
+}
+
+#[test]
+fn a_driver_that_passes_a_picture_on_too_late_is_noticed() {
+    const PERIOD: u64 = 11_111_111;
+    let mut bench = Bench::new();
+    let (driver, pictures) = Passing::new(AdapterChoice::Luid(bench.gpu.luid));
+    let (wanted, _) = wanted(&bench, HeadsetOutput::Virtual(driver as _));
+    let mut runners = Runners::default();
+    let mut output = open(&bench.gpu, &wanted, &mut runners).expect("the driver is there").expect("an output");
+    assert_eq!(output.feedback(PERIOD), None);
+    paint(&mut bench, [1; 3], [2; 3]);
+    for late in [false, false, true, false] {
+        // Far off, however slow this PC is at the moment.
+        let planned_ns = if late { shared_now_ns() - 500_000_000 } else { shared_now_ns() + 60_000_000_000 };
+        hand_over(&bench, &mut *output, &moment_at(1, planned_ns));
+        pictures.recv_timeout(LONG).expect("the driver gets the picture");
+        let start = Instant::now();
+        let heard = loop {
+            if let Some(feedback) = output.feedback(PERIOD) {
+                break feedback;
+            }
+            assert!(start.elapsed() < LONG, "never heard of a refresh");
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert_eq!((heard.late, heard.mistimed), (late, u32::from(late)));
+    }
 }
 
 #[test]

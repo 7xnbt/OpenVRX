@@ -1,8 +1,8 @@
 //! Draws a [`Picture`].
 //!
 //! ```text
-//!   surroundings ─► the world ─► fades ─► overlays ─► dim ─► boundary ─►
-//!   dashboard ─► controllers ─► eye image ─► lens correction ─► output
+//!   surroundings ─► the world ─► fades ─► overlays ─► dim ─► camera ─►
+//!   boundary ─► dashboard ─► controllers ─► eye image ─► lens correction ─► output
 //! ```
 //!
 //! Colours are added up in linear light.  The eye images keep them
@@ -10,6 +10,7 @@
 //! shown as it is comes out as the same numbers.
 
 pub mod boundary;
+pub mod camera;
 pub mod layers;
 pub mod lens;
 pub mod models;
@@ -27,18 +28,17 @@ use windows::core::Result;
 use windows::Win32::Graphics::Direct3D11::{ID3D11DepthStencilView, ID3D11RenderTargetView};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
 
-use super::picture::{Backdrop, EyeView, Picture, PlaceColors, Shape};
+use super::picture::{EyeView, Picture};
 use crate::gpu::Gpu;
 use lens::Lenses;
 use models::Light;
 use shaders::Compiled;
-use surroundings::Dunes;
 use targets::{Image, Targets};
 use tools::{Depth, Edges, Tools};
 
 /// Things closer to the eye than this aren't drawn.
 pub const NEAR: f32 = 0.03;
-/// Nor those farther away.  The dunes end before it.
+/// Nor those farther away.
 pub const FAR: f32 = 400.0;
 
 /// `cbuffer Eye` of `common.hlsl`.
@@ -77,20 +77,16 @@ impl Canvas {
     }
 }
 
-/// Light on the controllers where no drawn place gives any.
-const PLAIN_LIGHT: PlaceColors = PlaceColors { sky: [0.8, 0.85, 0.9], horizon: [0.9; 3], ground: [0.45, 0.43, 0.4], grid: [0.0; 3] };
-
 /// Draws pictures.  It uses the device's immediate context, so there is one
 /// of it, on one thread.
 pub struct Painter {
     tools: Tools,
-    dunes: Dunes,
 }
 
 impl Painter {
     /// Make everything on a device.
     pub fn new(gpu: &Gpu, shaders: &Compiled) -> Result<Self> {
-        Ok(Self { tools: Tools::new(gpu, shaders)?, dunes: Dunes::new(gpu)? })
+        Ok(Self { tools: Tools::new(gpu, shaders)? })
     }
 
     /// The device everything is on.
@@ -138,14 +134,14 @@ impl Painter {
 
         // Meshes have edges that only several samples per pixel smooth.
         // Everything else smooths its own.
-        let meshes = !picture.models.is_empty() || surroundings.is_some_and(|s| matches!(s.backdrop, Backdrop::Drawn { dunes: true, .. }));
+        let meshes = !picture.models.is_empty();
         let (color, depth) = if meshes { (&targets.smooth.target, &targets.smooth.depth) } else { (&image.target, &targets.depth) };
         self.begin_target(color, depth, area);
         if let Some(hidden) = &canvas.lenses.hidden[eye] {
             tools.mark_hidden(hidden);
         }
         if let Some(surroundings) = surroundings {
-            surroundings::draw(tools, &self.dunes, eye, view, clip_from_room, surroundings)?;
+            surroundings::draw(tools, eye, view, surroundings)?;
         }
         if weight >= 1.0 {
             for layer in picture.world.iter().filter(|l| seen(l.eye)) {
@@ -166,9 +162,8 @@ impl Painter {
             lens::tint(tools, [0.0, 0.0, 0.0, picture.dim.min(1.0)])?;
         }
         // Not darkened: it shows the room behind the dashboard.
-        for layer in picture.camera.iter().filter(|l| seen(l.eye)) {
-            let depth = if matches!(layer.shape, Shape::View { .. }) { Depth::Flat } else { Depth::Hides };
-            layers::draw(tools, view, layer, depth)?;
+        for picture in picture.camera.iter().filter(|c| seen(c.eye)) {
+            camera::draw(tools, view, picture)?;
         }
         for (mesh, look) in picture.boundary.iter().chain(&picture.new_line) {
             boundary::draw(tools, mesh, look)?;
@@ -177,13 +172,8 @@ impl Painter {
             layers::draw(tools, view, layer, Depth::Hides)?;
         }
         if !picture.models.is_empty() {
-            let colors = match picture.surroundings.as_ref().map(|s| &s.backdrop) {
-                Some(Backdrop::Drawn { colors, .. }) => *colors,
-                _ => PLAIN_LIGHT,
-            };
             let origin = picture.surroundings.as_ref().map(|s| s.origin).unwrap_or_default();
-            let (above, below) = surroundings::ambient(&colors);
-            let light = Light { direction: origin.rotation() * surroundings::sun(), color: surroundings::SUN_COLOR, above, below };
+            let light = Light::turned(origin.rotation());
             models::draw(tools, view.pose.translation(), &light.tinted(picture.model_look.tint), picture.model_look.opacity, &picture.models)?;
         }
         tools.no_image();

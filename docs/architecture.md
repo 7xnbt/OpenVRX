@@ -27,15 +27,35 @@ SteamVR's drivers ──► driver host ──► device registry ──► trac
 ```
 
 The compositor runs on the display's clock. Shortly before each refresh it
-takes the newest finished image of the game, moves it to where the head will
+takes the game's image for this refresh, moves it to where the head will
 be when the panel lights up, draws overlays and the boundary over it, and
 corrects the lenses' distortion. A game that misses a refresh is shown again
 from the new head position.
+
+Each image is drawn for one refresh. The compositor watches how long the
+game's processor and graphics card work take and plans the image one to four
+refreshes ahead, as few as the game needs. An image that is ready too early
+waits for its refresh, so that the next one doesn't find a gap. A frame-rate
+limit is always a whole number of refreshes for each image.
 
 The picture reaches the panel in one of three ways, whichever the driver and
 the graphics card allow: the headset as a monitor, Windows' own interface for
 headsets, or NVIDIA's direct mode. Some drivers take the finished picture
 themselves.
+
+For the first three, the compositor's process takes the highest rank Windows
+gives it on the graphics card, so that its pictures don't wait behind a game's.
+Where a driver takes the picture, or it goes to a window, it keeps the second
+highest: a driver may encode video in the same process, which can freeze at the
+highest rank. How long the pictures take is measured all the time. When that is
+more than fits into a refresh, each one is begun a refresh earlier and two are
+under way at once, so that every refresh still has a new picture; the head
+position is predicted that much further. As soon as it fits again, the
+compositor goes back to starting as late as it can, with one picture under way:
+if that is late, the next one is left out, so that the ones after it are on time
+again. Refreshes that showed an old picture, and pictures that were shown at
+another refresh than the one they were drawn for, are counted separately in the
+log, by `openvrxctl` and on the performance page.
 
 ## Drivers
 
@@ -88,10 +108,42 @@ through SteamVR's Lighthouse driver.
 Images go from the game to the compositor in shared memory of the graphics
 card and are never copied through the processor.
 
+**One game at a time.** Starting a game closes the one that runs, unless the
+user has switched that off. The old one is asked to quit; after 5 s its windows
+are asked to close, as by Alt+F4; after 10 s more its process is ended. A
+program that answers OpenVR's request to quit gets more time, 90 s at most,
+and one that shows another window instead of closing gets 45 s for the user's
+answer. A program that left VR when asked is only ended if Steam says that it is
+a game and it asks nothing, or if it doesn't react any more, and not at all if
+the user made it quit; 30 s after leaving VR it doesn't count as a running game
+any more. When the user takes the new start back, the old
+game is shown again if it still runs.
+Started from the app, the dashboard or `openvrxctl`, a known game waits for the
+old one to go, for up to 8 s; other programs start at once, and what they are
+is remembered when they open their session. A game that still waits then doesn't
+start any more, unless the other program is known to be a tool. A game that starts any other way
+closes the old one at that moment. Overlays, tools, the new game's launcher
+and a program that starts itself again are left alone
+(`openvrx-sessions/src/manager/closing.rs`,
+`bins/openvrxd/src/apps/switching.rs`).
+
 **Act as SteamVR** puts OpenVRX in front of the list of OpenVR runtimes while
 it runs, and puts back exactly what was there when it ends, also after a
 crash. Making OpenVRX the OpenXR runtime needs administrator rights, so it has
 a button of its own.
+
+**Keep SteamVR from starting** holds SteamVR's four start programs open
+without sharing them while the app is open or a VR program uses the runtime,
+so Windows refuses to start them. Games count, and overlays that the user
+opened; tools that draw nothing and overlays that start with the runtime
+don't, as they stay for as long as it runs. No file changes, and Windows lets
+go of them however OpenVRX ends. One that ran before OpenVRX stays, and the
+user is asked. When SteamVR starts while nobody uses a runtime without the
+app, that runtime ends, as both would want the headset.
+
+Quitting the app hides its windows at once. The runtime then ends in the
+background, by force after 22 s, and a watchdog ends the app's own process if
+that hangs, so nothing without a window stays behind.
 
 ## The dashboard
 

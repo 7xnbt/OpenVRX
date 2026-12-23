@@ -179,9 +179,10 @@ impl Recent {
         self.values.is_empty()
     }
 
-    /// The smallest one, or `None` before the first.
-    pub fn low(&self) -> Option<u64> {
-        self.values.iter().min().copied()
+    /// The smallest value that at least a quarter of them don't exceed, or
+    /// `None` before the first one.
+    pub fn lower_quarter(&self) -> Option<u64> {
+        self.ranked(|count| (count - 1) / 4)
     }
 
     /// The value that all but a `fraction` of them stay below (0: the
@@ -201,6 +202,26 @@ impl Recent {
         }
         (!self.values.is_empty()).then_some(top[skip])
     }
+
+    /// The value in the middle, or `None` before the first one.
+    pub fn middle(&self) -> Option<u64> {
+        self.ranked(|count| count / 2)
+    }
+
+    /// The value at a place among them, smallest first.
+    fn ranked(&self, place: impl Fn(usize) -> usize) -> Option<u64> {
+        // On the stack, for the frame loop; none of those that are asked for
+        // this keep more.
+        let mut sorted = [0u64; SAMPLES];
+        let count = self.values.len().min(SAMPLES);
+        sorted.iter_mut().zip(self.values.iter().rev()).for_each(|(slot, value)| *slot = *value);
+        (count > 0).then(|| *sorted[..count].select_nth_unstable(place(count)).1)
+    }
+
+    /// How many values are larger than `limit`.
+    pub fn above(&self, limit: u64) -> usize {
+        self.values.iter().filter(|value| **value > limit).count()
+    }
 }
 
 /// How early the compositor starts before anything was measured.
@@ -212,6 +233,23 @@ const LEAST_LEAD_NS: u64 = 1_200_000;
 /// What one missed refresh adds, and the most they add together.
 const MISS_NS: u64 = 400_000;
 const MOST_CAUTION_NS: u64 = 4_000_000;
+/// Refreshes over which that fades away.  Where the whole way to the display
+/// is measured, a picture that is late has said by itself how much earlier the
+/// next ones have to start, and this only bridges the first moment.
+const FADES: u64 = 1024;
+const FADES_WHEN_MEASURED: u64 = 128;
+
+/// Refreshes the compositor learns from, about two seconds, and the part of
+/// them that may take longer than it plans for.
+const SAMPLES: usize = 180;
+const SELDOM: f32 = 0.01;
+
+/// So many of the last pictures ([`SAMPLES`]) that take longer than a refresh
+/// has room for are no hitches any more.
+const TOO_LONG: usize = 6;
+/// Refreshes in a row that have to fit easily before pictures are started
+/// within one refresh again.
+const CALM: u32 = 90;
 
 /// How long before a refresh the compositor has to start.
 ///
@@ -219,30 +257,62 @@ const MOST_CAUTION_NS: u64 = 4_000_000;
 /// by a microsecond is shown a whole refresh later.  So it starts as early as
 /// nearly all of the last refreshes needed, a little earlier after a miss, and
 /// gets bolder again when all goes well.
+///
+/// If the card is so busy that the way to the display doesn't fit into a
+/// refresh, starting right after the last one isn't enough: every picture
+/// would come too late, take the place of the next, and be seen twice.  Then
+/// pictures are started more than one refresh ahead, so that two are on their
+/// way at the same time, and there is still a new one for each refresh.
+///
+/// Two are allowed only as long as they are really started that early.  With a
+/// later start, the picture before is on the display already.  If it isn't, it
+/// is late, and then the next one has to be left out: otherwise every picture
+/// from there on would wait for the one before and be shown a refresh too late.
 #[derive(Debug, Clone)]
 pub struct WakeBudget {
     cpu: Recent,
     gpu: Recent,
+    way: Recent,
     caution_ns: u64,
-}
-
-impl Default for WakeBudget {
-    fn default() -> Self {
-        Self { cpu: Recent::new(90), gpu: Recent::new(90), caution_ns: 0 }
-    }
+    /// Pictures the output can have on their way at the same time.
+    deepest: u32,
+    /// Pictures are started more than one refresh ahead if they need that.
+    early: bool,
+    /// Refreshes in a row that would have fitted into one easily.
+    calm: u32,
 }
 
 impl WakeBudget {
+    /// Nothing was measured yet.  The output can have `deepest` pictures on
+    /// their way at the same time.
+    pub fn new(deepest: u32) -> Self {
+        let recent = || Recent::new(SAMPLES);
+        Self { cpu: recent(), gpu: recent(), way: recent(), caution_ns: 0, deepest, early: false, calm: 0 }
+    }
+
     /// The compositor's thread needed this long, from the time it wanted to
     /// wake up until it had handed over the picture.
     pub fn cpu_took(&mut self, ns: u64) {
         self.cpu.push(ns);
-        self.caution_ns -= self.caution_ns / 256;
+        let fades = if self.way.is_empty() { FADES } else { FADES_WHEN_MEASURED };
+        self.caution_ns -= self.caution_ns / fades;
     }
 
-    /// Its GPU work took this long.
+    /// Its GPU work took this long.  Only counts for outputs that don't say
+    /// more ([`way_took`](Self::way_took)).
     pub fn gpu_took(&mut self, ns: u64) {
         self.gpu.push(ns);
+    }
+
+    /// From handing a picture over until the display could have shown it.
+    ///
+    /// That is longer than the compositor's own work on the graphics card,
+    /// often several times: the work waits behind that of the running
+    /// program, and some displays need another copy and a call to their
+    /// driver.  Without counting that, pictures miss their refresh whenever
+    /// the card is busy, and the one before is shown twice.
+    pub fn way_took(&mut self, ns: u64) {
+        self.way.push(ns);
     }
 
     /// A picture came too late.
@@ -250,29 +320,78 @@ impl WakeBudget {
         self.caution_ns = (self.caution_ns + MISS_NS).min(MOST_CAUTION_NS);
     }
 
+    /// The longest time before a refresh that leaves the pictures one after
+    /// the other.
+    fn room_in_one(refresh_ns: u64) -> u64 {
+        (refresh_ns / 10 * 9).max(LEAST_LEAD_NS)
+    }
+
+    /// What the last refreshes took, but for a few, and a margin.  `None` while
+    /// too little is known.
+    fn took(&self) -> Option<u64> {
+        // A hitch every few seconds is cheaper than an old head pose in all
+        // the other pictures.  More than that is seen: every picture that is
+        // late doubles what the eyes follow.
+        let cpu = self.cpu.high(SELDOM).filter(|_| self.cpu.len() >= 10)?;
+        let card = self.way.high(SELDOM).or_else(|| self.gpu.high(SELDOM));
+        Some(cpu + card.unwrap_or(0) + MARGIN_NS)
+    }
+
+    /// Decide whether pictures may start more than one refresh ahead.  Once
+    /// per refresh.
+    pub fn settle(&mut self, refresh_ns: u64) {
+        if !self.early {
+            let cpu = self.cpu.middle().unwrap_or(0);
+            let room = Self::room_in_one(refresh_ns).saturating_sub(cpu);
+            self.early = self.deepest > 1 && self.way.above(room) >= TOO_LONG;
+            self.calm = 0;
+            return;
+        }
+        // Caution doesn't count here: it says that a picture was late, not that
+        // the next ones need longer.  Beginning needs several pictures that are
+        // longer than this without a margin, so it doesn't go back and forth.
+        let fits = self.took().is_none_or(|took| took <= Self::room_in_one(refresh_ns));
+        self.calm = if fits { self.calm + 1 } else { 0 };
+        self.early = self.calm < CALM;
+    }
+
+    /// Pictures that may be on their way to the display at the same time.
+    pub fn pictures_under_way(&self, refresh_ns: u64) -> u32 {
+        if self.lead_ns(refresh_ns) > refresh_ns {
+            2
+        } else {
+            1
+        }
+    }
+
     /// How long before the refresh to start.
     pub fn lead_ns(&self, refresh_ns: u64) -> u64 {
-        let most = (refresh_ns / 10 * 7).max(LEAST_LEAD_NS);
-        if self.cpu.len() < 10 {
-            return (FIRST_LEAD_NS + self.caution_ns).clamp(LEAST_LEAD_NS, most);
+        let room = Self::room_in_one(refresh_ns);
+        let needs = self.took().unwrap_or(FIRST_LEAD_NS) + self.caution_ns;
+        if self.early && needs > room {
+            // Never right after a refresh: whether the picture before has made
+            // it to the display is only known a moment later.
+            needs.clamp(refresh_ns + refresh_ns / 20, refresh_ns + room)
+        } else {
+            needs.clamp(LEAST_LEAD_NS, room)
         }
-        // Two late pictures in a second are cheaper than an old head pose in
-        // all the others.
-        let usual = self.cpu.high(0.03).unwrap_or(0) + self.gpu.high(0.03).unwrap_or(0);
-        (usual + MARGIN_NS + self.caution_ns).clamp(LEAST_LEAD_NS, most)
+    }
+
+    /// With less time than this before a refresh, a picture would most likely
+    /// come too late for it.
+    pub fn least_ns(&self, refresh_ns: u64) -> u64 {
+        let usual = self.cpu.middle().zip(self.way.middle()).map_or(0, |(cpu, way)| cpu + way);
+        let lead = self.lead_ns(refresh_ns);
+        // Half of the time that is planned is often enough.
+        (lead / 2).max(usual).min(lead)
     }
 }
 
-/// Time between two frames of a program that may draw `cap` frames per
-/// second (0: as many as the display shows), in whole refreshes and never
-/// faster than allowed.
+/// Time between two frames of a program with a limit of `cap` frames per
+/// second (0: none), in whole refreshes: what the settings say about it.
 pub fn frame_period_ns(refresh_ns: u64, cap: f32) -> u64 {
-    if !cap.is_finite() || cap <= 0.0 {
-        return refresh_ns;
-    }
-    let wanted = 1e9 / f64::from(cap);
-    let refreshes = ((wanted / refresh_ns.max(1) as f64) - 1e-3).ceil().clamp(1.0, 1000.0);
-    refreshes as u64 * refresh_ns
+    let hz = (1e9 / refresh_ns.max(1) as f64) as f32;
+    u64::from(openvrx_config::frame_limit::refreshes_per_frame(cap, hz)) * refresh_ns
 }
 
 #[cfg(test)]
@@ -351,7 +470,7 @@ mod tests {
     #[test]
     fn the_largest_values_are_found() {
         let mut recent = Recent::new(50);
-        assert_eq!(recent.high(0.0), None);
+        assert_eq!((recent.high(0.0), recent.lower_quarter()), (None, None));
         for n in 0..200u64 {
             recent.push((n * 37) % 100);
         }
@@ -361,22 +480,27 @@ mod tests {
         assert_eq!(recent.high(0.0), Some(sorted[0]));
         assert_eq!(recent.high(0.04), Some(sorted[2]));
         assert_eq!(recent.high(0.1), Some(sorted[5]));
+        assert_eq!(recent.middle(), Some(sorted[24]));
+        // 13 of the 50 are not above it.
+        assert_eq!(recent.lower_quarter(), Some(sorted[50 - 13]));
+        assert_eq!(recent.above(sorted[7]), sorted.iter().filter(|v| **v > sorted[7]).count());
     }
 
     #[test]
     fn the_compositor_starts_as_late_as_it_can() {
         let refresh = 11_111_111;
-        let mut budget = WakeBudget::default();
+        let mut budget = WakeBudget::new(2);
         assert_eq!(budget.lead_ns(refresh), FIRST_LEAD_NS);
-        for n in 0..90 {
-            // One refresh in a hundred is slow.
+        for n in 0..SAMPLES {
+            // One refresh in all of them is slow.
             budget.cpu_took(if n == 50 { 6 * MS } else { 500_000 });
             budget.gpu_took(400_000);
         }
         assert_eq!(budget.lead_ns(refresh), 900_000 + MARGIN_NS);
         budget.missed();
         assert_eq!(budget.lead_ns(refresh), 900_000 + MARGIN_NS + MISS_NS);
-        for _ in 0..2_000 {
+        assert_eq!(budget.pictures_under_way(refresh), 1);
+        for _ in 0..4_000 {
             budget.cpu_took(500_000);
         }
         assert!(budget.lead_ns(refresh) < 900_000 + MARGIN_NS + MISS_NS / 2);
@@ -384,19 +508,119 @@ mod tests {
         for _ in 0..90 {
             budget.cpu_took(50 * MS);
         }
-        assert_eq!(budget.lead_ns(refresh), refresh / 10 * 7);
+        assert_eq!(budget.lead_ns(refresh), refresh / 10 * 9);
     }
 
     #[test]
-    fn caps_are_whole_refreshes_and_never_exceeded() {
+    fn the_whole_way_to_the_display_counts_not_only_the_drawing() {
+        let refresh = 6_944_444;
+        let mut budget = WakeBudget::new(2);
+        for _ in 0..SAMPLES {
+            budget.cpu_took(900_000);
+            budget.gpu_took(400_000);
+        }
+        assert_eq!(budget.lead_ns(refresh), 1_300_000 + MARGIN_NS);
+        // The card is busy with a game: the same drawing is ready later.
+        for _ in 0..SAMPLES {
+            budget.way_took(3_500_000);
+        }
+        assert_eq!(budget.lead_ns(refresh), 4_400_000 + MARGIN_NS, "at 144 Hz there is still room for that");
+    }
+
+    /// Let so many refreshes pass whose pictures take this long to the display.
+    fn pass(budget: &mut WakeBudget, refresh: u64, count: usize, way: u64) {
+        for _ in 0..count {
+            budget.cpu_took(500_000);
+            budget.way_took(way);
+            budget.settle(refresh);
+        }
+    }
+
+    #[test]
+    fn a_way_that_does_not_fit_into_a_refresh_is_begun_in_the_one_before() {
+        let refresh = 11_111_111;
+        let mut budget = WakeBudget::new(2);
+        pass(&mut budget, refresh, SAMPLES, 2 * MS);
+        // A few hitches are no reason to show older head poses.
+        pass(&mut budget, refresh, TOO_LONG - 1, 14 * MS);
+        assert_eq!((budget.pictures_under_way(refresh), budget.lead_ns(refresh)), (1, refresh / 10 * 9));
+        pass(&mut budget, refresh, 1, 14 * MS);
+        assert_eq!((budget.pictures_under_way(refresh), budget.lead_ns(refresh)), (2, 14_500_000 + MARGIN_NS));
+        // As soon as the last ones needed less, so do the next, and they are
+        // begun one after the other.
+        pass(&mut budget, refresh, SAMPLES, 2 * MS);
+        assert_eq!((budget.pictures_under_way(refresh), budget.lead_ns(refresh)), (1, 2_500_000 + MARGIN_NS));
+        // After a while of that, a few hitches are only hitches again.
+        pass(&mut budget, refresh, CALM as usize, 2 * MS);
+        pass(&mut budget, refresh, TOO_LONG - 1, 14 * MS);
+        assert_eq!(budget.pictures_under_way(refresh), 1);
+        // An output that takes one picture at a time isn't given two.
+        let mut single = WakeBudget::new(1);
+        pass(&mut single, refresh, SAMPLES, 14 * MS);
+        assert_eq!((single.pictures_under_way(refresh), single.lead_ns(refresh)), (1, refresh / 10 * 9));
+    }
+
+    #[test]
+    fn a_way_at_the_limit_does_not_go_back_and_forth() {
+        let refresh = 11_111_111;
+        let mut budget = WakeBudget::new(2);
+        // Every other one is too long, the others are not.
+        let mut changes = 0;
+        for n in 0..20 * SAMPLES {
+            let before = budget.pictures_under_way(refresh);
+            pass(&mut budget, refresh, 1, if n % 2 == 0 { 9_700_000 } else { 8_500_000 });
+            changes += u32::from(budget.pictures_under_way(refresh) != before);
+        }
+        assert_eq!((budget.pictures_under_way(refresh), changes), (2, 1));
+    }
+
+    #[test]
+    fn two_pictures_are_under_way_only_if_they_are_begun_that_early() {
+        for refresh in [16_666_667, 11_169_515, 8_333_333, 6_944_444] {
+            let mut budget = WakeBudget::new(2);
+            for way in (MS / 2..2 * refresh).step_by(100_000) {
+                pass(&mut budget, refresh, SAMPLES + CALM as usize, way);
+                let (lead, under_way) = (budget.lead_ns(refresh), budget.pictures_under_way(refresh));
+                match under_way {
+                    1 => assert!(lead <= refresh / 10 * 9, "{way}: {lead} of {refresh}"),
+                    _ => assert!(lead > refresh + refresh / 25, "{way}: {lead} of {refresh}"),
+                }
+            }
+            assert_eq!(budget.pictures_under_way(refresh), 2);
+        }
+    }
+
+    #[test]
+    fn a_way_that_fits_again_ends_it_also_after_a_late_picture_and_at_a_high_rate() {
+        // 6.1 of 6.9 ms, which leaves little room, but enough.
+        let refresh = 6_944_444;
+        let mut budget = WakeBudget::new(2);
+        pass(&mut budget, refresh, SAMPLES, 9 * MS);
+        assert_eq!(budget.pictures_under_way(refresh), 2);
+        (0..10).for_each(|_| budget.missed());
+        pass(&mut budget, refresh, SAMPLES + CALM as usize, 5 * MS);
+        assert!(!budget.early, "it never ends");
+    }
+
+    #[test]
+    fn a_late_picture_is_soon_forgotten_where_the_way_is_measured() {
+        let refresh = 11_111_111;
+        let mut budget = WakeBudget::new(2);
+        pass(&mut budget, refresh, SAMPLES, 4 * MS);
+        let usual = budget.lead_ns(refresh);
+        // One in a hundred may be late, for as long as it takes.
+        for _ in 0..30 {
+            budget.missed();
+            pass(&mut budget, refresh, 100, 4 * MS);
+        }
+        assert!(budget.lead_ns(refresh) < usual + MISS_NS, "{} instead of {usual}", budget.lead_ns(refresh));
+    }
+
+    #[test]
+    fn caps_are_whole_refreshes() {
         let refresh = 1_000_000_000 / 90;
-        assert_eq!(frame_period_ns(refresh, 0.0), refresh);
-        assert_eq!(frame_period_ns(refresh, 90.0), refresh);
-        assert_eq!(frame_period_ns(refresh, 120.0), refresh);
-        assert_eq!(frame_period_ns(refresh, 89.0), 2 * refresh);
-        assert_eq!(frame_period_ns(refresh, 45.0), 2 * refresh);
-        assert_eq!(frame_period_ns(refresh, 40.0), 3 * refresh);
-        assert_eq!(frame_period_ns(refresh, f32::NAN), refresh);
-        assert_eq!(frame_period_ns(refresh, 1e-20), 1000 * refresh);
+        for (cap, refreshes) in [(0.0, 1), (90.0, 1), (120.0, 1), (72.0, 1), (53.0, 2), (45.0, 2), (30.0, 3), (f32::NAN, 1), (1e-20, 1000)] {
+            assert_eq!(frame_period_ns(refresh, cap), refreshes * refresh, "{cap}");
+        }
     }
 }

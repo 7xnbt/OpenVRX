@@ -99,9 +99,10 @@ impl Part {
         let timings = &self.timings;
         let (Some(first), Some(last)) = (timings.first(), timings.last()) else { return println!("{:<14} nothing was shown", self.name) };
         let missed: u32 = timings.iter().map(|t| t.missed).sum();
+        let mistimed: u32 = timings.iter().map(|t| t.mistimed).sum();
         let fresh = timings.iter().filter(|t| t.fresh).count() * 100 / timings.len();
         let rate = (timings.len() - 1) as f64 * 1000.0 / (last.at_ms - first.at_ms).max(1e-3);
-        println!("{:<14} {:4} pictures, {rate:5.1} per second, {missed} missed, {fresh} % with a new frame", self.name, timings.len());
+        println!("{:<14} {:4} pictures, {rate:5.1} per second, {missed} missed, {mistimed} at the wrong refresh, {fresh} % with a new frame", self.name, timings.len());
         let column = |name: &str, value: fn(&RefreshTiming) -> f32| println!("    {name:<22} {} ms", spread(timings.iter().map(value).collect()));
         column("processor", |t| t.compositor_cpu_ms);
         column("graphics card", |t| t.compositor_gpu_ms);

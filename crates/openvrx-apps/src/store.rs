@@ -41,6 +41,9 @@ pub(crate) struct Content {
     pub auto_launch: BTreeSet<String>,
     /// When OpenVRX started an application last, in seconds since 1970.
     pub last_launch: BTreeMap<String, u64>,
+    /// Whether an application drew the world when it last used OpenVRX, or
+    /// was something beside it.
+    pub draws_world: BTreeMap<String, bool>,
 }
 
 /// The list, and where it is kept.

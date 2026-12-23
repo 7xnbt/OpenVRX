@@ -30,7 +30,7 @@ impl App {
             TourRequest::StatusGraph(on) => self.prefs.status_graph = on,
             TourRequest::SelectDevice(id) => self.state.devices.selected = id,
             TourRequest::Console(line) => self.handle(ctx, vec![AppAction::Console(line)], now),
-            TourRequest::VrMode(mode) => self.vrview.mode = mode,
+            TourRequest::VrMode(mode) => self.prefs.vr_view.eyes = mode,
             TourRequest::Notify(n) => self.show_notice(n, now),
             TourRequest::TrackingAdvanced(on) => self.state.tracking.advanced = on,
             TourRequest::DeveloperTab(tab) => self.state.diagnostics.tab = tab,
@@ -45,7 +45,6 @@ impl App {
                 self.settings.scroll_to = Some(0.0);
             }
             TourRequest::Scroll(down) => self.settings.scroll_to = Some(down),
-            TourRequest::VrSource(source) => self.vrview.source = source,
             TourRequest::Timing(view, details) => (self.perf.view, self.perf.details) = (view, details),
             TourRequest::Theme(name) => {
                 if let Some(theme) = crate::themes::built_in(&self.prefs.skin).iter().find(|theme| theme.name == name) {

@@ -86,7 +86,15 @@ pub fn devices(real: &[DeviceSnapshot]) -> Vec<DeviceSnapshot> {
     let looks = |class: DeviceClass, handedness: Option<Handedness>| {
         let same_kind = || real.iter().map(|d| &d.descriptor).filter(|d| d.class == class);
         let like = same_kind().find(|d| d.handedness == handedness).or_else(|| same_kind().next());
-        like.map(|d| (d.appearance.clone(), d.model.clone())).unwrap_or_else(|| (Default::default(), "Example".to_owned()))
+        let look = |d: &DeviceDescriptor| {
+            let mut appearance = d.appearance.clone();
+            if d.handedness != handedness {
+                // Those show the other hand's.
+                appearance.status_icons.clear();
+            }
+            (appearance, d.model.clone())
+        };
+        like.map(look).unwrap_or_else(|| (Default::default(), "Example".to_owned()))
     };
     let device = |id: u32, class: DeviceClass, handedness: Option<Handedness>, battery: Option<(f32, bool)>| DeviceSnapshot {
         descriptor: DeviceDescriptor {

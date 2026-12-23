@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use openvrx_client::graphics::OpenSwapchain;
 use openvrx_client::ClientError;
 use openvrx_ipc::formats;
-use openvrx_ipc::session::{SwapchainRequest, USAGE_UNORDERED};
+use openvrx_ipc::session::{SwapchainRequest, FRAME_IMAGES, USAGE_UNORDERED};
 
 use crate::border::{enumerate, guard, input, optional_input, Out};
 use crate::error::{advise, Failure, Outcome};
@@ -58,7 +58,7 @@ fn order(text: &'static str) -> Failure {
 pub unsafe extern "system" fn enumerate_formats(session: XrSession, capacity: u32, count: *mut u32, formats: *mut i64) -> XrResult {
     guard("xrEnumerateSwapchainFormats", || {
         let session = session.get()?;
-        let known = session.graphics.as_ref().map(|graphics| graphics.device.formats()).unwrap_or_default();
+        let known = session.graphics.as_ref().map(|graphics| graphics.formats(&session.instance)).unwrap_or_default();
         // SAFETY: the program passes pointers as the specification says.
         unsafe { enumerate(&known, capacity, count, formats) }
     })
@@ -128,7 +128,7 @@ fn request(info: &XrSwapchainCreateInfo, graphics: &Graphics, input_attachments:
         mip_count: info.mip_count,
         format: format.format,
         usage: if usage & XR_SWAPCHAIN_USAGE_UNORDERED_ACCESS_BIT != 0 { USAGE_UNORDERED } else { 0 },
-        images: if info.create_flags & XR_SWAPCHAIN_CREATE_STATIC_IMAGE_BIT != 0 { 1 } else { 3 },
+        images: if info.create_flags & XR_SWAPCHAIN_CREATE_STATIC_IMAGE_BIT != 0 { 1 } else { FRAME_IMAGES },
     })
 }
 

@@ -17,6 +17,7 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
@@ -62,17 +63,26 @@ impl Note {
 #[derive(Debug)]
 pub(crate) struct Markers {
     folder: PathBuf,
+    /// Held while a file is read or written.  Drivers start on a thread of
+    /// their own, and a note that is read while it is being written looks
+    /// like one that a crash cut short.
+    busy: Mutex<()>,
 }
 
 impl Markers {
     pub fn new(folder: &Path) -> Self {
-        Self { folder: folder.to_path_buf() }
+        Self { folder: folder.to_path_buf(), busy: Mutex::new(()) }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, ()> {
+        self.busy.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Note what is about to be done with a driver.
     pub fn set(&self, driver: &str, stage: Stage) -> io::Result<()> {
         let process = std::process::id();
         let note = Note { driver: driver.to_owned(), stage, process, process_start: system::process_start(process).unwrap_or(0) };
+        let _busy = self.lock();
         fs::create_dir_all(&self.folder)?;
         let mut file = fs::File::create(self.file(driver))?;
         file.write_all(&serde_json::to_vec_pretty(&note)?)?;
@@ -82,6 +92,7 @@ impl Markers {
 
     /// Nothing bad happened, or the user wants to try it again.
     pub fn clear(&self, driver: &str) -> io::Result<()> {
+        let _busy = self.lock();
         match fs::remove_file(self.file(driver)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
@@ -91,7 +102,11 @@ impl Markers {
     /// What is written about this driver by a process that ended without a
     /// proper end.  `None` when all was well.
     pub fn left(&self, driver: &str) -> Option<Note> {
-        let bytes = match fs::read(self.file(driver)) {
+        let read = {
+            let _busy = self.lock();
+            fs::read(self.file(driver))
+        };
+        let bytes = match read {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
             Err(error) => {
@@ -157,6 +172,22 @@ mod tests {
         let markers = Markers::new(temp.path());
         markers.set("mine", Stage::Start).unwrap();
         assert_eq!(stage(&markers, "mine"), None);
+    }
+
+    #[test]
+    fn a_note_that_is_being_written_is_not_half_a_note() {
+        let temp = TempFolder::new("markers-busy");
+        let markers = Markers::new(temp.path());
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                for n in 0..150 {
+                    markers.set("mine", if n % 2 == 0 { Stage::Start } else { Stage::Trial }).unwrap();
+                }
+            });
+            while !writer.is_finished() {
+                assert_eq!(stage(&markers, "mine"), None, "this process runs");
+            }
+        });
     }
 
     #[test]

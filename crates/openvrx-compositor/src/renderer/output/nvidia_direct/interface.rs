@@ -13,7 +13,7 @@ use std::ffi::{c_char, c_void, CStr};
 use std::mem::{size_of, transmute, transmute_copy};
 
 use openvrx_core::display::StreamCompression;
-use windows::core::{s, w, Interface as _};
+use windows::core::{s, w, Interface as _, PCWSTR};
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
@@ -172,9 +172,15 @@ unsafe impl Send for Interface {}
 impl Interface {
     /// Look whether the driver offers direct mode.
     pub fn load() -> Result<Self, Missing> {
+        Self::load_from(w!("nvapi64.dll"))
+    }
+
+    /// The same with a library of this name, for a test of a PC without
+    /// NVIDIA's driver.
+    pub(super) fn load_from(name: PCWSTR) -> Result<Self, Missing> {
         // SAFETY: only Windows' own folder is searched, so nobody can slip
         // in a library of theirs.
-        let library = unsafe { LoadLibraryExW(w!("nvapi64.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) };
+        let library = unsafe { LoadLibraryExW(name, None, LOAD_LIBRARY_SEARCH_SYSTEM32) };
         let library = library.map_err(|_| Missing::Driver)?;
         // SAFETY: the library is loaded; its only public function has this
         // signature in every version.

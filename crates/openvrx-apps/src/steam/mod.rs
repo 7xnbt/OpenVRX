@@ -198,6 +198,7 @@ fn application(steam: &Path, app: &Installed, info: Option<&Node>, registered: O
         name: String::new(),
         source: ApplicationSource::Steam,
         kind: AppKind::Scene,
+        is_game: info.and_then(|info| info.at(&["common", "type"])?.as_text()).is_some_and(|kind| ["game", "demo"].contains(&kind.trim().to_ascii_lowercase().as_str())),
         steam_id: Some(app.id),
         program: None,
         arguments: String::new(),
@@ -366,7 +367,7 @@ mod tests {
         information(
             &steam,
             &[
-                (1, "name \"Cube World\" openxrsupport 1", r#"0 { executable "Cube.exe" arguments "-vr \"a b\"" type vr }"#),
+                (1, "name \"Cube World\" type Game openxrsupport 1", r#"0 { executable "Cube.exe" arguments "-vr \"a b\"" type vr }"#),
                 (2, "openvroverlaysupport 1", r#"0 { executable "bin/panel.exe" type openvroverlay workingdir "bin/" }"#),
                 (3, "name Flat", "0 { executable flat.exe }"),
                 (250820, "name SteamVR openvrsupport 1", "0 { executable vr.exe type vr }"),
@@ -392,6 +393,7 @@ mod tests {
                 name: "Cube World".into(),
                 source: ApplicationSource::Steam,
                 kind: AppKind::Scene,
+                is_game: true,
                 steam_id: Some(1),
                 program: Some(cube.join("Cube.exe")),
                 arguments: r#"-vr "a b""#.into(),

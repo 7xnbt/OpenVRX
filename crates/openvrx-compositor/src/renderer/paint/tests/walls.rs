@@ -10,7 +10,7 @@ use super::scenes::{room, walls};
 use crate::renderer::paint::boundary::BoundaryMesh;
 use crate::renderer::picture::{BoundaryLook, FloorLineKind, Markers, Walls};
 
-fn save(name: &str, eye: &Pixels) {
+pub(super) fn save(name: &str, eye: &Pixels) {
     let Some(folder) = std::env::var_os("OPENVRX_PICTURES") else { return };
     let [width, height] = eye.size;
     let picture = image::RgbImage::from_fn(width, height, |x, y| image::Rgb(eye.at(x, y)));
@@ -44,6 +44,7 @@ fn changes(row: &[bool]) -> usize {
 fn ahead(style: Walls) -> BoundaryLook {
     let mut look = walls(style, 1.0);
     look.devices[0][3] = 4.0;
+    (look.fill, look.top_line, look.softness) = (0.1, true, 0.3);
     look
 }
 
@@ -54,13 +55,13 @@ fn every_style_looks_like_itself() {
     // Rows of the wall ahead, which is two metres away: from 1.6 m below
     // the eyes (row 180) to 0.4 m above them (row 80).
     let grid = draw(&mut bench, &mesh, "grid", ahead(Walls::Grid), 0.0, 0.0);
-    let squares = draw(&mut bench, &mesh, "squares", ahead(Walls::Squares), 0.0, 0.0);
+    let squares = draw(&mut bench, &mesh, "squares", BoundaryLook { fill: 0.0, ..ahead(Walls::Squares) }, 0.0, 0.0);
     let plain = draw(&mut bench, &mesh, "plain", ahead(Walls::Plain), 0.0, 0.0);
-    let posts = draw(&mut bench, &mesh, "posts", ahead(Walls::Posts), 0.0, 0.0);
+    let posts = draw(&mut bench, &mesh, "posts", BoundaryLook { fill: 0.0, ..ahead(Walls::Posts) }, 0.0, 0.0);
     let none = draw(&mut bench, &mesh, "floor-only", ahead(Walls::None), 0.0, 0.0);
 
     // The grid's surface is everywhere, its lines brighter than it.
-    let row: Vec<f32> = (40..160).map(|x| light(grid.at(x, 135)[1])).collect();
+    let row: Vec<f32> = (40..160).map(|x| light(grid.at(x, 131)[1])).collect();
     let (least, most) = row.iter().fold((f32::MAX, 0.0f32), |(l, m), v| (l.min(*v), m.max(*v)));
     assert!(least > 0.02 && most > least * 2.0, "{least} {most}");
     // Squares have gaps, a plain wall has none.
@@ -109,6 +110,7 @@ fn posts_have_their_own_colour() {
     let mut look = ahead(Walls::Posts);
     look.posts = [1.0, 0.0, 0.0, 1.0];
     look.sizes[2] = 0.03;
+    look.wall[3] = 1.0;
     let eye = draw(&mut bench, &mesh, "posts-red", look, 0.0, 0.0);
     // Somewhere on the wall a post is red, and the line at the top is cyan.
     let red = (40..160).filter(|x| eye.at(*x, 140)[0] > 150 && eye.at(*x, 140)[1] < 30).count();
@@ -197,7 +199,7 @@ fn the_dashboard_shows_all_of_it_and_warning_colours_are_used() {
     let eye = draw(&mut bench, &mesh, "dashboard", look, -2.4, 0.0);
     assert!(eye.lit() > 1000, "{}", eye.lit());
     let mut warned = ahead(Walls::Grid);
-    warned.wall = [0.84, 0.12, 0.1, 0.8];
+    warned.warning = [0.84, 0.12, 0.1, 1.0];
     let eye = draw(&mut bench, &mesh, "warning", warned, 0.0, 0.0);
     let c = eye.at(100, 135);
     assert!(c[0] > c[1] * 2 && c[0] > 40, "{c:?}");

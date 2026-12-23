@@ -63,15 +63,34 @@ impl Fov {
         Self { left: -t, right: t, up: t, down: -t }
     }
 
-    /// From `IVRDisplayComponent::GetProjectionRaw`, whose y axis points
-    /// down: its top is negative and its bottom positive.
+    /// From `IVRDisplayComponent::GetProjectionRaw`, whose names mislead:
+    /// `top` is the tangent of the *lower* edge of the view, and `bottom`
+    /// that of the upper one, both with y pointing up.  Valve's formula for
+    /// the projection matrix treats them that way, and so do drivers.  Only
+    /// headsets that show more below than above, as the Quest, tell the
+    /// difference.
     pub fn from_openvr_raw(left: f32, right: f32, top: f32, bottom: f32) -> Self {
-        Self { left, right, up: -top, down: -bottom }
+        Self { left, right, up: bottom, down: top }
     }
 
     /// As `GetProjectionRaw` returns it: left, right, top, bottom.
     pub fn to_openvr_raw(self) -> [f32; 4] {
-        [self.left, self.right, -self.up, -self.down]
+        [self.left, self.right, self.down, self.up]
+    }
+
+    /// The view of an eye that looks straight ahead and sees what this eye
+    /// does, which is turned in the head as `eye_to_head` says.
+    ///
+    /// Every edge moves by the angle of the turn, as SteamVR does it.  That
+    /// is exact on the axes; the outer corners, which no lens shows, may end
+    /// up a little short.
+    pub fn straightened(self, eye_to_head: &[[f32; 4]; 3]) -> Self {
+        // Where the eye looks is the opposite of its z axis.
+        let [x, y, z] = [eye_to_head[0][2], eye_to_head[1][2], eye_to_head[2][2]];
+        let (right, up) = ((-x).atan2(z), (-y).atan2(z));
+        // An edge can't be beside or behind the eye.
+        let turned = |edge: f32, by: f32| if by == 0.0 { edge } else { (edge.atan() + by).clamp(-1.5, 1.5).tan() };
+        Self { left: turned(self.left, right), right: turned(self.right, right), up: turned(self.up, up), down: turned(self.down, up) }
     }
 
     /// From angles in radians, as in `XrFovf`.
@@ -247,6 +266,15 @@ pub struct EyeGeometry {
     pub hidden_area: Vec<[f32; 2]>,
 }
 
+/// How a program draws the view of one eye; see [`DisplayGeometry::camera`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EyeCamera {
+    /// Its view.
+    pub fov: Fov,
+    /// Where it is in the head: row-major 3x4, head from eye.
+    pub eye_to_head: [[f32; 4]; 3],
+}
+
 /// Identifies a monitor model: the manufacturer and product numbers of its
 /// EDID, in the byte order OpenVR's properties use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -290,6 +318,22 @@ pub struct StreamCompression {
     pub bits_per_pixel_x16: u32,
 }
 
+/// How long after a refresh the panel lights up, from what its driver says.
+///
+/// Many drivers don't say it, as that of the first Vive, or say 0, as ALVR's.
+/// That doesn't mean "at once": SteamVR takes the time of one refresh then,
+/// which is how long the picture is on its way to the panel.  Without it
+/// every pose would be predicted for a moment that is a whole refresh too
+/// early, and the world would drag behind the head.
+///
+/// `lit`: how long the panel takes from its first line to its last, for the
+/// few drivers that say so.  The middle of the picture counts.
+pub fn photon_delay_secs(said: Option<f32>, lit: Option<f32>, refresh_hz: f32) -> f32 {
+    let usual = || if refresh_hz.is_finite() && refresh_hz > 0.0 { 1.0 / refresh_hz } else { 0.0 };
+    let usable = |secs: &f32| secs.is_finite() && *secs > 0.0;
+    said.filter(usable).unwrap_or_else(usual) + lit.filter(usable).map_or(0.0, |secs| secs.min(usual()) / 2.0)
+}
+
 /// Everything static about a headset's display.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DisplayGeometry {
@@ -304,9 +348,16 @@ pub struct DisplayGeometry {
     pub recommended_size: [u32; 2],
     /// Left and right eye.
     pub eyes: [EyeGeometry; 2],
-    /// Refresh rate.
+    /// Refresh rate, as the headset's driver says.  Once the panel runs, the
+    /// one it really has ([`HeadsetDisplay::runs_at`]).
     pub refresh_hz: f32,
-    /// Time from vsync until the panel lights up.
+    /// The refresh rate the user wants, if they have chosen one.  Counts
+    /// where OpenVRX opens the panel itself; see
+    /// [`mode_hz`](Self::mode_hz).
+    #[serde(default)]
+    pub wanted_hz: Option<f32>,
+    /// Time from vsync until the panel lights up
+    /// ([`photon_delay_secs`]).
     pub vsync_to_photons_secs: f32,
     /// Monitor model, to find the panel among the PC's displays.
     #[serde(default)]
@@ -314,9 +365,35 @@ pub struct DisplayGeometry {
     /// The picture has to be compressed on the cable (`None`: it isn't).
     #[serde(default)]
     pub dsc: Option<StreamCompression>,
+    /// Programs draw with eyes that look straight ahead, although the
+    /// panels are turned in the headset (`false`: with the eyes as they
+    /// are).  The Valve Index wants that: many programs can't draw with
+    /// turned eyes.
+    #[serde(default)]
+    pub straight_cameras: bool,
 }
 
 impl DisplayGeometry {
+    /// What programs draw an eye's view with.  `eyes` always describes the
+    /// headset as it is, for the compositor: it turns the pictures of
+    /// [`straight_cameras`](Self::straight_cameras) back for the panels.
+    pub fn camera(&self, eye: usize) -> EyeCamera {
+        let EyeGeometry { fov, eye_to_head, .. } = &self.eyes[eye];
+        if !self.straight_cameras {
+            return EyeCamera { fov: *fov, eye_to_head: *eye_to_head };
+        }
+        let mut straight = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        for (row, real) in straight.iter_mut().zip(eye_to_head) {
+            row[3] = real[3];
+        }
+        EyeCamera { fov: fov.straightened(eye_to_head), eye_to_head: straight }
+    }
+
+    /// The refresh rate to look for among the panel's modes.
+    pub fn mode_hz(&self) -> f32 {
+        self.wanted_hz.unwrap_or(self.refresh_hz)
+    }
+
     /// Time between two refreshes.
     pub fn frame_interval(&self) -> std::time::Duration {
         std::time::Duration::from_secs_f64(1.0 / (self.refresh_hz.clamp(10.0, 1000.0) as f64))
@@ -470,6 +547,20 @@ pub trait HeadsetDisplay: Send + Sync {
     fn last_vsync(&self) -> Option<crate::time::Timestamp> {
         None
     }
+
+    /// The LUID of the graphics card on which its driver wants to be given
+    /// pictures, when it says so.  Counts for [`HeadsetOutput::Virtual`] only:
+    /// one that shows them itself makes the textures for them, on its card.
+    fn graphics_card(&self) -> Option<u64> {
+        None
+    }
+
+    /// The compositor has opened the panel, which refreshes at `hz` now and
+    /// can do so at `rates`.  Whoever asks the headset gets to hear these
+    /// from then on, as from SteamVR; a driver often knows only one rate.
+    fn runs_at(&self, hz: f32, rates: &[f32]) {
+        let _ = (hz, rates);
+    }
 }
 
 #[cfg(test)]
@@ -498,20 +589,80 @@ mod tests {
             recommended_size: [1512, 1680],
             eyes: [eye(0, -0.0315), eye(1080, 0.0315)],
             refresh_hz: 90.0,
+            wanted_hz: None,
             vsync_to_photons_secs: 0.011,
             edid: None,
             dsc: None,
+            straight_cameras: false,
         }
     }
 
     #[test]
     fn openvr_fov_round_trips() {
         // Values of a Vive: top is negative there.
-        let fov = Fov::from_openvr_raw(-1.39, 1.25, -1.47, 1.46);
+        let [left, right, top, bottom] = [-1.39, 1.25, -1.47, 1.46];
+        let fov = Fov::from_openvr_raw(left, right, top, bottom);
         assert!(fov.is_valid());
-        assert_eq!(fov.up, 1.47);
-        assert_eq!(fov.down, -1.46);
-        assert_eq!(fov.to_openvr_raw(), [-1.39, 1.25, -1.47, 1.46]);
+        assert_eq!((fov.up, fov.down), (1.46, -1.47));
+        assert_eq!(fov.to_openvr_raw(), [left, right, top, bottom]);
+        // Valve's formula for the matrix that belongs to these values.
+        let matrix = fov.projection(0.1, 100.0).transpose().to_cols_array_2d();
+        assert!((matrix[0][2] - (right + left) / (right - left)).abs() < 1e-6);
+        assert!((matrix[1][2] - (bottom + top) / (bottom - top)).abs() < 1e-6);
+    }
+
+    /// Eye geometry as of a headset whose panels are turned outwards and a
+    /// little down.
+    fn canted() -> DisplayGeometry {
+        let mut geometry = geometry();
+        for (eye, side) in geometry.eyes.iter_mut().zip([1.0f32, -1.0]) {
+            let turn = glam::Mat3::from_rotation_y(side * 5f32.to_radians()) * glam::Mat3::from_rotation_x(-2f32.to_radians());
+            for (row, turned) in eye.eye_to_head.iter_mut().zip(turn.transpose().to_cols_array_2d()) {
+                row[..3].copy_from_slice(&turned);
+            }
+            eye.fov = Fov { left: -1.2, right: 1.0, up: 1.1, down: -1.3 };
+        }
+        geometry
+    }
+
+    #[test]
+    fn a_straight_camera_sees_what_the_turned_eye_does() {
+        let mut geometry = canted();
+        assert_eq!(geometry.camera(0), EyeCamera { fov: geometry.eyes[0].fov, eye_to_head: geometry.eyes[0].eye_to_head });
+        geometry.straight_cameras = true;
+        for (index, eye) in geometry.eyes.iter().enumerate() {
+            let camera = geometry.camera(index);
+            assert_eq!(camera.eye_to_head.map(|row| row[3]), eye.eye_to_head.map(|row| row[3]), "it stays where it is");
+            assert_eq!(camera.eye_to_head.map(|row| [row[0], row[1], row[2]]), IDENTITY.map(|row| [row[0], row[1], row[2]]));
+            // Directions of the turned eye at the middles of its edges are
+            // at the edges of the straight one.
+            let seen = |x: f32, y: f32| {
+                let direction = Vec3::new(x, y, -1.0);
+                let head = Vec3::from_array(eye.eye_to_head.map(|row| Vec3::new(row[0], row[1], row[2]).dot(direction)));
+                camera.fov.project(head).unwrap()
+            };
+            // An eye that is turned both ways sees a slanted rectangle, of
+            // which the straight one misses up to three thousandths.  What
+            // is drawn stays in its place: only the outermost edge is lost.
+            let near = |found: f32, wanted: f32| assert!((found - wanted).abs() < 3e-3, "{found} instead of {wanted}");
+            near(seen(eye.fov.left, 0.0)[0], 0.0);
+            near(seen(eye.fov.right, 0.0)[0], 1.0);
+            near(seen(0.0, eye.fov.up)[1], 0.0);
+            near(seen(0.0, eye.fov.down)[1], 1.0);
+        }
+        let [left, right] = [0, 1].map(|eye| geometry.camera(eye).fov);
+        assert!(left.left < -1.2 && left.right < 1.0 && right.left > -1.2 && right.right > 1.0, "each sees more to its own side");
+
+        // Panels that are only turned to the sides, as the Valve Index has
+        // them: the sides are exact.
+        let (sin, cos) = 5f32.to_radians().sin_cos();
+        let sideways = [[cos, 0.0, sin, 0.0], [0.0, 1.0, 0.0, 0.0], [-sin, 0.0, cos, 0.0]];
+        let turned = geometry.eyes[0].fov.straightened(&sideways);
+        for (edge, found) in [(-1.2f32, turned.left), (1.0, turned.right)] {
+            let wanted = (edge * cos - sin) / (edge * sin + cos);
+            assert!((found - wanted).abs() < 1e-5, "{found} instead of {wanted}");
+        }
+        assert_eq!((turned.up, turned.down), (1.1, -1.3));
     }
 
     #[test]
@@ -537,6 +688,17 @@ mod tests {
         assert!((uv[0] - (ndc.x * 0.5 + 0.5)).abs() < 1e-5);
         assert!((uv[1] - (0.5 - ndc.y * 0.5)).abs() < 1e-5);
         assert!(fov.project(Vec3::Z).is_none());
+    }
+
+    #[test]
+    fn a_panel_whose_delay_is_not_said_lights_up_a_refresh_later() {
+        assert_eq!(photon_delay_secs(Some(0.004), None, 90.0), 0.004);
+        assert!((photon_delay_secs(Some(0.004), Some(0.002), 90.0) - 0.005).abs() < 1e-6, "the middle of the picture");
+        assert_eq!(photon_delay_secs(Some(0.004), Some(f32::NAN), 90.0), 0.004);
+        for unsaid in [None, Some(0.0), Some(-1.0), Some(f32::NAN), Some(f32::INFINITY)] {
+            assert_eq!(photon_delay_secs(unsaid, None, 90.0), 1.0 / 90.0, "{unsaid:?}");
+        }
+        assert_eq!(photon_delay_secs(None, None, 0.0), 0.0);
     }
 
     #[test]

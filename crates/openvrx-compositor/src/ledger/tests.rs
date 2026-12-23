@@ -51,18 +51,18 @@ fn fill(block: &SessionBlock, word: u32) {
 #[test]
 fn every_frame_is_taken_once_and_skipped_ones_are_counted() {
     let (_gpu, mut ledger) = ledger(AppKind::Scene);
-    assert!(ledger.newest_frame().is_none());
+    assert!(ledger.newest_frame(|_| true).is_none());
     submit(&ledger, 0);
-    let first = ledger.newest_frame().expect("a frame");
+    let first = ledger.newest_frame(|_| true).expect("a frame");
     ledger.took_over(first.number, 500, 0);
-    assert!(ledger.newest_frame().is_none(), "taken already");
+    assert!(ledger.newest_frame(|_| true).is_none(), "taken already");
     ledger.repeated();
     for _ in 0..3 {
         submit(&ledger, 0);
     }
     // The last one isn't drawn yet.
     submit(&ledger, 1);
-    let newest = ledger.newest_frame().expect("a frame");
+    let newest = ledger.newest_frame(|_| true).expect("a frame");
     ledger.took_over(newest.number, 900, 0);
     assert_eq!(ledger.stats, FrameStats { fresh: 2, reprojected: 1, dropped: 2, shown: 4, shown_ns: 900 });
     ledger.publish_stats();
@@ -166,7 +166,7 @@ fn a_program_that_writes_nonsense_gains_nothing() {
     let (_gpu, mut ledger) = ledger(AppKind::Scene);
     for word in [u32::MAX, 0x8000_0000, 1, 0] {
         fill(&ledger.setup.block, word);
-        assert!(ledger.newest_frame().is_none(), "{word:#x}");
+        assert!(ledger.newest_frame(|_| true).is_none(), "{word:#x}");
         // None of these may wait for the program or read its numbers back.
         ledger.issue_ticket(false, 5, REFRESH, 6, true);
         ledger.publish_stats();
@@ -178,9 +178,9 @@ fn a_program_that_writes_nonsense_gains_nothing() {
     let block = &ledger.setup.block;
     block.submissions[absurd as usize % 4].store(FrameSubmission { number: absurd, ..Default::default() });
     block.submitted.store(absurd, Ordering::Release);
-    assert!(ledger.newest_frame().is_none());
+    assert!(ledger.newest_frame(|_| true).is_none());
     // Behaving again is enough to go on.
     block.submitted.store(0, Ordering::Release);
     submit(&ledger, 0);
-    assert_eq!(ledger.newest_frame().expect("a frame").number, 1);
+    assert_eq!(ledger.newest_frame(|_| true).expect("a frame").number, 1);
 }

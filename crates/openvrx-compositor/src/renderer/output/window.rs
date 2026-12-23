@@ -39,7 +39,7 @@ impl Output for Window {
     }
 
     fn present(&mut self, moment: &Moment) -> Result<Shown, Refused> {
-        self.surface.present(moment.vsync)
+        self.surface.present(moment.vsync, moment.under_way)
     }
 
     fn feedback(&mut self, _period_ns: u64) -> Option<Feedback> {

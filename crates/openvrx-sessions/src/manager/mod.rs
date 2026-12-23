@@ -3,13 +3,15 @@
 //!
 //! A program that draws the world (a *scene application*) has the user to
 //! itself.  The newest one wins: when a second one opens its session, the
-//! first is asked to quit, as in SteamVR.  Overlay programs run beside it.
+//! first is closed, as in SteamVR (see [`Patience`]).  Overlay programs run
+//! beside it.
 //!
 //! The manager never waits for the compositor while it holds its own lock,
 //! and the compositor only ever reports back through a queue that
 //! [`SessionManager::tick`] empties, so the two can't wait for each other.
 
 mod answers;
+mod closing;
 mod effects;
 mod host;
 mod keyboard;
@@ -20,6 +22,7 @@ mod room;
 mod sessions;
 mod system_button;
 
+pub use closing::Patience;
 pub use host::{Host, HostResult};
 pub use limits::limits_for;
 
@@ -58,6 +61,9 @@ struct Inner {
     by_connection: HashMap<u64, u32>,
     overlays: BTreeMap<u32, Overlay>,
     notices: BTreeMap<u32, NoticeRecord>,
+    /// Programs that were asked to quit and whose processes still run.
+    leaving: Vec<closing::Leaving>,
+    patience: Patience,
     /// Numbers are never used again, so a late request can't hit something
     /// else.
     last_session: u32,
@@ -192,6 +198,7 @@ impl SessionManager {
         self.handle_compositor_events();
         self.follow_headset();
         self.system_button();
+        self.follow_leaving(std::time::Instant::now());
         self.update_states();
         self.publisher.beat();
     }

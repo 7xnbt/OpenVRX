@@ -57,6 +57,7 @@ impl Drop for Comfort {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
         if let Some(thread) = self.thread.take() {
+            thread.thread().unpark();
             if thread.join().is_err() {
                 tracing::error!("the comfort thread failed");
             }
@@ -77,7 +78,7 @@ fn work(daemon: &Weak<Daemon>, stop: &AtomicBool, real: bool) {
     let mut was_locked = false;
     let mut quiet_since: Option<Instant> = None;
     while !stop.load(Ordering::Acquire) {
-        std::thread::sleep(ROUND);
+        std::thread::park_timeout(ROUND);
         let Some(daemon) = daemon.upgrade() else { break };
         if daemon.is_ending() {
             continue;

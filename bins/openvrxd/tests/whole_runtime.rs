@@ -135,7 +135,7 @@ fn applications_find_devices_and_their_limits() {
     assert_eq!(openvrx_config::load(&runtime.home.join("openvrx.toml")).unwrap(), new);
 
     match panel.request(Request::GetSessions).unwrap() {
-        Response::Sessions { sessions } => {
+        Response::Sessions { sessions, .. } => {
             assert_eq!(sessions.len(), 1);
             assert_eq!((sessions[0].app_key.as_str(), sessions[0].pid), ("some.game", std::process::id()));
         }
@@ -320,4 +320,152 @@ fn an_application_is_listed_and_started_on_openvrx() {
 fn accepted_by_application(link: &RuntimeLink, request: AppRequest) {
     let answer = link.app(request).unwrap();
     assert!(matches!(answer, AppResponse::Done), "{answer:?}");
+}
+
+/// Programs without a window that do nothing for a while, registered under
+/// `test.<name>`, and known to be games or not.
+fn sleepers(runtime: &Runtime, link: &RuntimeLink, names: &[&str]) {
+    let client = runtime.home.join("client");
+    std::fs::create_dir_all(client.join("bin")).unwrap();
+    for file in ["bin/vrclient_x64.dll", "openvrx_openxr.dll", "openvrx_openxr.json"] {
+        std::fs::write(client.join(file), "a stand-in").unwrap();
+    }
+    let host = PathBuf::from(std::env::var("SystemRoot").unwrap()).join("System32/wscript.exe");
+    let applications: Vec<_> = names
+        .iter()
+        .map(|name| {
+            let script = runtime.home.join(format!("{name}.js"));
+            // One more letter in the file for every start.
+            let write =
+                "var f = new ActiveXObject('Scripting.FileSystemObject').OpenTextFile(WScript.ScriptFullName + '.starts', 8, true); f.Write('x'); f.Close(); WScript.Sleep(25000);";
+            std::fs::write(&script, write).unwrap();
+            serde_json::json!({
+                "app_key": format!("test.{name}"),
+                "launch_type": "binary",
+                "binary_path_windows": host.display().to_string(),
+                "arguments": format!("//B //Nologo \"{}\"", script.display()),
+                "strings": { "en_us": { "name": name } },
+            })
+        })
+        .collect();
+    let manifest = runtime.home.join("sleepers.vrmanifest");
+    std::fs::write(&manifest, serde_json::json!({ "applications": applications }).to_string()).unwrap();
+    accepted_by_application(link, AppRequest::AddManifest { path: manifest.display().to_string(), temporary: true });
+}
+
+fn starts(runtime: &Runtime, name: &str) -> usize {
+    std::fs::read_to_string(runtime.home.join(format!("{name}.js.starts"))).unwrap_or_default().len()
+}
+
+fn waiting(link: &RuntimeLink) -> Option<openvrx_ipc::switching::WaitingStart> {
+    match link.request(Request::GetSessions).unwrap() {
+        Response::Sessions { waiting, .. } => waiting,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A runtime that knows already which of its applications are games.
+fn runtime_that_knows(kinds: serde_json::Value) -> (Runtime, Arc<RuntimeLink>) {
+    let mut runtime = Runtime::start(&["--simulate", "vive"]);
+    let link = runtime.connect(ClientKind::ControlPanel, "panel");
+    accepted(&link, Request::Shutdown);
+    runtime.wait_for_end();
+    std::fs::write(runtime.home.join("applications.json"), serde_json::json!({ "draws_world": kinds }).to_string()).unwrap();
+    runtime.child = spawn(&["--simulate", "vive"]);
+    let link = runtime.connect(ClientKind::ControlPanel, "panel");
+    (runtime, link)
+}
+
+#[test]
+fn a_double_click_starts_a_game_once() {
+    let (runtime, link) = runtime_that_knows(serde_json::json!({ "test.one": true }));
+    sleepers(&runtime, &link, &["one"]);
+    accepted(&link, Request::LaunchApplication { key: "test.one".into() });
+    accepted(&link, Request::LaunchApplication { key: "test.one".into() });
+    wait("its start", || starts(&runtime, "one") > 0);
+    accepted(&link, Request::LaunchApplication { key: "test.one".into() });
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(starts(&runtime, "one"), 1, "{}", runtime.log());
+    assert_eq!(runtime.log().matches("so this start is left out").count(), 2);
+    accepted(&link, Request::CancelLaunch { key: "test.one".into() });
+}
+
+#[test]
+fn a_game_waits_for_the_one_before_it_and_can_be_taken_back() {
+    let (runtime, link) = runtime_that_knows(serde_json::json!({ "test.one": true, "test.two": true, "test.tool": false }));
+    sleepers(&runtime, &link, &["one", "two", "tool"]);
+    accepted(&link, Request::LaunchApplication { key: "test.one".into() });
+    wait("the first one", || starts(&runtime, "one") == 1);
+    // A tool starts beside it.
+    accepted(&link, Request::LaunchApplication { key: "test.tool".into() });
+    wait("the tool", || starts(&runtime, "tool") == 1);
+    assert_eq!(waiting(&link), None);
+
+    accepted(&link, Request::LaunchApplication { key: "test.two".into() });
+    let shown = waiting(&link).expect("it waits");
+    assert_eq!((shown.key.as_str(), shown.name.as_str(), shown.closing.as_str()), ("test.two", "two", "one"));
+    accepted(&link, Request::CancelLaunch { key: "test.two".into() });
+    assert_eq!(waiting(&link), None);
+
+    // The first one has no window to close, so its process is ended after ten
+    // seconds.  Both are the same program, so the second one waits for that.
+    let start = Instant::now();
+    accepted(&link, Request::LaunchApplication { key: "test.two".into() });
+    while starts(&runtime, "two") == 0 {
+        assert!(start.elapsed() < Duration::from_secs(20), "it never starts\n{}", runtime.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(start.elapsed() > Duration::from_secs(8), "it started after {:?}", start.elapsed());
+    assert_eq!((waiting(&link), starts(&runtime, "one"), starts(&runtime, "two")), (None, 1, 1));
+    let log = runtime.log();
+    assert!(log.contains("its process was ended") && log.contains("the game that waited starts"), "{log}");
+    for key in ["test.two", "test.tool"] {
+        accepted(&link, Request::CancelLaunch { key: key.into() });
+    }
+}
+
+#[test]
+fn a_game_that_waits_does_not_start_once_the_user_picked_another_program() {
+    let (runtime, link) = runtime_that_knows(serde_json::json!({ "test.one": true, "test.two": true, "test.tool": false }));
+    // Nobody knows yet what the third is.
+    sleepers(&runtime, &link, &["one", "two", "three", "tool"]);
+    accepted(&link, Request::LaunchApplication { key: "test.one".into() });
+    wait("the first one", || starts(&runtime, "one") == 1);
+    accepted(&link, Request::LaunchApplication { key: "test.two".into() });
+    accepted(&link, Request::LaunchApplication { key: "test.tool".into() });
+    assert!(waiting(&link).is_some(), "a tool doesn't change that");
+    accepted(&link, Request::LaunchApplication { key: "test.three".into() });
+    assert_eq!(waiting(&link), None);
+    wait("the third", || starts(&runtime, "three") == 1);
+    // The first one still goes, after ten seconds.
+    let start = Instant::now();
+    while !runtime.log().contains("its process was ended") {
+        assert!(start.elapsed() < Duration::from_secs(20), "{}", runtime.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(starts(&runtime, "two"), 0, "{}", runtime.log());
+    assert!(runtime.log().contains("two doesn't start, because you started three."));
+    for key in ["test.three", "test.tool"] {
+        accepted(&link, Request::CancelLaunch { key: key.into() });
+    }
+}
+
+#[test]
+fn with_the_setting_off_games_start_beside_each_other() {
+    let (runtime, link) = runtime_that_knows(serde_json::json!({ "test.one": true, "test.two": true }));
+    let mut config = settings(&link);
+    assert!(config.games.close_running, "it is on at first");
+    config.games.close_running = false;
+    accepted(&link, Request::SetConfig { toml: toml::to_string(&config).unwrap() });
+    sleepers(&runtime, &link, &["one", "two"]);
+    for name in ["one", "two"] {
+        accepted(&link, Request::LaunchApplication { key: format!("test.{name}") });
+        wait("its start", || starts(&runtime, name) == 1);
+    }
+    assert_eq!(waiting(&link), None);
+    for name in ["one", "two"] {
+        // Both still run: there is something to take back.
+        accepted(&link, Request::CancelLaunch { key: format!("test.{name}") });
+    }
 }

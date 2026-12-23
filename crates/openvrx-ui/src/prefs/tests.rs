@@ -25,6 +25,7 @@ fn changed() -> Prefs {
             night: false,
             hued: false,
         },
+        vr_view: VrViewPrefs { eyes: EyeMode::Spectator, open: true },
         auto_mode: AutoMode { follow: Follow::Schedule, light_from: TimeOfDay::at(6, 15), dark_from: TimeOfDay::at(20, 45) },
         reduce_motion: true,
         text_scale: 1.2,
@@ -141,6 +142,7 @@ fn files_from_before_the_themes_keep_their_settings() {
     // What is new has its default.
     let look = Look { mode: Mode::Dark, swatches: prefs.look.swatches, ..Look::default() };
     assert_eq!((prefs.look, prefs.status_layout, prefs.auto_mode), (look, StatusLayout::default(), AutoMode::default()));
+    assert_eq!(prefs.vr_view, VrViewPrefs { eyes: EyeMode::Both, open: false });
     let (on, _) = Prefs::parse("notifications = true");
     assert_eq!(on, Prefs::default());
     // A newer choice wins over the old switch.
@@ -199,6 +201,7 @@ fn a_broken_value_costs_only_itself() {
         ("sidebar = true", "sidebar = 1", &|p| p.surfaces.sidebar = false),
         ("batteries = true", "batteries = \"yes\"", &|p| p.status_layout.batteries = false),
         ("grid_spacing = 0.5", "grid_spacing = []", &|p| p.environment.grid_spacing = EnvironmentPrefs::default().grid_spacing),
+        ("eyes = \"spectator\"", "eyes = \"third\"", &|p| p.vr_view.eyes = EyeMode::Both),
         ("place = \"top_right\"", "place = \"left\"", &|p| p.notices.place = NoticePlace::StatusWindow),
         ("most = 5", "most = -5", &|p| p.notices.most = 3),
         ("zoom = 1.25", "zoom = = 1.25", &|p| p.zoom = 1.0),

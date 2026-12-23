@@ -61,7 +61,7 @@ fn profile(key: &str, section: &Map<String, Value>, hz: f32, global: &RuntimeCon
         profile.field_of_view = Some(fit("field of view", percent as f32 / 100.0, &openvrx_config::FIELD_OF_VIEW_RANGE));
     }
     if let Some(frames) = number("framesToThrottle").filter(|v| *v >= 1.0) {
-        profile.frame_rate_cap = Some((hz / (1.0 + frames as f32)).max(*openvrx_config::FRAME_RATE_CAP_RANGE.start()));
+        profile.frame_rate_cap = Some(openvrx_config::frame_limit::limit_for(1 + frames.min(100.0) as u32, hz));
     }
     if section.get("disableAsync").and_then(Value::as_bool) == Some(true) {
         profile.asynchronous_reprojection = Some(false);

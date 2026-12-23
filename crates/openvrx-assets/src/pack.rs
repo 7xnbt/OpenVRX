@@ -697,7 +697,7 @@ mod tests {
         assert_eq!(pack.made_from(), "a test");
 
         let packed = SteamVrInstall::from_pack(pack);
-        let request = IconRequest { driver: Some("htc".into()), key: None, kind: IconKind::Headset, state: IconState::Ready };
+        let request = IconRequest { driver: Some("htc".into()), key: None, kind: IconKind::Headset, state: IconState::Ready, named: Vec::new() };
         let found = packed.find_icon(&request).unwrap();
         assert_eq!(found.origin, "htc");
         let large = packed.files.image(&found.path).unwrap();

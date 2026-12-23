@@ -35,10 +35,13 @@ fn run(mode: Mode, arguments: &[String]) -> i32 {
     match mode {
         Mode::App => {
             // While the app runs, programs started by Steam find OpenVRX.
-            let compat = compat::start(runtime_programs().client);
-            let code = openvrx_ui::main(arguments, app_programs());
+            let programs = app_programs();
+            let compat = compat::start(runtime_programs().client, programs.announcements.clone());
+            let code = openvrx_ui::main(arguments, programs);
+            // SteamVR's place and programs stay taken until the runtime has
+            // ended, too.
             drop(compat);
-            code
+            openvrx_ui::end_process(code)
         }
         Mode::Daemon => openvrxd::main(arguments, runtime_programs()),
         Mode::Dashboard => openvrx_dashboard::run(openvrx_dashboard::DashboardOptions::default()),
@@ -55,6 +58,7 @@ fn app_programs() -> openvrx_ui::Programs {
     openvrx_ui::Programs {
         runtime: me.clone().map(|file| openvrx_ui::Program { file, arguments: vec![mode::DAEMON.into()] }),
         art: me,
+        announcements: Default::default(),
     }
 }
 

@@ -26,6 +26,7 @@ mod camera;
 mod checks;
 mod devices;
 mod display;
+mod headset_camera;
 mod hooks;
 mod sdk;
 
@@ -81,6 +82,7 @@ static PROVIDER: &Functions<7> = &PROVIDER_FUNCTIONS;
 #[no_mangle]
 #[allow(non_snake_case)]
 pub unsafe extern "system" fn HmdDriverFactory(name: *const c_char, error: *mut i32) -> *mut c_void {
+    headset_camera::loaded();
     if !name.is_null() && CStr::from_ptr(name) == c"IServerTrackedDeviceProvider_004" {
         return (&raw const PROVIDER).cast_mut().cast();
     }

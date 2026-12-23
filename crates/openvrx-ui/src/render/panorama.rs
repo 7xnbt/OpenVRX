@@ -1,4 +1,4 @@
-//! A panorama picture around the surroundings instead of the drawn sky.
+//! A panorama picture all around, above the floor.
 //!
 //! The picture shows every direction: left to right once around (its middle
 //! is straight ahead), top to bottom from the zenith to the ground, so it is

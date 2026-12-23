@@ -12,6 +12,10 @@ homepage.workspace = true
 [lib]
 name = "openvrx_room_setup"
 
+[features]
+# Pictures of the room for egui front ends.
+pictures = ["dep:egui", "dep:openvrx-brand"]
+
 [dependencies]
 openvrx-core.workspace = true
 glam.workspace = true
@@ -19,3 +23,5 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+egui = { workspace = true, optional = true }
+openvrx-brand = { workspace = true, optional = true, features = ["egui"] }

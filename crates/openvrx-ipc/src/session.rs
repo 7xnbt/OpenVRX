@@ -147,6 +147,12 @@ pub const USAGE_UNORDERED: u32 = 1;
 /// program would draw into the wrong place (measured with driver 610.88).
 pub const USAGE_ALL_MIPS: u32 = 2;
 
+/// Images for what an application draws at every refresh.  One is on the
+/// display, one or two are finished or being drawn by the graphics card, and
+/// one is free, so that the application never waits for one while its frames
+/// are planned up to three refreshes ahead.
+pub const FRAME_IMAGES: u32 = 4;
+
 /// Textures an application wants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SwapchainRequest {
@@ -164,7 +170,8 @@ pub struct SwapchainRequest {
     pub format: u32,
     /// `USAGE_*` flags beyond drawing and sampling.
     pub usage: u32,
-    /// Number of images; 3 unless the content never changes (then 1).
+    /// Number of images: [`FRAME_IMAGES`] for frames, 1 for what never
+    /// changes, 3 for the rest.
     pub images: u32,
 }
 
@@ -209,6 +216,10 @@ pub struct DisplayDetail {
     /// LUID of the graphics adapter the compositor runs on; applications
     /// must use the same one.
     pub adapter_luid: Option<u64>,
+    /// The formats of [`FORMATS`](crate::formats::FORMATS) that this adapter
+    /// shares between programs.  Empty: nobody knows.
+    #[serde(default)]
+    pub formats: Vec<u32>,
 }
 
 #[cfg(test)]

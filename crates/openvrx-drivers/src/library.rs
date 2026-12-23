@@ -3,8 +3,9 @@
 use std::ffi::CStr;
 use std::io;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{FreeLibrary, ERROR_BAD_EXE_FORMAT, ERROR_MOD_NOT_FOUND, HMODULE};
@@ -19,12 +20,50 @@ use crate::interfaces::functions_led_into;
 use crate::openvr::driver_side::{call, FACTORY_NAME, SERVER_PROVIDER};
 use crate::openvr::numbers::{init_error, init_error_text};
 use crate::openvr::{wide, HmdDriverFactory, Pointer, ServerProviderVtable};
+use crate::sync::lock;
 use crate::system;
 
 /// Most interfaces that are read from a driver's list.
 const MOST_INTERFACES: usize = 200;
 /// How long the threads of a driver that was cleaned up may take to end.
 const THREADS_END: Duration = Duration::from_millis(500);
+
+/// The current folder of the process is a driver's while its library loads,
+/// as in SteamVR.  Libraries that come with a driver count on it: the one for
+/// the camera of a Vive notes the folder when it is loaded, and finds the
+/// filter that hands it the pictures only there.  Without it the camera runs
+/// and no picture ever comes.
+struct InFolder {
+    before: PathBuf,
+    /// The folder is the whole process's: one library at a time.
+    _turn: MutexGuard<'static, ()>,
+}
+
+impl InFolder {
+    /// Go to the folder of a library.  `None` if that isn't possible, which
+    /// is logged; the library may not need it.
+    fn of(file: &Path) -> Option<Self> {
+        static TURN: Mutex<()> = Mutex::new(());
+        let turn = lock(&TURN);
+        let folder = file.parent()?;
+        let moved = std::env::current_dir().and_then(|before| std::env::set_current_dir(folder).map(|()| before));
+        match moved {
+            Ok(before) => Some(Self { before, _turn: turn }),
+            Err(error) => {
+                tracing::warn!(folder = %folder.display(), %error, "a driver can't be loaded from its own folder; parts of it may not work");
+                None
+            }
+        }
+    }
+}
+
+impl Drop for InFolder {
+    fn drop(&mut self) {
+        if let Err(error) = std::env::set_current_dir(&self.before) {
+            tracing::warn!(folder = %self.before.display(), %error, "OpenVRX can't go back to the folder it was started in");
+        }
+    }
+}
 
 /// A driver's library with its provider.  It stays loaded when this is
 /// dropped; only [`DriverLibrary::unload`] gets rid of it.
@@ -43,6 +82,7 @@ impl DriverLibrary {
         // What it depends on is looked for next to it, among Windows' own
         // libraries, and where `search_also_in` said.
         let flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
+        let _there = InFolder::of(file);
         // SAFETY: the path ends with a zero.  Loading runs the library's
         // code, which is what the user installed the driver for.
         let module = unsafe { LoadLibraryExW(wide(file.as_os_str()).as_ptr(), null_mut(), flags) };

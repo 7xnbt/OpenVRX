@@ -52,9 +52,12 @@ until you turn it on, and what was there before is put back when you quit.
 quick settings, a keyboard, and every setting that matters without taking the
 headset off.
 
-**Draws your room.** Hold the trigger and walk along the edge. The line
-appears on the floor, tells you when it crosses itself, and becomes a boundary
-with the largest play area that fits. Or stand still and take the quick one.
+**One game at a time.** Start another game and the one that runs is closed
+first: asked, then its window, then by force. You can switch that off.
+
+**Sets up your room step by step.** Pick room scale or stationary, lay a
+controller on the floor, and draw the edge, mark its corners or pick a size.
+The line appears on the floor as you go. Nothing changes until you save it.
 
 **Tunes tracking and picture.** Prediction, smoothing, refresh rate, render
 scale and frame limits, for everything or for a single game, with graphs that
@@ -105,8 +108,9 @@ choose what the bar shows, how large the tiles are, and what opens first.
    one file, with everything in it.
 2. Have **Steam and SteamVR installed**. OpenVRX takes the headset drivers,
    device icons and backgrounds from there; it contains none of them.
-3. Close SteamVR, plug in the headset and start `openvrx.exe`. The first start
-   asks for a play area.
+3. Close SteamVR, plug in the headset and start `openvrx.exe`. Headsets
+   with base stations are asked for a play area at the first start. All others
+   bring their own, and can set one up if they want to.
 4. For SteamVR games, turn on **Act as SteamVR** in the settings and start the
    game from Steam or from OpenVRX's library.
 
@@ -125,7 +129,7 @@ Checked on one Windows 11 PC with an NVIDIA RTX 4060.
 
 | | |
 |---|---|
-| **HTC Vive** with wands | picture, tracking and controllers |
+| **HTC Vive** with wands | picture, tracking, controllers and the camera |
 | **Dell Visor** through the Oasis driver | picture and tracking |
 | **PICO 4** through ALVR | a game was played on it |
 | **SteamVR games** | tested with games from Steam, and it works in them |
@@ -137,10 +141,11 @@ Checked on one Windows 11 PC with an NVIDIA RTX 4060.
 - **Other headsets.** Any that Windows shows as a monitor, or that Windows or
   NVIDIA's driver keeps for VR, should work, and none has been tried. For
   PlayStation VR2 the picture path is written and waits for a test.
-- **AMD and Intel graphics cards.** They are supported in code and untested.
-  A headset that AMD's own driver hides can't be used.
-- **Quest over Steam Link**, headset cameras, pairing, firmware updates and
-  base stations 2.0 are written and haven't met real devices.
+- **AMD and Intel graphics cards.** They are supported in code and untested:
+  see [below](#graphics-cards-and-headsets).
+- **Quest over Steam Link**, the cameras of other headsets than the Vive,
+  pairing, firmware updates and base stations 2.0 are written and haven't met
+  real devices.
 - **Fixed foveated rendering** needs Direct3D 11 and an NVIDIA GTX 16 or RTX
   card, and has been measured with test programs, not games.
 - **Motion smoothing** doesn't exist. A game that is too slow is reprojected.
@@ -151,6 +156,36 @@ Checked on one Windows 11 PC with an NVIDIA RTX 4060.
 > [!WARNING]
 > On NVIDIA cards the picture goes through a "direct mode" that NVIDIA doesn't
 > document. A new driver may break it. `OPENVRX_NVIDIA_DIRECT=0` turns it off.
+
+## Graphics cards and headsets
+
+OpenVRX draws with Direct3D 11 and doesn't need a particular maker's card. How
+the picture gets onto a headset depends on who holds its display:
+
+| | Graphics card | What it needs |
+|---|---|---|
+| **Windows keeps it for headsets** | any | nothing; Windows has an interface for it |
+| **NVIDIA's driver keeps it** ("direct mode") | NVIDIA | nothing |
+| **It is an ordinary monitor** ("extended mode") | any | the desktop extended onto it, in its own resolution and not turned |
+| **AMD's driver keeps it** for SteamVR | AMD | OpenVRX can't use it like that: quit OpenVRX, turn on "Advanced Settings" in SteamVR's settings, press "Disable Direct Mode" under "Developer", close SteamVR |
+| **Its driver shows the pictures**, as wireless ones do | whatever the driver supports | that driver |
+
+OpenVRX finds out by itself which one it is, and says what to change when none
+of them works. A headset it has no name for is treated like every other.
+
+With two graphics cards it draws on the one that the headset is plugged into,
+except when the headset is a monitor there and the other card has more memory.
+When the headset's driver shows the pictures, it draws on the card that driver
+uses.
+Games have to draw on the same card, and are told which one it is.
+
+Tried with real headsets, all on an RTX 4060: an HTC Vive and a Dell Visor
+through NVIDIA's direct mode, and a PICO 4 whose driver, ALVR, shows the
+pictures itself. The way for monitors has been tested on an ordinary one. The
+way through Windows' interface for headsets has never lit up a real panel, only
+its parts are tested. No AMD or Intel card has run OpenVRX yet. If you have one,
+a [report](https://github.com/7xnbt/OpenVRX/issues) helps, also when everything
+works.
 
 ## Build it yourself
 

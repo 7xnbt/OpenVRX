@@ -94,8 +94,16 @@ pub struct FrameLoop {
     told: CompositorStatus,
     /// The runtime block says that there is a display.
     published: bool,
-    /// Refreshes that showed an old picture again since the last report.
-    missed: u32,
+    /// Refreshes that showed the same picture again since the last report, as
+    /// the display says, if it does, and as far as this loop can tell: those it
+    /// had no new picture for.
+    repeated: Option<u32>,
+    without: u32,
+    /// Pictures the display showed at another refresh than theirs since the last
+    /// report.
+    mistimed: u32,
+    /// A program's new frame was in a picture that the display had no room for.
+    unseen: bool,
     /// Errors that were logged already.
     complained: Vec<String>,
     lose_device: bool,
@@ -107,6 +115,8 @@ struct Outcome {
     head: Option<Head>,
     work: Option<u64>,
     handed_ns: u64,
+    /// The display or the graphics card had no room for a picture.
+    left_out: bool,
 }
 
 impl FrameLoop {
@@ -114,7 +124,7 @@ impl FrameLoop {
     pub fn new(wiring: Wiring, machine: Box<Machine>, settings: Settings) -> Self {
         let now_ns = shared_now_ns();
         Self {
-            world: World::new(settings, CameraLayer::new(Arc::clone(wiring.services.registry.camera())), wiring.notes.clone(), now_ns),
+            world: World::new(settings, CameraLayer::new(Arc::clone(wiring.services.registry.camera())), wiring.notes.clone()),
             wiring,
             machine: Some(machine),
             panel: None,
@@ -129,7 +139,10 @@ impl FrameLoop {
             behind: 0,
             told: CompositorStatus::default(),
             published: false,
-            missed: 0,
+            repeated: None,
+            without: 0,
+            mistimed: 0,
+            unseen: false,
             complained: Vec::new(),
             lose_device: false,
             stopping: false,
@@ -210,7 +223,7 @@ impl FrameLoop {
         // A lost device makes every fence look like that of a dead program,
         // so this comes first.
         self.check_device();
-        self.world.look(now_ns);
+        self.world.look(now_ns, turn.vsync.time_ns, self.schedule.period_ns());
         self.carry_out(now_ns);
         if self.stopping {
             return;
@@ -218,11 +231,12 @@ impl FrameLoop {
         let refresh_ns = self.schedule.period_ns();
         let photons_ns = self.panel.as_ref().map_or(DEFAULT_PHOTONS_NS, photons_ns) + u64::from(self.behind) * refresh_ns;
         let lights_up_ns = turn.vsync.time_ns + photons_ns;
+        let before = self.schedule.before(turn.vsync, now_ns);
         self.publish_clock(self.panel.is_some().then_some(DisplayClock {
             refresh_ns,
             // Readers count from a refresh that has been.
-            vsync_ns: turn.vsync.time_ns.saturating_sub(refresh_ns),
-            vsync_index: turn.vsync.index.saturating_sub(1),
+            vsync_ns: before.time_ns,
+            vsync_index: before.index,
             vsync_to_photons_ns: photons_ns,
         }));
 
@@ -248,8 +262,11 @@ impl FrameLoop {
             presenting: self.panel.is_some(),
         });
         self.listen(refresh_ns);
-        self.missed += turn.skipped;
-        if self.panel.is_some() {
+        self.without += turn.skipped;
+        if outcome.left_out {
+            // Counted with the next picture, which has what this one had.
+            self.unseen |= self.world.shown(now_ns).is_some_and(|(_, fresh, _)| fresh);
+        } else if self.panel.is_some() {
             self.write_down(turn.vsync, now_ns, lights_up_ns, &outcome);
         }
         self.report();
@@ -257,7 +274,7 @@ impl FrameLoop {
 
     /// Draw the picture, if anybody sees it, and pass it on.
     fn draw(&mut self, vsync: Vsync, now_ns: u64, lights_up_ns: u64, refresh_ns: u64) -> Outcome {
-        let nothing = Outcome { head: None, work: None, handed_ns: now_ns };
+        let nothing = Outcome { head: None, work: None, handed_ns: now_ns, left_out: false };
         let viewer = self.viewer();
         let viewer = viewer.as_ref().map(|block| &***block);
         let Some(machine) = &mut self.machine else { return nothing };
@@ -267,27 +284,32 @@ impl FrameLoop {
             return nothing;
         }
         if machine.progress.submitted() - machine.progress.done() >= MOST_PENDING {
-            self.missed += 1;
-            return nothing;
+            self.without += 1;
+            return Outcome { left_out: true, ..nothing };
         }
         let open = self.wiring.services.runtime.flags.load(Ordering::Acquire) & RUNTIME_DASHBOARD_OPEN != 0;
         let camera = self.world.camera.refresh(machine.gpu(), &self.world.settings.camera, open, now_ns).err();
-        let head = self.world.plan(&self.wiring.services.runtime, &geometry, now_ns, lights_up_ns, &mut self.picture);
-        let shown = machine.draw(&self.picture, &Moment { vsync, lights_up_ns, head: head.placement });
+        let under_way = self.schedule.pictures_under_way();
+        let headset_turns = machine.output.as_ref().is_some_and(|o| o.output.turns_pictures());
+        let head = self.world.plan(&self.wiring.services.runtime, &geometry, headset_turns, now_ns, lights_up_ns, &mut self.picture);
+        let shown = machine.draw(&self.picture, &Moment { vsync, lights_up_ns, head: head.placement, under_way });
         let work = Some(machine.progress.submitted());
         let handed_ns = shared_now_ns();
         // The picture mustn't keep images of programs alive.
         self.picture.clear();
         let passed_on = if watched || !matches!(shown, Ok(Some(Shown::Yes))) { machine.pass_on(viewer, now_ns, refresh_ns) } else { Ok(()) };
+        let left_out = matches!(shown, Ok(Some(Shown::Busy)));
         match shown {
             Ok(Some(Shown::Yes)) => self.reached = true,
-            Ok(Some(Shown::Busy)) => self.missed += 1,
+            Ok(Some(Shown::Busy)) => self.without += 1,
             Ok(None) => {}
             Err(Trouble::Drawing(error)) => self.complain(format!("a picture can't be drawn: {error}")),
             Err(Trouble::Output(number, refused)) => {
                 machine.output = None;
                 self.reached = false;
                 self.behind = 0;
+                self.schedule.move_to(1);
+                self.repeated = None;
                 self.problem = Some(refused.problem.clone());
                 // The workshop only goes away after this loop.
                 let _ = self.wiring.jobs.send(Job::OutputGone(number, refused));
@@ -300,7 +322,7 @@ impl FrameLoop {
         if let Some(error) = camera {
             self.complain(format!("the camera's picture can't be put on the graphics card: {error}"));
         }
-        Outcome { head: Some(head), work, handed_ns }
+        Outcome { head: Some(head), work, handed_ns, left_out }
     }
 
     /// Log an error, but not at every refresh again.
@@ -320,8 +342,14 @@ impl FrameLoop {
             self.schedule.observe(vsync_ns);
         }
         self.behind = feedback.behind.min(MOST_BEHIND);
+        if let Some(way_ns) = feedback.way_ns {
+            self.schedule.budget().way_took(way_ns);
+        }
+        if let Some(repeated) = feedback.repeated {
+            *self.repeated.get_or_insert(0) += repeated;
+        }
+        self.mistimed += feedback.mistimed;
         if feedback.late {
-            self.missed += 1;
             self.schedule.budget().missed();
         }
     }
@@ -331,19 +359,22 @@ impl FrameLoop {
         let milliseconds = |ns: u64| ns as f32 / 1e6;
         let shown = self.world.shown(now_ns);
         let [app_cpu, app_gpu] = shown.map_or([0; 2], |(_, _, took)| took);
+        let without = std::mem::take(&mut self.without);
         let timing = RefreshTiming {
             seq: 0,
             at_ms: self.clock.from_shared_ns(vsync.time_ns).as_secs_f64() * 1000.0,
             session: shown.map_or(0, |(session, _, _)| session),
-            fresh: shown.is_some_and(|(_, fresh, _)| fresh),
-            missed: std::mem::take(&mut self.missed),
+            fresh: shown.is_some_and(|(_, fresh, _)| fresh | self.unseen),
+            missed: self.repeated.as_mut().map_or(without, std::mem::take),
+            mistimed: std::mem::take(&mut self.mistimed),
             app_cpu_ms: milliseconds(app_cpu),
             app_gpu_ms: milliseconds(app_gpu),
             compositor_cpu_ms: milliseconds(shared_now_ns().saturating_sub(now_ns)),
             compositor_gpu_ms: 0.0,
             pose_age_ms: outcome.head.map_or(0.0, |head| milliseconds(lights_up_ns.saturating_sub(head.read_ns))),
         };
-        if let Some(line) = self.summary.add(&timing) {
+        self.unseen = false;
+        if let Some(line) = self.summary.add(&timing, self.schedule.pictures_under_way() > 1) {
             self.note(Note::Summary(line));
         }
         self.journal.write(outcome.work, timing);
@@ -444,6 +475,8 @@ impl FrameLoop {
                 machine.canvas = None;
                 machine.output = None;
             }
+            self.schedule.move_to(1);
+            self.repeated = None;
         }
         self.panel = panel;
         self.set_rhythm();
@@ -470,13 +503,14 @@ impl FrameLoop {
             Part::Machine(_) => {}
             Part::Canvas(canvas) => machine.canvas = Some(*canvas),
             Part::Output(opened) => {
+                // Another display refreshes at other times, also when it does
+                // so as often.
+                self.schedule.move_to(opened.output.deepest());
+                self.repeated = None;
                 machine.output = Some(opened);
                 self.problem = None;
                 self.reached = false;
                 self.behind = 0;
-                // Another display refreshes at other times, also when it does
-                // so as often.
-                self.schedule.restart();
                 self.set_rhythm();
             }
             Part::NoOutput(problem) => {
@@ -484,6 +518,8 @@ impl FrameLoop {
                 self.problem = problem;
                 self.reached = false;
                 self.behind = 0;
+                self.schedule.move_to(1);
+                self.repeated = None;
                 self.set_rhythm();
             }
             Part::Boundary(boundary) => self.world.boundary = boundary,

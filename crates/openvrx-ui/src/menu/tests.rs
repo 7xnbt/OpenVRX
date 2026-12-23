@@ -39,8 +39,9 @@ fn the_main_menu_has_steamvrs_height_and_explains_itself() {
     for view in [RuntimeView::Running, RuntimeView::Starting, RuntimeView::Stopping, RuntimeView::Stopped] {
         let env = env(view, &devices);
         let main = main_menu(&env);
-        // SteamVR's menu is 385 high; OpenVRX leaves out its media player row.
-        assert_eq!(box_size(&ctx, &main).y, 385.0 - ROW_H);
+        // SteamVR's menu is 385 high; OpenVRX has the headset's camera instead
+        // of its media player row.
+        assert_eq!(box_size(&ctx, &main).y, 385.0);
         let subs = main.iter().filter_map(|e| if let Entry::Sub { items, .. } = e { Some(items) } else { None });
         let menus: Vec<Vec<Entry>> = devices.iter().map(|d| device_menu(&env, d.descriptor.id.0)).collect();
         for entry in main.iter().chain(subs.flatten()).chain(menus.iter().flatten()) {

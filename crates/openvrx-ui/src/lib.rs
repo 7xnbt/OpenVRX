@@ -8,6 +8,7 @@
 //! The library has one entry, [`main`], so that the app can be a program of
 //! its own (`openvrx-app`) or a part of `openvrx.exe`.
 
+mod announce;
 mod app;
 mod art;
 mod backend;
@@ -34,9 +35,10 @@ mod windows;
 mod zoom;
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use app::{App, Args, Page, WindowKind};
+pub use announce::Announcements;
+use app::{App, Args, LastThread, Page, WindowKind};
 
 /// Exit code when the window can't be opened.
 pub const EXIT_FAILED: i32 = 1;
@@ -59,6 +61,8 @@ pub struct Programs {
     pub runtime: Option<Program>,
     /// A file that holds a pack of device art, such as this program itself.
     pub art: Option<PathBuf>,
+    /// What the program wants to tell the user.
+    pub announcements: Announcements,
 }
 
 /// What a command line asks for.
@@ -109,8 +113,12 @@ fn parse_args(arguments: &[String]) -> Result<CommandLine, String> {
     Ok(CommandLine::Run(args))
 }
 
-/// Run the app until its window closes.  `arguments` don't include the
-/// program's name.  Returns the process's exit code.
+/// Run the app until its window closes, and the runtime has ended if it is to
+/// end with it; the windows are gone before that.  `arguments` don't include
+/// the program's name.  Returns the process's exit code.
+///
+/// Return from the program soon: once the windows are gone, the process is
+/// ended after 70 s in any case.
 pub fn main(arguments: &[String], programs: Programs) -> i32 {
     let args = match parse_args(arguments) {
         Ok(CommandLine::Run(args)) => args,
@@ -169,6 +177,7 @@ pub fn main(arguments: &[String], programs: Programs) -> i32 {
         viewport = viewport.with_position(egui::pos2(pos[0], pos[1]));
     }
 
+    let last_thread = LastThread::default();
     // Multisampling smooths the VR View; some drivers offer no transparent
     // multisampled configuration, so fall back to none.
     let mut result = Ok(());
@@ -183,13 +192,14 @@ pub fn main(arguments: &[String], programs: Programs) -> i32 {
         };
         let created = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (args, programs, loaded, instance, flag) = (args.clone(), programs.clone(), loaded.clone(), instance.clone(), created.clone());
+        let ending = last_thread.clone();
         result = eframe::run_native(
             "OpenVRX",
             options,
             Box::new(move |cc| {
                 flag.store(true, std::sync::atomic::Ordering::SeqCst);
                 let instance = instance.lock().ok().and_then(|mut i| i.take());
-                Ok(Box::new(App::new(cc, args, programs, loaded, instance, minimized)))
+                Ok(Box::new(App::new(cc, args, programs, loaded, instance, minimized, ending)))
             }),
         );
         match &result {
@@ -201,6 +211,11 @@ pub fn main(arguments: &[String], programs: Programs) -> i32 {
             _ => break,
         }
     }
+    platform::finish_windows();
+    let ending = last_thread.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if ending.is_some_and(|thread| thread.join().is_err()) {
+        tracing::error!("stopping the runtime failed");
+    }
     if let Err(e) = result {
         tracing::error!(error = %e, "the window could not be created");
         eprintln!("openvrx: {e}");
@@ -208,6 +223,15 @@ pub fn main(arguments: &[String], programs: Programs) -> i32 {
     }
     tracing::info!("OpenVRX closed");
     0
+}
+
+/// End this process at once with an exit code.  Unlike the usual way it runs
+/// no code of the graphics driver's libraries any more, which could hang.
+pub fn end_process(code: i32) -> ! {
+    use std::io::Write;
+    // The process ends without them, too.
+    let _ = std::io::stdout().flush();
+    platform::end_process(code)
 }
 
 #[cfg(test)]

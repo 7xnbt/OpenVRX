@@ -45,10 +45,20 @@ fn an_alarm_wakes_once() {
 
 #[test]
 fn a_picture_is_on_the_display_after_the_next_refresh() {
-    let flight = Flight { number: 7, after: 100 };
-    assert_eq!([99, 100, 101, 103].map(|refresh| flight.has_landed(refresh)), [false, false, true, true]);
-    let flight = Flight { number: 7, after: u32::MAX };
-    assert_eq!([u32::MAX, 0].map(|refresh| flight.has_landed(refresh)), [false, true]);
+    let landed = |after: u32, refresh: u32| Flight { number: 7, after, noticed: 0 }.has_landed(refresh, Some(1));
+    assert_eq!([99, 100, 101, 103].map(|refresh| landed(100, refresh)), [false, false, true, true]);
+    assert_eq!([u32::MAX, 0].map(|refresh| landed(u32::MAX, refresh)), [false, true]);
+}
+
+/// A picture that never counts as shown would be the last one.
+#[test]
+fn a_count_that_starts_over_keeps_no_picture_back() {
+    assert_eq!([(5450, 5451), (5450, 5455), (u32::MAX, 1)].map(|(last, now)| passed(last, now)), [Some(1), Some(5), Some(2)]);
+    assert_eq!([(5450, 0), (5450, 3), (5450, 1_000_000)].map(|(last, now)| passed(last, now)), [None; 3]);
+    assert!(Flight { number: 7, after: 5450, noticed: 0 }.has_landed(0, passed(5450, 0)));
+    // It said something odd once, right after the picture was given to it.
+    let mut flight = Flight { number: 7, after: 500, noticed: 0 };
+    assert_eq!([0, 1, 2].map(|refresh| flight.has_landed(refresh, Some(1))), [false, false, true]);
 }
 
 /// Only looks; takes nothing.
@@ -58,7 +68,22 @@ fn a_panel_the_driver_does_not_hide_is_no_error() {
     // Nobody makes headsets under this name.
     let nobody = Some(EdidId { vendor: 0x0104, product: 1 });
     for geometry in [panel(0, nobody, false), panel(0, None, false), panel(0, nobody, true)] {
-        assert!(matches!(NvidiaDirect::find(&gpu, "test headset", &geometry), Ok(None)));
+        assert!(matches!(NvidiaDirect::find(&gpu, "test headset", &geometry, Interface::load), Ok(None)));
+    }
+}
+
+#[test]
+fn a_pc_without_nvidias_driver_or_card_goes_on_to_the_next_way() {
+    let without_driver = || Interface::load_from(windows::core::w!("there-is-no-such-driver.dll"));
+    assert!(matches!(without_driver(), Err(Missing::Driver)));
+    let gpu = Gpu::new(AdapterChoice::Software, false).expect("Windows has a software device");
+    // A Vive, which a PC with NVIDIA's card may have in direct mode.
+    let geometry = panel(0, Some(EdidId { vendor: 0xD222, product: 0xAA01 }), true);
+    // A driver that was left behind when the card was replaced, or one that
+    // has lost a function.
+    let loads: [fn() -> Result<Interface, Missing>; 3] = [without_driver, || Err(Missing::Card), || Err(Missing::Function(1))];
+    for load in loads {
+        assert!(matches!(NvidiaDirect::find(&gpu, "Vive", &geometry, load), Ok(None)));
     }
 }
 
@@ -139,7 +164,7 @@ fn a_real_panel_shows_pictures_at_its_rate() {
         while start.elapsed() < Duration::from_secs(seconds) {
             let due = last.map_or(shared_now_ns(), |ns| ns + 11_111_111);
             let vsync = Vsync { index: shown, time_ns: due };
-            let moment = Moment { vsync, lights_up_ns: due, head: openvrx_ipc::shared::Placement::default() };
+            let moment = Moment { vsync, lights_up_ns: due, head: openvrx_ipc::shared::Placement::default(), under_way: 1 };
             let began = Instant::now();
             bench.painter.draw(&bench.canvas, &bench.picture).expect("drawing works");
             output.draw(&bench.painter, &bench.canvas, &moment).expect("drawing works");

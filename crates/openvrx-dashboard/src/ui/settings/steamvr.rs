@@ -92,6 +92,12 @@ pub(super) fn steamvr(ui: &mut Ui, state: &State, act: &mut Vec<Action>) {
         switch!(ui, rows, state, act, "compat-act", "Act as SteamVR", detail, compat.act_as_steamvr);
         let detail = "As SteamVR does; off, they are told there is no VR";
         switch!(ui, rows, state, act, "compat-start", "Games start the runtime", detail, compat.start_runtime_for_programs);
+        let detail = if config.compat.act_as_steamvr {
+            "While OpenVRX is open or in use; Steam updates it later"
+        } else {
+            "Games then only have VR if OpenVRX acts as SteamVR"
+        };
+        switch!(ui, rows, state, act, "compat-keep", "Keep SteamVR from starting", detail, compat.keep_steamvr_from_starting);
         let detail = "Both use the headset and get in each other's way";
         switch!(ui, rows, state, act, "compat-warn", "Warn when SteamVR runs too", detail, compat.warn_about_steamvr);
     });

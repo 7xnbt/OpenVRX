@@ -3,9 +3,10 @@
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
-use openvrx_core::events::RuntimeEvent;
+use openvrx_core::events::{RuntimeEvent, SetupPlace};
 use openvrx_ipc::session::{AppRequest, AppResponse};
 use openvrx_ipc::{Client, ClientKind, Endpoint, Request, Response, Subscription};
+use openvrx_room_setup::Told;
 use tokio::sync::mpsc as tmpsc;
 use tokio::time::{interval, Interval, MissedTickBehavior};
 
@@ -17,6 +18,10 @@ const CONNECT: Duration = Duration::from_millis(1500);
 /// How often the list of applications is read again while it is on screen.
 const APPLICATIONS: Duration = Duration::from_secs(5);
 
+/// Answers that arrive within this time are shown with one frame.  Drawing the
+/// windows takes the card's time, which a game may need.
+const TOGETHER: Duration = Duration::from_millis(15);
+
 const NOT_RUNNING: &str = "the runtime is not running";
 
 struct Out {
@@ -27,7 +32,7 @@ struct Out {
 impl Out {
     fn send(&self, update: Update) {
         if self.tx.send(update).is_ok() {
-            self.ctx.request_repaint();
+            self.ctx.request_repaint_after_for(TOGETHER, egui::ViewportId::ROOT);
         }
     }
 
@@ -82,7 +87,7 @@ pub async fn work(ctx: egui::Context, endpoint: Endpoint, mut commands: tmpsc::U
                     Some(Command::Refresh) => break,
                     Some(Command::SetRate(r)) => wanted.rate = Some(r),
                     Some(Command::Watch(watch)) => wanted.watch = watch,
-                    Some(Command::Shutdown | Command::ListApplications | Command::DrawRoom(..)) => {}
+                    Some(Command::Shutdown | Command::ListApplications | Command::DrawRoom(..) | Command::SetUpRoom(_)) => {}
                     Some(Command::Console(_)) => out.send(Update::Console(Err(NOT_RUNNING.into()))),
                     Some(Command::GetSetting { reply, .. }) => {
                         // The page that asked is gone when nobody listens.
@@ -112,6 +117,7 @@ fn task(cmd: &Command) -> Task {
         Command::SetConfig(_) => Task::SaveSettings,
         Command::SetRoom(_) => Task::SaveRoom,
         Command::DrawRoom(..) => Task::Other("show the line in the headset"),
+        Command::SetUpRoom(_) => Task::Other("tell who sets the room up"),
         Command::SetActivated(..) => Task::Availability,
         Command::Rescan => Task::Rescan,
         Command::Benchmarks => Task::Other("run benchmarks"),
@@ -119,6 +125,7 @@ fn task(cmd: &Command) -> Task {
         Command::Shutdown => Task::StopRuntime,
         Command::ResetSeated => Task::ResetSeated,
         Command::Launch { name, .. } => Task::Launch(name.clone()),
+        Command::CancelLaunch { name, .. } => Task::CancelLaunch(name.clone()),
         Command::AddApplication(path) => Task::AddApplication(path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()),
         Command::RemoveApplication { name, .. } => Task::RemoveApplication(name.clone()),
         Command::AutoLaunch { name, .. } => Task::AutoLaunch(name.clone()),
@@ -145,6 +152,7 @@ fn request(cmd: &Command) -> Option<Request> {
         Command::ResetSeated => Request::ResetSeatedOrigin,
         Command::AddApplication(path) => Request::AddApplication { path: path.to_string_lossy().into_owned() },
         Command::RemoveApplication { key, .. } => Request::RemoveApplication { key: key.clone() },
+        Command::CancelLaunch { key, .. } => Request::CancelLaunch { key: key.clone() },
         Command::AutoLaunch { key, enabled, .. } => Request::SetApplicationAutoLaunch { key: key.clone(), enabled: *enabled },
         Command::Quit { session, .. } => Request::QuitSession { session: *session },
         Command::ShowDashboard(visible) => Request::ShowDashboard { visible: *visible },
@@ -165,7 +173,7 @@ fn changed(cmd: &Command) -> &'static [Request] {
         Command::ShowCamera(_) => &[Request::GetCamera],
         Command::SetRoom(_) | Command::ResetSeated => &[Request::GetRoomSetup],
         Command::Rescan => &[Request::GetHardware],
-        Command::Quit { .. } => &[Request::GetSessions],
+        Command::Quit { .. } | Command::CancelLaunch { .. } => &[Request::GetSessions],
         _ => &[],
     }
 }
@@ -316,8 +324,16 @@ impl Session {
             }
             Command::DrawRoom(line, floor, wrong) => {
                 // Many a second; the page shows the line as well.
-                if let Err(error) = yes(self.client.request(Request::DrawRoom { line: line.clone(), floor: *floor, wrong: *wrong }).await) {
+                let request = Request::DrawRoom { line: line.clone(), floor: *floor, wrong: *wrong, by: Some(SetupPlace::Pc) };
+                if let Err(error) = yes(self.client.request(request).await) {
                     tracing::warn!(error, "the line that is drawn can't be shown in the headset");
+                }
+                Ok(())
+            }
+            Command::SetUpRoom(Told { under_way, take_over }) => {
+                let request = Request::SetUpRoom { by: SetupPlace::Pc, under_way: *under_way, take_over: *take_over };
+                if let Err(error) = yes(self.client.request(request).await) {
+                    tracing::warn!(error, "the headset doesn't know that the room is set up here");
                 }
                 Ok(())
             }
@@ -491,7 +507,7 @@ fn also_read(event: &RuntimeEvent) -> &'static [Request] {
         RuntimeEvent::HardwareConnected { .. } | RuntimeEvent::HardwareDisconnected { .. } => &[Request::GetHardware, Request::GetRuntimeInfo],
         RuntimeEvent::DeviceAdded { .. } | RuntimeEvent::DeviceRemoved { .. } | RuntimeEvent::ProviderError { .. } => &[Request::GetRuntimeInfo],
         RuntimeEvent::SettingsChanged => &[Request::GetConfig],
-        RuntimeEvent::RoomChanged => &[Request::GetRoomSetup],
+        RuntimeEvent::RoomChanged | RuntimeEvent::RoomStatusChanged => &[Request::GetRoomSetup],
         RuntimeEvent::ApplicationLaunched { .. } | RuntimeEvent::ApplicationExited { .. } => &[Request::GetSessions],
         _ => &[],
     }
@@ -502,11 +518,11 @@ fn understand(request: &Request, answer: Response) -> Option<Update> {
     Some(match answer {
         Response::RuntimeInfo { info } => Update::Info(Box::new(info)),
         Response::Config { toml } => Update::Config(toml),
-        Response::RoomSetup { toml } => Update::Room(toml),
+        Response::RoomSetup { toml, status } => Update::Room(toml, status),
         Response::Status { state, uptime_secs, build_id, .. } => Update::Status { state, uptime_secs, build_id },
         Response::Hardware { report } => Update::Live(LiveUpdate::Hardware(Ok(report))),
         Response::Compositor { status } => Update::Live(LiveUpdate::Compositor(status)),
-        Response::Sessions { sessions } => Update::Live(LiveUpdate::Sessions(sessions)),
+        Response::Sessions { sessions, waiting } => Update::Live(LiveUpdate::Sessions(sessions, waiting)),
         Response::Applications { applications } => Update::Live(LiveUpdate::Applications(Ok(applications))),
         Response::Camera { status } => Update::Live(LiveUpdate::Camera(Ok(status))),
         Response::Error { message } => match request {

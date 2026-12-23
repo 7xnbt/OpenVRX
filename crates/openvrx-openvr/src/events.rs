@@ -227,8 +227,8 @@ fn refill(queues: &mut Queues, program: &Program) {
         }
     }
     refill_buttons(queues, program);
-    if !queues.quitting && session.map_or(!program.link().is_alive(), |s| s.should_quit()) {
-        queues.quitting = true;
+    let quitting = session.map_or(!program.link().is_alive(), |s| s.should_quit());
+    if is_news(&mut queues.quitting, quitting) {
         tracing::info!("the program is asked to quit");
         // `VREvent_Process_t`: the process, the one before, and whether it
         // is forced and the connection lost.
@@ -236,6 +236,13 @@ fn refill(queues: &mut Queues, program: &Program) {
         let quit = queues.own(kind::QUIT, NO_DEVICE, 0, [pair(std::process::id(), 0), u64::from(lost), 0, 0, 0, 0]);
         queues.add_for_all(quit);
     }
+}
+
+/// Whether a program has to be told that it is to quit: once, and again when
+/// that was taken back meanwhile, because the user didn't start the game
+/// after all that it was to make room for.
+fn is_news(told: &mut bool, quitting: bool) -> bool {
+    !std::mem::replace(told, quitting) && quitting
 }
 
 /// Button events for programs that use the old input methods.
@@ -285,4 +292,16 @@ fn data_of(event: &AppEvent, program: &Program) -> [u64; 6] {
         _ => {}
     }
     data
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_is_told_to_quit_once_each_time() {
+        let mut told = false;
+        let news = [false, true, true, false, false, true, true].map(|quitting| is_news(&mut told, quitting));
+        assert_eq!(news, [false, true, false, false, false, true, false]);
+    }
 }

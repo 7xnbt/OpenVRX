@@ -208,13 +208,14 @@ pub fn paint_title_buttons(painter: &Painter, row: Rect, ink: Ink) {
     }
 }
 
-/// Paint a device's icon and, below it, its battery.
-pub fn paint_device(ui: &Ui, dev: &DeviceSnapshot, icon: Option<&IconTexture>, rect: Rect, prefs: &Prefs, ink: Ink, now: f64) {
+/// Paint a device's icon and, below it, its battery.  `now` is the time for
+/// icons that move ([`devicon::time`]).
+pub fn paint_device(ui: &Ui, dev: &DeviceSnapshot, icon: Option<&IconTexture>, rect: Rect, prefs: &Prefs, ink: Ink, now: Option<f64>) {
     if let Some(icon) = icon {
         let style = &prefs.skin.icons;
         // The place in the row, from where the icon is.
         let slot = rect.left() / (style.size + style.spacing).max(1.0);
-        icon.paint(ui, rect, devicon::movement(ui, dev, style, slot, devicon::time(now)));
+        icon.paint(ui, rect, devicon::movement(ui, dev, style, slot, now));
     }
     if prefs.status_layout.batteries {
         paint_battery(ui.painter(), dev, rect, ink);
@@ -288,7 +289,7 @@ impl Preview {
             paint_title(ui, title, prefs, arranged.ink, None, &pose, opacity, now);
             paint_title_buttons(ui.painter(), title, arranged.ink);
             for ((dev, icon), rect) in arranged.devices.iter().zip(&arranged.icons).zip(&arranged.layout.icons) {
-                paint_device(ui, dev, icon.as_ref(), at(*rect), prefs, arranged.ink, now);
+                paint_device(ui, dev, icon.as_ref(), at(*rect), prefs, arranged.ink, devicon::time(now));
             }
             if let Some(graph) = &arranged.layout.graph {
                 graph::paint_empty(ui.painter(), at(graph.plot), arranged.ink);

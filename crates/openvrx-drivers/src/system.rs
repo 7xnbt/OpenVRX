@@ -17,7 +17,7 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThread, GetProcessTimes, OpenProcess, OpenThread, ProcessPowerThrottling, SetProcessInformation,
     SetThreadPriority, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
-    PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_LIMITED_INFORMATION, THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_BELOW_NORMAL, THREAD_QUERY_INFORMATION,
+    PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_LIMITED_INFORMATION, THREAD_PRIORITY_ABOVE_NORMAL, THREAD_QUERY_INFORMATION,
 };
 
 /// A handle that is closed when it's dropped.
@@ -129,13 +129,13 @@ fn thread_start(id: u32) -> Option<usize> {
 /// more.  This asks as long as it exists.
 pub(crate) struct FineTimer(bool);
 
-/// Let the calling thread give way to the others of the process: for work
-/// such as turning camera pictures into colours, which must not hold up the
-/// tracking that drivers do on their own threads.
-pub(crate) fn give_way() {
+/// Let the calling thread go before those of games: for short work somebody
+/// waits for, such as turning a camera picture into colours.  A game that
+/// keeps every core busy would hold it up for whole refreshes otherwise.
+pub(crate) fn come_first() {
     // SAFETY: a plain call for the current thread.  If it fails, the thread
     // keeps its priority, which only matters on a very busy processor.
-    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
+    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) };
 }
 
 impl FineTimer {

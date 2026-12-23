@@ -26,10 +26,11 @@ use openvrx_core::provider::{DeviceProvider, ProviderContext, ProviderInfo};
 use openvrx_core::registry::DeviceEntry;
 use openvrx_core::runtime::{Runtime, RuntimeState};
 use openvrx_ipc::protocol::{endpoint, BenchmarkLine, Endpoint, INSTANCE_VARIABLE};
+use openvrx_ipc::room::RoomStatus;
 use openvrx_ipc::server::{serve, ClientIdentity, ServerHub, Service};
 use openvrx_ipc::session::{AppErrorCode, AppRequest, AppResponse, InstalledDriver, RegisteredApplication, SettingValue};
 use openvrx_ipc::status::{ApplicationEntry, CompositorStatus, SessionSummary};
-use openvrx_room_setup::RoomSetup;
+use openvrx_room_setup::{RoomSetup, SetupPlace, Turns};
 use openvrx_sim::SimulatedDisplay;
 
 use crate::{lock, Host, HostResult, SessionManager};
@@ -187,6 +188,8 @@ struct Desk {
     /// The applications, or why there is no list of them.
     library: Mutex<Result<Vec<ApplicationEntry>, String>>,
     asked: Mutex<Asked>,
+    /// Who sets the room up.
+    turns: Mutex<Turns>,
 }
 
 /// What the daemon's own programs asked for.  Nothing of it happens.
@@ -227,8 +230,17 @@ impl Service for TestService {
         self.manager.set_room(&room);
         Ok(())
     }
-    async fn draw_room(&self, line: Vec<[f32; 2]>, floor: Option<f32>, wrong: bool) -> Result<(), String> {
-        self.manager.draw_room((!line.is_empty()).then_some(crate::DrawnLine { points: line, floor, wrong }));
+    async fn room_status(&self) -> RoomStatus {
+        RoomStatus { set_up_by: lock(&self.desk.turns).holder(), space: None, dashboard: self.manager.dashboard_open() }
+    }
+    async fn draw_room(&self, line: Vec<[f32; 2]>, floor: Option<f32>, wrong: bool, by: Option<SetupPlace>) -> Result<(), String> {
+        if lock(&self.desk.turns).may_draw(by) {
+            self.manager.draw_room((!line.is_empty()).then_some(crate::DrawnLine { points: line, floor, wrong }));
+        }
+        Ok(())
+    }
+    async fn set_up_room(&self, by: SetupPlace, under_way: bool, take_over: bool) -> Result<(), String> {
+        lock(&self.desk.turns).tell(by, under_way, take_over, Instant::now());
         Ok(())
     }
     async fn compositor(&self) -> CompositorStatus {
@@ -350,6 +362,10 @@ impl Host for TestHost {
         key.strip_prefix("also.").map(str::to_owned)
     }
 
+    fn is_game(&self, key: &str) -> bool {
+        key.starts_with("game.")
+    }
+
     /// Every manifest describes one application, named like its file.
     fn add_manifest(&self, path: &Path, _temporary: bool) -> HostResult<()> {
         let key = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
@@ -462,6 +478,7 @@ impl TestRuntime {
             config: Mutex::new(options.config.clone()),
             library: Mutex::new(Err("this test has no applications".into())),
             asked: Mutex::default(),
+            turns: Mutex::default(),
         });
         let manager = SessionManager::new(Arc::clone(&runtime), Arc::clone(&host) as _, options.config, &options.room).expect("shared memory");
         *lock(&host.manager) = Arc::downgrade(&manager);
@@ -559,6 +576,11 @@ impl TestRuntime {
         components.iter().position(|c| c.path == path).unwrap_or_else(|| panic!("no component {path}")) as u32
     }
 
+    /// Set a property of a device, as its driver does.
+    pub fn set_property(&self, index: u32, property: u32, value: PropertyValue) {
+        self.context().set_property(self.device(index).id(), property, value);
+    }
+
     /// Plug a device in or out.
     pub fn set_connected(&self, index: u32, connected: bool) {
         self.context().set_connected(self.device(index).id(), connected);
@@ -583,6 +605,16 @@ impl TestRuntime {
     pub fn set_room(&self, room: RoomSetup) {
         *lock(&self.host.room) = room.clone();
         self.manager.set_room(&room);
+    }
+
+    /// Where the room is being set up.
+    pub fn room_set_up_by(&self) -> Option<SetupPlace> {
+        lock(&self.desk.turns).holder()
+    }
+
+    /// Set the room up somewhere, or stop, as the app there tells it.
+    pub fn set_up_room(&self, by: SetupPlace, under_way: bool) {
+        lock(&self.desk.turns).tell(by, under_way, true, Instant::now());
     }
 
     /// Change what is registered, as the library does when it finds

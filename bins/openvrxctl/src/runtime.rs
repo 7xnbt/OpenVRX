@@ -41,7 +41,7 @@ async fn answer(client: &Client, command: &str, arguments: &[String]) -> Done {
         "apps" => applications(client).await,
         "launch" => {
             let key = first.ok_or("usage: launch <key> (`apps` lists the keys)")?.to_owned();
-            order(client, Request::LaunchApplication { key }, "it is starting").await
+            launch(client, key).await
         }
         "dashboard" => match first {
             Some("open") => order(client, Request::ShowDashboard { visible: true }, "the dashboard is open").await,
@@ -219,9 +219,10 @@ fn frames(refreshes: &[RefreshTiming]) -> Option<String> {
     let (first, last) = (refreshes.first()?, refreshes.last()?);
     let mean = |of: fn(&RefreshTiming) -> f32| refreshes.iter().map(of).sum::<f32>() / refreshes.len() as f32;
     let missed: u32 = refreshes.iter().map(|r| r.missed).sum();
+    let mistimed: u32 = refreshes.iter().map(|r| r.mistimed).sum();
     let repeated = refreshes.iter().filter(|r| r.session != 0 && !r.fresh).count();
     Some(format!(
-        "{} in {:.1} s, {missed} missed, {repeated} repeated; compositor {:.2} ms CPU, {:.2} ms GPU; pose {:.1} ms old",
+        "{} in {:.1} s, {missed} missed, {repeated} repeated, {mistimed} at the wrong refresh; compositor {:.2} ms CPU, {:.2} ms GPU; pose {:.1} ms old",
         refreshes.len(),
         (last.at_ms - first.at_ms) / 1000.0,
         mean(|r| r.compositor_cpu_ms),
@@ -230,8 +231,23 @@ fn frames(refreshes: &[RefreshTiming]) -> Option<String> {
     ))
 }
 
+/// Start an application, and say what it waits for.
+async fn launch(client: &Client, key: String) -> Result<(), String> {
+    let before = matches!(ask(client, Request::GetSessions).await?, Response::Sessions { waiting: Some(_), .. });
+    match ask(client, Request::LaunchApplication { key }).await? {
+        Response::Ok => {}
+        other => return Err(unexpected(&other)),
+    }
+    match ask(client, Request::GetSessions).await? {
+        Response::Sessions { waiting: Some(waiting), .. } => println!("{} starts next: {}", waiting.name, waiting.words()),
+        _ if before => println!("it is starting, in place of the one that waited"),
+        _ => println!("it is starting"),
+    }
+    Ok(())
+}
+
 async fn sessions(client: &Client) -> Done {
-    let Response::Sessions { sessions } = ask(client, Request::GetSessions).await? else {
+    let Response::Sessions { sessions, waiting } = ask(client, Request::GetSessions).await? else {
         return Err("the runtime answered something else".into());
     };
     if sessions.is_empty() {
@@ -242,6 +258,9 @@ async fn sessions(client: &Client) -> Done {
             "#{:<4} {:<28} {:?} {:?} {:?}  {:.0} fps  {} x {}  (process {}, {})",
             s.session, s.name, s.api, s.kind, s.state, s.fps, s.render_size[0], s.render_size[1], s.pid, s.app_key
         );
+    }
+    if let Some(waiting) = waiting {
+        println!("{} starts next: {}", waiting.name, waiting.words());
     }
     Ok(())
 }
@@ -285,7 +304,7 @@ async fn room(client: &Client, arguments: &[String]) -> Done {
         return order(client, Request::SetRoomSetup { toml: text }, "the room setup is in use").await;
     }
     match ask(client, Request::GetRoomSetup).await? {
-        Response::RoomSetup { toml } => {
+        Response::RoomSetup { toml, .. } => {
             print!("{toml}");
             Ok(())
         }
@@ -329,9 +348,9 @@ mod tests {
     #[test]
     fn frames_are_summed_up() {
         assert!(frames(&[]).is_none());
-        let refresh = |at_ms, fresh, missed| RefreshTiming { at_ms, session: 1, fresh, missed, pose_age_ms: 12.0, ..Default::default() };
+        let refresh = |at_ms, fresh, missed| RefreshTiming { at_ms, session: 1, fresh, missed, mistimed: 2 * missed, pose_age_ms: 12.0, ..Default::default() };
         let line = frames(&[refresh(0.0, true, 0), refresh(500.0, false, 1), refresh(1000.0, true, 0)]).unwrap();
-        assert!(line.starts_with("3 in 1.0 s, 1 missed, 1 repeated;") && line.ends_with("pose 12.0 ms old"), "{line}");
+        assert!(line.starts_with("3 in 1.0 s, 1 missed, 1 repeated, 2 at the wrong refresh;") && line.ends_with("pose 12.0 ms old"), "{line}");
     }
 
     #[test]

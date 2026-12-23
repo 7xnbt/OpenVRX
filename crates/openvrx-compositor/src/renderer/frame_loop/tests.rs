@@ -211,3 +211,34 @@ fn images_are_given_back_when_the_card_has_read_them_for_the_last_time_and_not_b
     desk.brake.release();
     desk.until_given_back([second, 2]);
 }
+
+/// A program with as much to draw as fits into a refresh would wait for them.
+#[test]
+fn images_do_not_wait_for_the_next_refresh_to_be_given_back() {
+    let mut desk = Desk::new();
+    let first = desk.submit(0);
+    desk.until_given_back([first, 1]);
+    desk.until_idle();
+    desk.brake.hold();
+    desk.refresh();
+    let second = desk.submit(1);
+    desk.refresh();
+    assert_eq!(desk.given_back(), [first, 1], "the card isn't done with the first one");
+    desk.brake.release();
+    let block = Arc::clone(&desk.block);
+    let given_back = std::thread::spawn(move || {
+        let start = Instant::now();
+        while block.latched.load(Ordering::Acquire) != second {
+            if start.elapsed() > Duration::from_secs(5) {
+                return u64::MAX;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        shared_now_ns()
+    });
+    // The next refresh is far away.
+    let next_ns = shared_now_ns() + 2_000_000_000;
+    desk.frame_loop.sleep_until(next_ns);
+    let given_back_ns = given_back.join().expect("it only looks");
+    assert!(given_back_ns < next_ns - 500_000_000, "it came back {} ms before the refresh", next_ns.saturating_sub(given_back_ns) / 1_000_000);
+}

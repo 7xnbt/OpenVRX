@@ -65,6 +65,18 @@ pub struct StatusCtx<'a> {
     pub detail: Option<&'a str>,
 }
 
+impl StatusCtx<'_> {
+    /// Whether a game runs, which needs what moving pictures here would take.
+    fn playing(&self) -> bool {
+        self.view == RuntimeView::Running && self.model.live.scene().is_some()
+    }
+
+    /// The time for icons that move; `None` while they stand still.
+    fn time(&self) -> Option<f64> {
+        devicon::time(self.now).filter(|_| !self.playing())
+    }
+}
+
 impl Default for StatusWindow {
     fn default() -> Self {
         StatusWindow {
@@ -108,7 +120,7 @@ impl StatusWindow {
         let skin = &prefs.skin;
         let m = margin(skin);
         let boot_at = *self.boot_at.get_or_insert(sc.now);
-        let arranged = Arranged::new(ctx, &model.devices, prefs, sc.icons, &self.background, devicon::time(sc.now));
+        let arranged = Arranged::new(ctx, &model.devices, prefs, sc.icons, &self.background, sc.time());
         let (layout, ink) = (&arranged.layout, arranged.ink);
         let window_size = layout.size + Vec2::splat(m * 2.0);
         if self.requested_size.is_none_or(|s| (s - window_size).length() > 0.5) {
@@ -160,12 +172,11 @@ impl StatusWindow {
 
         let spin = sc.prefs.skin.logo.spin;
         let t = boot_clock((sc.now - boot_at) as f32, &styled::of(Element::Splash));
-        let reduce = motion::reduce_motion();
-        let (pose, opacity) = logo_pose(sc.view, spin, t, reduce);
-        if !reduce && (t < sequence::BOOT_SECS || matches!(sc.view, RuntimeView::Starting | RuntimeView::Stopping) || spin == GearSpin::Always) {
-            ctx.request_repaint();
-        } else if sc.view == RuntimeView::Running && !reduce {
-            ctx.request_repaint_after(Duration::from_millis(50));
+        // A game needs what the logo's breath would take.
+        let still = motion::reduce_motion() || (sc.playing() && t >= sequence::BOOT_SECS && spin != GearSpin::Always);
+        let (pose, opacity) = logo_pose(sc.view, spin, t, still);
+        if let Some(wait) = logo_wait(sc.view, t).filter(|_| !still) {
+            ctx.request_repaint_after(wait);
         }
         // Say it where the devices are: nothing here is real.
         let note = (sc.model.simulated() && sc.model.connected()).then_some("Simulated");
@@ -193,7 +204,7 @@ impl StatusWindow {
         if lift > 0.0 {
             ui.painter().rect_filled(hit, metrics::corner(7), with_alpha(ink.text, 0.10 * lift));
         }
-        paint_device(ui, dev, icon, rect, sc.prefs, ink, sc.now);
+        paint_device(ui, dev, icon, rect, sc.prefs, ink, sc.time());
 
         if let Some(pointer) = response.interact_pointer_pos().filter(|_| response.secondary_clicked()) {
             sc.menus.toggle(menu, Rect::from_pos(window_origin(&ctx) + pointer.to_vec2()), sc.now);
@@ -205,6 +216,15 @@ impl StatusWindow {
             sc.actions.push(AppAction::ShowDevice(id));
         }
     }
+}
+
+/// When the logo has moved so far that it should be drawn again.  `t` is its
+/// clock.
+fn logo_wait(view: RuntimeView, t: f32) -> Option<Duration> {
+    if t < sequence::BOOT_SECS || matches!(view, RuntimeView::Starting | RuntimeView::Stopping) {
+        return Some(Duration::ZERO);
+    }
+    (view == RuntimeView::Running).then_some(Duration::from_millis(50))
 }
 
 /// Where the window's content starts on the desktop.
@@ -374,6 +394,19 @@ mod tests {
 
     fn said(view: RuntimeView, model: &Model, failure: Option<&str>) -> Option<Message> {
         message(view, model, None, failure)
+    }
+
+    #[test]
+    fn a_logo_that_rests_needs_no_frames() {
+        let boot = sequence::BOOT_SECS;
+        for (view, t, wait) in [
+            (RuntimeView::Running, boot * 0.5, Some(0)),
+            (RuntimeView::Starting, boot + 1.0, Some(0)),
+            (RuntimeView::Running, boot + 1.0, Some(50)),
+            (RuntimeView::Stopped, boot + 1.0, None),
+        ] {
+            assert_eq!(logo_wait(view, t), wait.map(Duration::from_millis), "{view:?} at {t}");
+        }
     }
 
     #[test]

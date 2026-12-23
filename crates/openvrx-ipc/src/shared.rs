@@ -789,7 +789,9 @@ pub struct SessionBlock {
     pub stats: Seq<FrameStats>,
     /// Not 0 while the application runs its frame loop, set by it.
     pub running: AtomicU32,
-    reserved: AtomicU32,
+    /// Newest ticket the application has read, set by it: the lower half of
+    /// [`FrameTicket::index`].  The compositor changes the ticket until then.
+    pub taken: AtomicU32,
     /// Newest frame the application began, set by it.
     pub begun: AtomicU64,
     /// Number of the newest submission, set by the application.
@@ -936,6 +938,32 @@ impl MirrorBlock {
         true
     }
 
+    /// Compositor: wipe out every image, so that nobody can read them any
+    /// more.  False when a viewer is still copying one; that one stays until
+    /// the next call.  The numbers go on from where they are.
+    pub fn clear(&self, now_ns: u64) -> bool {
+        let mut done = true;
+        for slot in &self.slots {
+            // First nobody may begin to read it, then nobody may be reading.
+            slot.width.store(0, Ordering::SeqCst);
+            if slot.read_until_ns.load(Ordering::SeqCst) > now_ns {
+                done = false;
+                continue;
+            }
+            // SAFETY: the only writer is this compositor.  A viewer that comes
+            // now sees the width of 0 and stays away from the pixels.
+            unsafe { std::ptr::write_bytes(slot.pixels.get().cast::<u8>(), 0, MIRROR_BYTES) };
+        }
+        done
+    }
+
+    /// Viewer: the number of the newest image, 0 before the first one.  Cheap
+    /// enough to ask many times a second.
+    pub fn newest_number(&self) -> u64 {
+        let index = self.newest.load(Ordering::Acquire) as usize % MIRROR_SLOTS;
+        self.slots[index].number.load(Ordering::Acquire)
+    }
+
     /// Viewer: copy the newest image unless it is number `seen`.
     pub fn read(&self, seen: u64, now_ns: u64, pixels: &mut Vec<u8>) -> Option<MirrorInfo> {
         for _ in 0..MIRROR_SLOTS {
@@ -950,11 +978,11 @@ impl MirrorBlock {
             }
             let info = MirrorInfo {
                 number: slot.number.load(Ordering::Acquire),
-                width: slot.width.load(Ordering::Relaxed).min(MIRROR_MAX_WIDTH as u32),
+                width: slot.width.load(Ordering::SeqCst).min(MIRROR_MAX_WIDTH as u32),
                 height: slot.height.load(Ordering::Relaxed).min(MIRROR_MAX_HEIGHT as u32),
                 at_ns: slot.at_ns.load(Ordering::Relaxed),
             };
-            let new = info.number != 0 && info.number != seen;
+            let new = info.number != 0 && info.number != seen && info.width != 0;
             if new {
                 let bytes = info.width as usize * info.height as usize * 4;
                 pixels.clear();
@@ -983,6 +1011,14 @@ pub fn runtime_block_name() -> String {
 /// Name of the [`MirrorBlock`].
 pub fn mirror_block_name() -> String {
     format!("Local\\OpenVRX.Mirror.v{LAYOUT_VERSION}{}", crate::protocol::instance_suffix())
+}
+
+/// Name of the [`MirrorBlock`] with the pictures of the headset's camera, as
+/// the driver delivers them: those of all cameras in one, with the lens's
+/// distortion ([`crate::protocol::CameraStatus::views`] says how to take it
+/// out).  The camera only runs for it while somebody looks.
+pub fn camera_block_name() -> String {
+    format!("Local\\OpenVRX.Camera.v{LAYOUT_VERSION}{}", crate::protocol::instance_suffix())
 }
 
 macro_rules! plain {
@@ -1453,6 +1489,27 @@ mod tests {
         assert_eq!(mirror.read(info.number, 21, &mut pixels).unwrap().number, 11);
         assert_eq!(pixels, [9; 4]);
         assert!(!mirror.publish(MIRROR_MAX_WIDTH as u32 + 1, 1, 30, |_| unreachable!()));
+    }
+
+    #[test]
+    fn a_mirror_that_was_cleared_has_nothing_left_to_read() {
+        let mirror: Box<MirrorBlock> = zeroed();
+        let mut pixels = Vec::new();
+        for shade in 1..=4 {
+            assert!(mirror.publish(2, 2, 10, |pixels| pixels.fill(shade)));
+        }
+        let last = mirror.read(0, 11, &mut pixels).expect("a picture").number;
+        // Somebody is still copying the newest one.
+        let newest = mirror.newest.load(Ordering::SeqCst) as usize;
+        mirror.slots[newest].read_until_ns.store(500, Ordering::SeqCst);
+        assert!(!mirror.clear(20));
+        assert!(mirror.read(0, 0, &mut pixels).is_none(), "nobody else gets it");
+        assert!(mirror.clear(600));
+        // SAFETY: nobody else uses the block.
+        assert!(mirror.slots.iter().all(|slot| unsafe { &*slot.pixels.get() }.iter().all(|value| *value == 0)));
+        // The next one is new for whoever saw the last one.
+        assert!(mirror.publish(2, 2, 700, |pixels| pixels.fill(9)));
+        assert!(mirror.read(last, 701, &mut pixels).is_some_and(|info| info.number == last + 1) && pixels == [9; 16]);
     }
 
     #[test]

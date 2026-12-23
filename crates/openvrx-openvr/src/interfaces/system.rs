@@ -192,7 +192,7 @@ fn distortion(program: &Program, raw_eye: i32, place: [f32; 2]) -> Option<Distor
     let (views, eye) = view(program, raw_eye)?;
     let display = program.display()?;
     let point = display.geometry.eyes[eye.index()].distortion.at(place);
-    let drawn = |place: [f32; 2]| Vector2(views.narrow_point(eye, place));
+    let drawn = |place: [f32; 2]| Vector2(views.lens_point(&display.geometry, eye, place));
     Some(Distortion { red: drawn(point.red), green: drawn(point.green), blue: drawn(point.blue) })
 }
 
@@ -502,12 +502,14 @@ pub(crate) fn property(program: &Program, device: u32, id: u32) -> Result<Proper
     let detail = program.link().device(device).ok_or(property_error::INVALID_DEVICE)?;
     let own = detail.properties.get(id).cloned();
     let display = program.display().filter(|display| display.index == device);
+    let unsaid = || own.as_ref().and_then(|v| v.as_float()).is_none_or(|said| said <= 0.0);
     let value = match (id, display) {
         // Programs divide by it.
-        (prop::DISPLAY_FREQUENCY, Some(display)) if own.as_ref().and_then(|v| v.as_float()).is_none_or(|hz| hz <= 0.0) => {
+        (prop::DISPLAY_FREQUENCY, Some(display)) if unsaid() => {
             Some(PropertyValue::float(display.geometry.refresh_hz))
         }
-        (prop::SECONDS_FROM_VSYNC_TO_PHOTONS, Some(display)) if own.is_none() => {
+        // Many predict where the head will be with it, themselves.
+        (prop::SECONDS_FROM_VSYNC_TO_PHOTONS, Some(display)) if unsaid() => {
             Some(PropertyValue::float(display.geometry.vsync_to_photons_secs))
         }
         (prop::USER_IPD_METERS, Some(display)) => {
@@ -783,14 +785,23 @@ fn should_application_reduce_rendering_work(program: &Program) -> bool {
 
 // -------------------------------------------------- The program, the runtime
 
-/// The program heard that it should quit and is about to.  The runtime waits
-/// for the end of its connection in any case.
-fn acknowledge_quit_exiting(_: &Program) {
+/// The program heard that it should quit and is about to.  The runtime then
+/// waits longer before it closes the program itself.
+fn acknowledge_quit_exiting(program: &Program) {
     tracing::info!("the program is quitting");
+    acknowledge_quit(program, false);
 }
 
-fn acknowledge_quit_user_prompt(_: &Program) {
+fn acknowledge_quit_user_prompt(program: &Program) {
     tracing::info!("the program asks the user before it quits");
+    acknowledge_quit(program, true);
+}
+
+fn acknowledge_quit(program: &Program, asks_user: bool) {
+    if let Err(error) = program.link().tell(AppRequest::QuitAcknowledged { asks_user }) {
+        // The runtime may be what is ending.
+        tracing::debug!(%error, "the runtime doesn't know that the program is quitting");
+    }
 }
 
 /// Files that a program in an app container needs to read.

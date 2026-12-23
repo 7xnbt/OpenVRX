@@ -43,6 +43,16 @@ impl DaemonControl {
         self.child.is_some()
     }
 
+    /// The number of that daemon's process.
+    pub fn pid(&self) -> Option<u32> {
+        self.child.as_ref().map(Child::id)
+    }
+
+    /// Hand over the daemon; this one is left with none.
+    pub fn take(&mut self) -> DaemonControl {
+        DaemonControl { program: self.program.clone(), child: self.child.take(), started: self.started.take() }
+    }
+
     /// Start the daemon with the hardware that is plugged in.
     pub fn start(&mut self) -> Result<(), String> {
         if self.child.is_some() {

@@ -51,6 +51,12 @@ impl ConfigEditor {
         self.draft.is_some()
     }
 
+    /// Take the change that the runtime hasn't confirmed yet, if there is one:
+    /// OpenVRX closes.  `runtime` is as in [`step`](Self::step).
+    pub fn take_unsaved(&mut self, runtime: Option<&RuntimeConfig>) -> Option<RuntimeConfig> {
+        std::mem::take(self).draft.filter(|draft| runtime != Some(draft))
+    }
+
     /// The runtime refused the last change (and the user was told).
     pub fn refused(&mut self) {
         // What was changed since then is still to be sent.
@@ -180,6 +186,21 @@ mod tests {
         editor.set(edited(), 6.0).unwrap();
         assert!(tell(editor.step(Some(&old), false, 6.1)).title.contains("wasn't saved"));
         assert!(editor.step(None, false, 6.2).is_none());
+    }
+
+    #[test]
+    fn a_change_is_unsaved_until_the_runtime_has_it() {
+        let old = RuntimeConfig::default();
+        let mut editor = ConfigEditor::default();
+        assert_eq!(editor.take_unsaved(Some(&old)), None);
+        editor.set(edited(), 0.0).unwrap();
+        assert_eq!(editor.take_unsaved(Some(&old)), Some(edited()), "not sent yet");
+        assert!(!editor.pending());
+        editor.set(edited(), 1.0).unwrap();
+        assert!(matches!(editor.step(Some(&old), true, 2.0), Some(Step::Send(_))));
+        assert_eq!(editor.take_unsaved(Some(&old)), Some(edited()), "sent, but it may not have arrived");
+        editor.set(edited(), 3.0).unwrap();
+        assert_eq!(editor.take_unsaved(Some(&edited())), None);
     }
 
     #[test]

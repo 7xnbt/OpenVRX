@@ -123,7 +123,7 @@ pub fn get_origin_localized_name(program: &Program, origin: u64, out: Out<c_char
     }
     out.write_text("", room);
     answer(find(program, origin).and_then(|(_, place, part, detail)| {
-        let kind = devices::controller_type(&detail);
+        let kind = if devices::is_nameless(&detail) { "generic".to_owned() } else { devices::controller_type(&detail) };
         let names = [
             (section::HAND, name_of_place(&place)),
             (section::CONTROLLER, name_of_controller(&kind)),

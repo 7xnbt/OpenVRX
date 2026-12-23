@@ -154,6 +154,7 @@ impl SessionManager {
                 }
                 Ok(AppResponse::Launched { pid })
             }
+            AppRequest::QuitAcknowledged { asks_user } => self.quit_acknowledged(client, asks_user),
             AppRequest::GetSceneApplication => Ok(AppResponse::SceneApplication(sessions::scene_application(&lock(&self.inner)))),
         }
     }
@@ -239,7 +240,13 @@ impl SessionManager {
         let entry = self.runtime.registry().get_by_index(0).filter(|e| e.connected())?;
         let geometry = entry.display()?.geometry();
         geometry.validate().ok()?;
-        Some(DisplayDetail { index: 0, geometry: (*geometry).clone(), adapter_luid: self.compositor().and_then(|c| c.adapter_luid()) })
+        let compositor = self.compositor();
+        Some(DisplayDetail {
+            index: 0,
+            geometry: (*geometry).clone(),
+            adapter_luid: compositor.as_ref().and_then(|c| c.adapter_luid()),
+            formats: compositor.map(|c| c.shareable_formats()).unwrap_or_default(),
+        })
     }
 
     fn haptic(&self, client: &ClientIdentity, index: u32, component: Option<u32>, event: HapticEvent) -> Answer {
@@ -331,5 +338,6 @@ fn request_name(request: &AppRequest) -> &'static str {
         AppRequest::SetAutoLaunch { .. } => "change what starts by itself",
         AppRequest::LaunchRegistered { .. } => "start an application",
         AppRequest::GetSceneApplication => "ask what is running",
+        AppRequest::QuitAcknowledged { .. } => "say that it is quitting",
     }
 }

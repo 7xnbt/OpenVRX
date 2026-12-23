@@ -23,6 +23,8 @@ pub struct Schedule {
     budget: WakeBudget,
     refresh_ns: u64,
     last: Vsync,
+    /// Pictures the output can have on their way at the same time.
+    deepest: u32,
 }
 
 impl Schedule {
@@ -30,9 +32,10 @@ impl Schedule {
     pub fn new(now_ns: u64) -> Self {
         Self {
             clock: VsyncClock::new(DEFAULT_REFRESH_NS, 1, now_ns),
-            budget: WakeBudget::default(),
+            budget: WakeBudget::new(1),
             refresh_ns: DEFAULT_REFRESH_NS,
             last: Vsync { index: 1, time_ns: now_ns },
+            deepest: 1,
         }
     }
 
@@ -48,10 +51,17 @@ impl Schedule {
         }
     }
 
+    /// Pictures go to another display, which can have `deepest` of them on
+    /// their way at the same time.
+    pub fn move_to(&mut self, deepest: u32) {
+        self.deepest = deepest;
+        self.restart();
+    }
+
     /// Forget the rhythm so far: another display has another one.
-    pub fn restart(&mut self) {
+    fn restart(&mut self) {
         self.clock = VsyncClock::new(self.refresh_ns, self.last.index, self.last.time_ns);
-        self.budget = WakeBudget::default();
+        self.budget = WakeBudget::new(self.deepest);
     }
 
     /// There was nothing to do for a while; that doesn't count as skipped.
@@ -70,6 +80,22 @@ impl Schedule {
         self.budget.lead_ns(self.clock.period_ns())
     }
 
+    /// Pictures that may be on their way to the display at the same time: one,
+    /// or two while the graphics card is too busy to get one there within a
+    /// refresh.
+    pub fn pictures_under_way(&self) -> u32 {
+        self.budget.pictures_under_way(self.clock.period_ns())
+    }
+
+    /// The last refresh there has been, seen from `vsync`, which is still to
+    /// come.
+    pub fn before(&self, vsync: Vsync, now_ns: u64) -> Vsync {
+        let period = self.clock.period_ns().max(1);
+        // Pictures can be begun more than one refresh ahead.
+        let steps = (vsync.time_ns.saturating_sub(now_ns) / period + 1).min(vsync.index);
+        Vsync { index: vsync.index - steps, time_ns: vsync.time_ns.saturating_sub(steps * period) }
+    }
+
     /// What the display has reported: a refresh at this time.
     pub fn observe(&mut self, vsync_ns: u64) {
         self.clock.observe(vsync_ns);
@@ -83,10 +109,11 @@ impl Schedule {
     /// The refresh after the last one, or if it is too late for that, the
     /// first one that can still be reached.
     pub fn next(&mut self, now_ns: u64) -> Turn {
+        self.budget.settle(self.clock.period_ns());
         let lead = self.lead_ns();
-        // Half of the usual time is often enough; with less than that, the
-        // picture would come too late and take the place of the next one.
-        let earliest = now_ns + lead / 2;
+        // Any later, and the picture would come too late and take the place of
+        // the next one.
+        let earliest = now_ns + self.budget.least_ns(self.clock.period_ns());
         let mut vsync = self.clock.following(self.last);
         if vsync.time_ns < earliest {
             vsync = self.clock.next_after(earliest);

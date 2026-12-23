@@ -197,8 +197,40 @@ impl Image {
         }
     }
 
+    /// Whether the driver can open a texture that was asked for like this.
+    pub(super) fn can_import(device: &Device, request: &SwapchainRequest) -> Result<(), ClientError> {
+        Self::with_info(request, |info| device.check_import(info))
+    }
+
     /// Open one of the compositor's textures.
     pub(super) fn import(device: &Arc<Device>, texture: &OwnedHandle, request: &SwapchainRequest) -> Result<Self, ClientError> {
+        let mut image = Self::with_info(request, |info| {
+            device.check_import(info)?;
+            Self::create(device, info, request.format)
+        })?;
+
+        let handle = texture.as_raw_handle() as vk::HANDLE;
+        let mut properties = vk::MemoryWin32HandlePropertiesKHR::default();
+        let another_card = "cannot open a shared texture; is the program on another graphics card than the headset?";
+        // SAFETY: the handle is valid during the call.
+        let result = unsafe { (device.functions.memory_handle_properties)(device.handle, TEXTURE_HANDLE, handle, &mut properties) };
+        check(another_card, result)?;
+        let requirements = image.requirements();
+        // An imported texture has its memory to itself, and drivers insist
+        // that they are told so.
+        let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().image(image.handle);
+        let mut import = vk::ImportMemoryWin32HandleInfoKHR::default().handle_type(TEXTURE_HANDLE).handle(handle);
+        let info = vk::MemoryAllocateInfo::default()
+            .allocation_size(requirements.size)
+            .memory_type_index(device.memory_type(requirements.memory_type_bits & properties.memory_type_bits)?)
+            .push_next(&mut dedicated)
+            .push_next(&mut import);
+        image.allocate(&info, another_card)?;
+        Ok(image)
+    }
+
+    /// What an image over one of the compositor's textures has to be like.
+    fn with_info<T>(request: &SwapchainRequest, then: impl FnOnce(&vk::ImageCreateInfo<'_>) -> Result<T, ClientError>) -> Result<T, ClientError> {
         let unknown = || refuse(format_args!("there is no format like DXGI_FORMAT {}", request.format));
         let format = formats::to_vulkan(request.format).ok_or_else(unknown)?;
         let depth = is_depth(request.format);
@@ -226,27 +258,7 @@ impl Image {
             .tiling(vk::ImageTiling::OPTIMAL)
             .usage(usage)
             .push_next(&mut external);
-        device.check_import(&info)?;
-        let mut image = Self::create(device, &info, request.format)?;
-
-        let handle = texture.as_raw_handle() as vk::HANDLE;
-        let mut properties = vk::MemoryWin32HandlePropertiesKHR::default();
-        let another_card = "cannot open a shared texture; is the program on another graphics card than the headset?";
-        // SAFETY: the handle is valid during the call.
-        let result = unsafe { (device.functions.memory_handle_properties)(device.handle, TEXTURE_HANDLE, handle, &mut properties) };
-        check(another_card, result)?;
-        let requirements = image.requirements();
-        // An imported texture has its memory to itself, and drivers insist
-        // that they are told so.
-        let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().image(image.handle);
-        let mut import = vk::ImportMemoryWin32HandleInfoKHR::default().handle_type(TEXTURE_HANDLE).handle(handle);
-        let info = vk::MemoryAllocateInfo::default()
-            .allocation_size(requirements.size)
-            .memory_type_index(device.memory_type(requirements.memory_type_bits & properties.memory_type_bits)?)
-            .push_next(&mut dedicated)
-            .push_next(&mut import);
-        image.allocate(&info, another_card)?;
-        Ok(image)
+        then(&info)
     }
 
     /// Make an image to resolve a multisampled one into.

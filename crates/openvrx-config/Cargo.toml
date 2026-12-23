@@ -17,6 +17,7 @@ openvrx-core.workspace = true
 # Which colours the dashboard takes from a theme; without its UI parts.
 openvrx-brand.workspace = true
 openvrx-tracking.workspace = true
+glam.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true

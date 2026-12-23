@@ -88,6 +88,10 @@ fn everything_the_runtime_knows_arrives() {
     it.backend.send(Command::Launch { key: "other".into(), name: "Another game".into() });
     it.until("the user hears that one can't be started", |_, notices| notices.iter().any(|n| n.contains("start Another game")));
     assert_eq!(service.launched(), ["sample.game1"]);
+    let waits = |model: &Model| model.live.waiting.as_ref().map(|waiting| waiting.words());
+    it.until("it waits for the one that runs", |model, _| waits(model).as_deref() == Some("Waiting for Example Game 3 to close"));
+    it.backend.send(Command::CancelLaunch { key: "sample.game1".into(), name: "Example Game 1".into() });
+    it.until("it doesn't wait any more", |model, _| waits(model).is_none());
 
     it.backend.send(Command::Quit { session: 11, name: "Example Game 3".into() });
     it.until("it has ended", |model, _| model.live.scene().is_none());

@@ -96,7 +96,7 @@ impl Page {
             Page::General => "Hardware, the default environment and notifications",
             Page::Video => "Where the picture goes, refresh rate and render resolution",
             Page::Audio => "Headset speakers and microphone",
-            Page::Camera => "The headset's camera in the headset, and how it looks",
+            Page::Camera => "The headset's camera in the headset or in a window, and how it looks",
             Page::Dashboard => "The panel in the headset: its look, its place and what is on it",
             Page::Devices => "Headsets, controllers, trackers and base stations",
             Page::Bluetooth => "Base stations over this PC's Bluetooth",
@@ -107,7 +107,7 @@ impl Page {
             Page::Personalize => "Themes, colors, text, the status window and notifications",
             Page::Developer => "Logs, events, connection and tools",
             Page::Startup => "What happens when OpenVRX and Windows start",
-            Page::About => "Version, folders and where device art comes from",
+            Page::About => "Version, source code, folders and where device art comes from",
         }
     }
 

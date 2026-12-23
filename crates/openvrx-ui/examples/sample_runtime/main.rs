@@ -7,6 +7,9 @@
 //! cargo run -p openvrx-ui --bin openvrx-app
 //! ```
 //!
+//! With `--room` there is a play area, so that the app doesn't open the room
+//! setup.
+//!
 //! It refuses to start without `OPENVRX_INSTANCE`, or it would stand in for
 //! the real runtime.
 
@@ -16,7 +19,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use openvrx_brand::{ico, raster};
-use openvrx_ipc::server::{serve_at, ServerHub};
+use openvrx_ipc::server::{serve_at, ServerHub, Service};
+use openvrx_room_setup::RoomSetup;
 
 use crate::service::SampleRuntime;
 
@@ -59,7 +63,7 @@ fn mirror() -> std::io::Result<()> {
             let both = request.view == MIRROR_BOTH;
             let eyes = if both { 2 } else { 1 };
             // As large as fits, with eyes of 9 to 10.
-            let eye = (request.width / eyes).min(request.height * 9 / 10).clamp(16, 900);
+            let eye = (request.width / eyes).min(request.height * 9 / 10).clamp(16, 1512);
             let (width, height) = (eye * eyes, eye * 10 / 9);
             let moving = (now / 8_000_000) as u32 % eye;
             let shown = MirrorBlock::publish(&block, width, height, now, |pixels| {
@@ -105,6 +109,10 @@ async fn main() -> Result<(), String> {
     }
     let hub = ServerHub::default();
     let service = Arc::new(SampleRuntime::new(filled, Some(folder), hub.clone()));
+    if std::env::args().any(|a| a == "--room") {
+        let room = RoomSetup { floor_height: Some(0.0), ..RoomSetup::default() };
+        service.set_room_setup_toml(&toml::to_string(&room).map_err(|e| e.to_string())?).await?;
+    }
     let ended = service.ended.subscribe();
     let endpoint = openvrx_ipc::protocol::endpoint();
     println!("answering at {endpoint}");

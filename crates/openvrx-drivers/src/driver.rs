@@ -49,7 +49,7 @@ pub(crate) struct Shared {
     pub places: DriverPlaces,
     /// OpenVRX's own folder for drivers' files.
     pub data: PathBuf,
-    pub settings: Settings,
+    pub settings: Arc<Settings>,
     pub markers: Markers,
     /// Every installed driver.  The place in this list is the driver's
     /// number.
@@ -98,7 +98,7 @@ impl Shared {
     ) -> Self {
         Self {
             places,
-            settings,
+            settings: Arc::new(settings),
             markers: Markers::new(&data.join("running")),
             data,
             drivers: installed.into_iter().enumerate().map(|(number, installed)| Driver::new(number, installed)).collect(),
@@ -188,7 +188,7 @@ impl Shared {
     }
 
     fn setting_changed(&self, section: &str, key: &str) {
-        if section == "steamvr" && key == "ipdOffset" {
+        if section == "steamvr" && matches!(key, "ipdOffset" | "preferredRefreshRate" | "") {
             look_again_at_headset(self, dirty::GEOMETRY);
         }
         if section.eq_ignore_ascii_case(crate::roles::SECTION) {

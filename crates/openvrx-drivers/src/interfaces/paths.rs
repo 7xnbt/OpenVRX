@@ -138,6 +138,13 @@ impl PathValues {
         lock(&self.0).get(&(root, path)).cloned()
     }
 
+    /// The whole number a driver filed under a path, if it did.
+    pub(super) fn number(&self, root: Root, name: &str) -> Option<i64> {
+        let path = paths().handle(name).ok()?;
+        let value = self.get(root, path)?;
+        value.as_int32().map(i64::from).or_else(|| value.as_uint64().and_then(|number| i64::try_from(number).ok()))
+    }
+
     /// Change a value, or forget it.  Returns whether it was another one
     /// before.
     fn set(&self, root: Root, path: u64, value: Option<PropertyValue>) -> bool {

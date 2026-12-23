@@ -4,7 +4,7 @@
 use glam::{Vec2, Vec3};
 
 use crate::rectangle::{between_half_turns, largest_rectangle, Rectangle};
-use crate::{CalibrationQuality, RoomSetup, Walls, SMALLEST_SIDE_M};
+use crate::{CalibrationQuality, RoomSetup, Walls, SMALLEST_SIDE_M, STATIONARY_RADIUS_M};
 
 /// Nobody plays farther from the middle of the tracking space than this, in
 /// metres.
@@ -29,11 +29,24 @@ impl RoomSetup {
     /// Make the play area the largest rectangle between the drawn walls, its
     /// front where it is most nearly now.  False without walls.
     pub fn fit_play_area(&mut self) -> bool {
+        if self.move_circle(None, self.play_area_yaw) {
+            return true;
+        }
         let found = largest_rectangle(&self.chaperone);
         if let Some(rectangle) = found {
             self.use_rectangle(rectangle, self.play_area_yaw);
         }
         found.is_some()
+    }
+
+    /// The play area becomes this rectangle, and its edge the boundary: walls
+    /// that were drawn are gone.
+    pub(crate) fn set_rectangle(&mut self, rectangle: Rectangle) {
+        self.chaperone.clear();
+        self.use_rectangle(rectangle, rectangle.yaw);
+        if self.calibration_quality == CalibrationQuality::Good {
+            self.calibration_quality = CalibrationQuality::RoomScale;
+        }
     }
 
     fn use_rectangle(&mut self, rectangle: Rectangle, facing: f32) {
@@ -45,6 +58,9 @@ impl RoomSetup {
     /// Turn the front to `yaw`.  The middle and the walls stay where they
     /// are.  Without walls that were drawn the play area just turns.
     pub fn turn_front(&mut self, yaw: f32) {
+        if self.move_circle(None, yaw) {
+            return;
+        }
         if self.chaperone.len() < 3 {
             self.play_area_yaw = between_half_turns(yaw);
         } else {
@@ -54,7 +70,7 @@ impl RoomSetup {
 
     /// Put the middle where the user is, and the front where they look.
     /// Without walls that were drawn, the play area goes along and keeps its
-    /// size.  Drawn walls stay, and the play area becomes the largest one
+    /// size, and so does a stationary boundary.  Drawn walls stay, and the play area becomes the largest one
     /// around the new middle; where that leaves no room to play, nothing
     /// changes and this returns false ([`TOO_CLOSE_TO_CENTER`]).
     pub fn center_on(&mut self, place: Vec3, yaw: f32) -> bool {
@@ -62,6 +78,9 @@ impl RoomSetup {
             return false;
         }
         let yaw = between_half_turns(yaw);
+        if self.move_circle(Some(Vec2::new(place.x, place.z)), yaw) {
+            return true;
+        }
         if self.chaperone.len() < 3 {
             self.play_area_center = Vec3::new(place.x, self.play_area_center.y, place.z);
             self.play_area_yaw = yaw;
@@ -80,14 +99,14 @@ impl RoomSetup {
 
     /// The floor was measured.  Everything else stays; but when there is no
     /// play area yet, nobody knows where the user is, so a small one is made
-    /// around `user` (place and heading), as for standing only.
+    /// around `user` (place and heading), as for a stationary boundary.
     pub fn set_floor(&mut self, height: f32, quality: CalibrationQuality, user: Option<(Vec3, f32)>) {
         if !height.is_finite() {
             return;
         }
         if !self.has_play_area() {
             if let Some((place, yaw)) = user {
-                self.make_stationary(place, yaw, height, quality);
+                self.make_stationary(place, yaw, STATIONARY_RADIUS_M, height, quality);
                 return;
             }
         }
@@ -200,13 +219,13 @@ mod tests {
 
     #[test]
     fn centering_takes_a_play_area_without_walls_along() {
-        let mut room = RoomSetup { floor_height: Some(0.0), ..RoomSetup::default() };
-        room.make_stationary(Vec3::ZERO, 0.0, 0.0, CalibrationQuality::Good);
+        let small = Vec2::splat(1.5);
+        let mut room = RoomSetup { floor_height: Some(0.0), play_area_size: small, ..RoomSetup::default() };
         assert!(room.center_on(Vec3::new(2.0, 1.7, -1.0), 0.5));
         assert_eq!((room.play_area_center, room.play_area_yaw), (Vec3::new(2.0, 0.0, -1.0), 0.5));
-        assert_eq!(room.play_area_size, Vec2::splat(crate::STATIONARY_SIZE_M), "as large as before");
+        assert_eq!(room.play_area_size, small, "as large as before");
         room.turn_front(1.2);
-        assert_eq!((room.play_area_size, room.play_area_yaw), (Vec2::splat(crate::STATIONARY_SIZE_M), 1.2));
+        assert_eq!((room.play_area_size, room.play_area_yaw), (small, 1.2));
         assert!(room.chaperone.is_empty(), "nobody has drawn anything");
         assert!(!room.center_on(Vec3::NAN, 0.0));
     }
@@ -233,7 +252,8 @@ mod tests {
         let mut room = RoomSetup::default();
         room.set_floor(-0.2, CalibrationQuality::Good, Some((Vec3::new(3.0, 1.7, -2.0), 0.4)));
         assert_eq!(room.play_area_center, Vec3::new(3.0, 0.0, -2.0), "and not somewhere else in the tracking space");
-        assert_eq!((room.play_area_size, room.floor_height), (Vec2::splat(crate::STATIONARY_SIZE_M), Some(-0.2)));
+        assert_eq!(room.floor_height, Some(-0.2));
+        assert!((room.stationary_radius().unwrap() - STATIONARY_RADIUS_M).abs() < 1e-4);
         let mut unseen = RoomSetup::default();
         unseen.set_floor(-0.2, CalibrationQuality::Rough, None);
         assert_eq!((unseen.floor_height, unseen.calibration_quality), (Some(-0.2), CalibrationQuality::Rough));

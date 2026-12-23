@@ -6,9 +6,10 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use openvrx_core::components::{ComponentInfo, ComponentKind};
+use openvrx_core::components::ComponentKind;
 use openvrx_core::properties::id as prop;
 use openvrx_core::time::shared_now_ns;
+use openvrx_input::editing::CONTROLLER_TYPES;
 use openvrx_input::{nearest_binding, ActionManifest, ActiveSet, Binding, Controller, InputEngine, Reading, Values};
 use openvrx_ipc::session::{AppRequest, AppResponse, DeviceDetail, SettingValue};
 use openvrx_ipc::shared::{Placement, DEVICE_CONNECTED, MAX_COMPONENTS};
@@ -66,6 +67,17 @@ pub fn controller_type(detail: &DeviceDetail) -> String {
     } else {
         name
     }
+}
+
+/// Whether a controller's kind tells nothing: there is none, or it was made
+/// from the name of its tracking system, as SteamVR does for drivers that
+/// give none (`alvr_server_controller`).  People and programs know such a
+/// controller as [`NAMELESS`].
+pub fn is_nameless(detail: &DeviceDetail) -> bool {
+    let kind = controller_type(detail);
+    let system = detail.properties.string(prop::TRACKING_SYSTEM_NAME).unwrap_or_default().to_lowercase();
+    let made = kind.strip_prefix(system.as_str()).is_some_and(|ending| matches!(ending, "_controller" | "_tracker"));
+    kind == NAMELESS || (made && !CONTROLLER_TYPES.iter().any(|(known, _)| *known == kind))
 }
 
 /// Where a device is for OpenVR, such as `/user/hand/left`.  `None` for
@@ -223,7 +235,7 @@ impl Actions {
             if self.devices.get(&device).is_some_and(|known| Arc::ptr_eq(&known.detail, &detail) && known.place == place) {
                 continue;
             }
-            let bound = self.binding_for(program, &controller_type(&detail), &detail.components, false);
+            let bound = self.binding_for(program, &detail, false);
             self.bind(device, &detail, &place, bound.clone());
             self.devices.insert(device, Known { detail, place, poses: HashMap::new(), bound });
         }
@@ -250,7 +262,7 @@ impl Actions {
         for device in devices {
             let Some(known) = self.devices.get(&device) else { continue };
             let (detail, place, old) = (Arc::clone(&known.detail), known.place.clone(), known.bound.clone());
-            let bound = self.binding_for(program, &controller_type(&detail), &detail.components, true);
+            let bound = self.binding_for(program, &detail, true);
             let same = match (&old, &bound) {
                 (Some((old_file, old)), Some((file, new))) => old_file == file && Arc::ptr_eq(old, new),
                 (None, None) => true,
@@ -268,11 +280,17 @@ impl Actions {
     }
 
     /// The user's choice, then the program's own binding for this kind of
-    /// controller, then the one for the most similar kind.  With `look_again`
+    /// controller, then the one for the most similar kind.  A nameless
+    /// controller also gets what is meant for generic ones.  With `look_again`
     /// files that have changed since they were read are read again.
-    fn binding_for(&mut self, program: &Program, kind: &str, components: &[ComponentInfo], look_again: bool) -> Option<(PathBuf, Arc<Binding>)> {
-        let chosen = setting(program, &self.app_key, &format!("{kind}_CurrentURL"));
-        if let Some(address) = chosen {
+    fn binding_for(&mut self, program: &Program, detail: &DeviceDetail, look_again: bool) -> Option<(PathBuf, Arc<Binding>)> {
+        let (kind, components) = (controller_type(detail), &detail.components);
+        let mut kinds = vec![kind.as_str()];
+        if kind != NAMELESS && is_nameless(detail) {
+            kinds.push(NAMELESS);
+        }
+        for kind in &kinds {
+            let Some(address) = setting(program, &self.app_key, &format!("{kind}_CurrentURL")) else { continue };
             match file_of(&address) {
                 Some(file) => {
                     if let Some(binding) = self.binding(&file, look_again) {
@@ -285,11 +303,11 @@ impl Actions {
         let folder = self.manifest.parent().map(Path::to_owned).unwrap_or_default();
         let manifest = self.engine.manifest();
         let file = |kind: &str| Some(folder.join(manifest.default_binding(kind)?.file.replace('\\', "/")));
-        let own = file(kind);
+        let own = kinds.iter().find_map(|kind| file(kind));
         let is_held = components.iter().any(|component| component.path.starts_with("/input/trigger") || component.path.starts_with("/input/grip"));
         let has_stick = components.iter().any(|c| matches!(c.path.as_str(), "/input/joystick/x" | "/input/thumbstick/x"));
-        let kinds: Vec<&str> = manifest.default_bindings.iter().map(|binding| binding.controller_type.as_str()).collect();
-        let other = nearest_binding(kind, has_stick, &kinds).filter(|_| is_held && !kind.starts_with("vive_tracker")).and_then(file);
+        let available: Vec<&str> = manifest.default_bindings.iter().map(|binding| binding.controller_type.as_str()).collect();
+        let other = nearest_binding(&kind, has_stick, &available).filter(|_| is_held && !kind.starts_with("vive_tracker")).and_then(file);
         [own, other].into_iter().flatten().find_map(|file| Some((file.clone(), self.binding(&file, look_again)?)))
     }
 
@@ -341,7 +359,7 @@ impl Actions {
     /// The variant of the controller that a binding is for.
     pub fn variant(&mut self, program: &Program, device: u32) -> Option<String> {
         let detail = Arc::clone(self.detail(device)?);
-        let (_, binding) = self.binding_for(program, &controller_type(&detail), &detail.components, false)?;
+        let (_, binding) = self.binding_for(program, &detail, false)?;
         Some(binding.variant.clone())
     }
 

@@ -94,11 +94,10 @@ fn plain(display: &mut DisplayGeometry) {
 impl Default for Setup {
     fn default() -> Self {
         let mut config = RuntimeConfig { output: OutputChoice::Nothing, ..RuntimeConfig::default() };
-        // The drawn place, not SteamVR's background, which only some PCs
-        // have.
-        config.environment.drawn = true;
-        // A blue sky over sand, which the tests tell apart; the stock place
-        // is all black.
+        // Plain colours, not SteamVR's background, which only some PCs have.
+        config.environment.steamvr_background = String::new();
+        // Blue over sand, which the tests tell apart; the stock ones are all
+        // black.
         config.environment.horizon = HexColor([0xAC, 0xD1, 0xE9]);
         config.environment.ground = HexColor([0xE8, 0xD0, 0xA9]);
         Self { config, adapter: AdapterChoice::Software, panel: [200, 200], refresh_hz: 90.0, room: RoomSetup::default(), display: plain, assets: None }

@@ -1,6 +1,7 @@
 //! The OpenVRX application: the status window (the main window), its menus,
 //! the secondary windows, notifications and supervision of the runtime.
 
+mod ending;
 mod first_room;
 mod runtime;
 mod secondary;
@@ -8,7 +9,7 @@ mod touring;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use egui::{ViewportBuilder, ViewportCommand};
@@ -17,8 +18,10 @@ use openvrx_brand::color::{IconColors, Mode};
 use openvrx_brand::look::Appearance;
 use openvrx_brand::motion;
 use openvrx_brand::theme::{self, FontReport, Tone};
+use openvrx_core::events::RuntimeEvent;
 use openvrx_ipc::Endpoint;
 
+use crate::announce::Announcements;
 use crate::backend::{Backend, Command, PollRate, Task, Update, Watch};
 use crate::config_edit::Step;
 use crate::daemon::DaemonControl;
@@ -38,12 +41,16 @@ use crate::windows::console::ConsoleWindow;
 use crate::windows::perf::PerfWindow;
 use crate::windows::report::ReportWindow;
 use crate::windows::settings::SettingsWindow;
+use crate::windows::camera::CameraWindow;
 use crate::windows::vrview::VrView;
 use crate::zoom::Zoom;
 use crate::Programs;
 
 pub use crate::page::Page;
 pub use crate::windows::WindowKind;
+
+/// The thread that ends the runtime once the windows are gone.
+pub(crate) type LastThread = Arc<Mutex<Option<std::thread::JoinHandle<ending::Ended>>>>;
 
 /// The runtime as the user sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +87,10 @@ pub enum AppAction {
     NotifyExample(Notice),
     /// Send a command to the runtime.
     Send(Command),
+    /// The settings for standing in for SteamVR were changed in the runtime's
+    /// file while no runtime ran.
+    #[cfg(windows)]
+    CompatStored(openvrx_config::compat::CompatConfig),
     /// Write a system report (and show it in Explorer).
     Report {
         reveal: bool,
@@ -127,6 +138,7 @@ pub struct Args {
 
 struct OpenWindow {
     builder: ViewportBuilder,
+    /// It is to come to the front, as soon as it is there.
     focus: bool,
     /// Its first frame is painted.  The window is hidden until then, so it
     /// doesn't open blank.
@@ -152,7 +164,9 @@ fn screen_area(ctx: &egui::Context) -> Option<egui::Rect> {
 /// The application.
 pub struct App {
     backend: Backend,
+    endpoint: Endpoint,
     daemon: DaemonControl,
+    announcements: Announcements,
     model: Model,
     prefs: Prefs,
     state: PageState,
@@ -164,6 +178,7 @@ pub struct App {
     render_stats: Arc<Mutex<RenderStats>>,
     settings: SettingsWindow,
     vrview: VrView,
+    camera: CameraWindow,
     perf: PerfWindow,
     console: ConsoleWindow,
     report: ReportWindow,
@@ -171,6 +186,12 @@ pub struct App {
     toasts: Toasts,
     action: Action,
     autostart_pending: bool,
+    /// The runtime may be started once more if another one is in the way.
+    autostart_again: bool,
+    /// When a runtime was found instead of started.
+    found: Option<f64>,
+    /// The runtime has said that it ends.
+    runtime_leaves: bool,
     rate: Option<PollRate>,
     watch: Watch,
     /// The look the windows have, and what was wrong with its font.
@@ -182,11 +203,12 @@ pub struct App {
     /// When the automatic mode was checked last.
     mode_checked: f64,
     on_top: bool,
-    closing: Option<f64>,
     /// When the runtime was asked to stop, since this app started it.
     stop_asked: Option<f64>,
     tour: Option<Tour>,
     minimize_pending: bool,
+    /// What the remembered VR View waits for before it opens.
+    vr_view_waits: Option<secondary::VrViewWait>,
     reveal_report: bool,
     last_failure: Option<String>,
     window_icon: Arc<egui::IconData>,
@@ -196,7 +218,9 @@ pub struct App {
     saving: bool,
     /// Asks for a play area until there is one.
     first_room: first_room::FirstRoom,
-    _instance: Option<platform::SingleInstance>,
+    instance: Option<platform::SingleInstance>,
+    /// Where the thread goes that ends the runtime at last.
+    last_thread: Option<LastThread>,
 }
 
 impl App {
@@ -208,8 +232,10 @@ impl App {
         loaded: Loaded,
         instance: Option<platform::SingleInstance>,
         minimized: bool,
+        last_thread: LastThread,
     ) -> Self {
-        Self::talking_to(openvrx_ipc::protocol::endpoint(), cc.egui_ctx.clone(), args, programs, loaded, instance, minimized)
+        let app = Self::talking_to(openvrx_ipc::protocol::endpoint(), cc.egui_ctx.clone(), args, programs, loaded, instance, minimized);
+        App { last_thread: Some(last_thread), ..app }
     }
 
     /// Build the app for the runtime at `endpoint`.
@@ -219,7 +245,7 @@ impl App {
         args: Args,
         programs: Programs,
         loaded: Loaded,
-        instance: Option<platform::SingleInstance>,
+        mut instance: Option<platform::SingleInstance>,
         minimized: bool,
     ) -> Self {
         let Loaded { mut prefs, notice, save } = loaded;
@@ -234,7 +260,7 @@ impl App {
         let zoom = Zoom::new(prefs.zoom, ctx.zoom_factor());
         ctx.set_zoom_factor(prefs.zoom);
 
-        if let Some(instance) = &instance {
+        if let Some(instance) = &mut instance {
             let ctx = ctx.clone();
             instance.listen(move || {
                 ctx.send_viewport_cmd(ViewportCommand::Visible(true));
@@ -244,6 +270,7 @@ impl App {
             });
         }
 
+        programs.announcements.show_in(ctx.clone());
         let library = Arc::new(AssetLibrary::new(crate::art::device_art(programs.art.as_deref())));
         {
             let ctx = ctx.clone();
@@ -259,8 +286,10 @@ impl App {
         let window_icon = Arc::new(openvrx_brand::mark::window_icon(256, &IconColors::from_swatches(&prefs.look.swatches)));
         let tour = args.tour.clone().map(|dir| Tour::new(dir, &args.shots, &prefs.look));
         let mut app = App {
-            backend: Backend::start(ctx.clone(), endpoint),
+            backend: Backend::start(ctx.clone(), endpoint.clone()),
+            endpoint,
             daemon: DaemonControl::new(programs.runtime),
+            announcements: programs.announcements,
             model: Model::default(),
             state: PageState::default(),
             status: StatusWindow::default(),
@@ -271,6 +300,7 @@ impl App {
             render_stats,
             settings,
             vrview: VrView::default(),
+            camera: CameraWindow::default(),
             perf: PerfWindow::default(),
             console: ConsoleWindow::default(),
             report: ReportWindow::default(),
@@ -278,6 +308,9 @@ impl App {
             toasts: Toasts::default(),
             action: Action::None,
             autostart_pending: prefs.start_runtime_on_launch && !args.no_runtime,
+            autostart_again: prefs.start_runtime_on_launch && !args.no_runtime,
+            found: None,
+            runtime_leaves: false,
             rate: None,
             watch: Watch::default(),
             applied: appearance,
@@ -286,10 +319,10 @@ impl App {
             zoom_shown: prefs.zoom,
             mode_checked: 0.0,
             on_top: prefs.skin.always_on_top,
-            closing: None,
             stop_asked: None,
             tour,
             minimize_pending: minimized,
+            vr_view_waits: None,
             reveal_report: false,
             last_failure: None,
             window_icon,
@@ -298,8 +331,9 @@ impl App {
             // The tour changes skins and windows; keep the user's file.
             saving: save && args.tour.is_none(),
             prefs,
-            first_room: first_room::FirstRoom::new(args.background, args.tour.is_some()),
-            _instance: instance,
+            first_room: first_room::FirstRoom::new(args.tour.is_some()),
+            instance,
+            last_thread: None,
         };
         if !app.prefs.show_splash || app.prefs.reduce_motion {
             app.status.skip_boot();
@@ -307,6 +341,13 @@ impl App {
         app.font_loaded(fonts, 0.0);
         if let Some(notice) = notice {
             app.notify(notice, 0.0);
+        }
+        if app.prefs.vr_view.open && app.tour.is_none() {
+            if minimized {
+                app.vr_view_waits = Some(secondary::VrViewWait::Minimized { asked: None });
+            } else {
+                app.restore_vr_view();
+            }
         }
         if let Some(page) = args.settings {
             app.navigate(page, 0.0);
@@ -333,13 +374,22 @@ impl App {
         }
     }
 
+    /// Open a window.  One that is open already comes to the front.
     fn open_window(&mut self, kind: WindowKind) {
-        match self.open.get_mut(kind.key()) {
-            Some((_, w)) => w.focus = true,
-            None => {
-                let builder = crate::windows::builder(kind, &self.prefs, &self.window_icon, self.pixels_per_point);
-                self.open.insert(kind.key(), (kind, OpenWindow { builder, focus: false, painted: false, refit: false }));
-            }
+        self.add_window(kind);
+        if let Some((_, window)) = self.open.get_mut(kind.key()) {
+            window.focus = true;
+        }
+    }
+
+    /// Open a window unless it is open.
+    fn add_window(&mut self, kind: WindowKind) {
+        if kind == WindowKind::VrView {
+            self.vr_view_waits = None;
+        }
+        if !self.is_open(kind) {
+            let builder = crate::windows::builder(kind, &self.prefs, &self.window_icon, self.pixels_per_point);
+            self.open.insert(kind.key(), (kind, OpenWindow { builder, focus: false, painted: false, refit: false }));
         }
     }
 
@@ -407,6 +457,13 @@ impl App {
                 AppAction::Notify(n) => self.notify(n, now),
                 AppAction::NotifyExample(n) => self.show_notice(n, now),
                 AppAction::Send(cmd) => self.backend.send(cmd),
+                // What an earlier runtime said is out of date.
+                #[cfg(windows)]
+                AppAction::CompatStored(compat) => {
+                    if let Some(config) = &mut self.model.config {
+                        config.compat = compat;
+                    }
+                }
                 AppAction::Report { reveal } => {
                     self.reveal_report = reveal;
                     self.backend.send(Command::Report);
@@ -426,6 +483,11 @@ impl App {
                 AppAction::ClearConsole => self.model.console.clear(),
                 AppAction::Exit => ctx.send_viewport_cmd(ViewportCommand::Close),
             }
+        }
+        // They come to the front in the next frame, which nothing else may
+        // ask for.
+        if self.open.values().any(|(_, window)| window.focus) {
+            ctx.request_repaint();
         }
     }
 
@@ -548,16 +610,18 @@ impl eframe::App for App {
         let now = ctx.input(|i| i.time);
         self.pixels_per_point = ctx.pixels_per_point();
         crate::tour::collect(ctx);
-        if std::mem::take(&mut self.minimize_pending) {
-            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
-        }
+        self.start_minimized(ctx, now);
         for update in self.backend.drain() {
             if matches!(update, Update::Done(Task::SaveSettings, Err(_))) {
                 self.state.config.refused();
             }
+            self.runtime_leaves |= matches!(update, Update::Event(RuntimeEvent::ShuttingDown));
             for notice in self.model.apply(update) {
                 self.notify(notice, now);
             }
+        }
+        for notice in self.announcements.take() {
+            self.notify(notice, now);
         }
         if self.reveal_report && !self.model.report_running {
             if let Some(Ok(path)) = &self.model.report {
@@ -567,6 +631,7 @@ impl eframe::App for App {
             }
         }
         self.supervise(now);
+        self.leave_with_the_runtime(ctx);
         match self.state.config.step(self.model.config.as_ref(), self.model.connected(), now) {
             Some(Step::Send(toml)) => self.backend.send(Command::SetConfig(toml)),
             Some(Step::Tell(notice)) => self.notify(notice, now),
@@ -581,9 +646,9 @@ impl eframe::App for App {
         let mut actions = Vec::new();
         let view = self.view();
 
-        // The status window (root viewport).
+        // The status window (root viewport).  Nobody sees a minimized one.
         let detail = self.last_failure.clone();
-        {
+        if ctx.input(|i| i.viewport().minimized != Some(true)) {
             let config = self.state.config.current(&self.model);
             let mut sc = StatusCtx {
                 model: &self.model,
@@ -620,7 +685,7 @@ impl eframe::App for App {
         // Secondary windows.
         self.windows(ctx, now, &mut actions);
         let room_shown = self.is_open(WindowKind::RoomSetup) || (self.is_open(WindowKind::Settings) && self.settings.page == Page::Room);
-        actions.extend(self.first_room.step(&self.model, room_shown));
+        actions.extend(self.first_room.step(&self.model, room_shown, now));
         self.handle(ctx, actions, now);
 
         // Windows keeps a minimized window far outside the screen.
@@ -642,21 +707,32 @@ impl eframe::App for App {
             }
         }
 
-        if view != RuntimeView::Stopped && !motion::reduce_motion() {
+        // While it runs, whatever arrives or moves in the status window and the
+        // VR View asks for its own frames; those two are open beside a game.
+        let beside = view == RuntimeView::Running && self.open.keys().all(|open| *open == WindowKind::VrView.key());
+        if view != RuntimeView::Stopped && !beside && !motion::reduce_motion() {
             ctx.request_repaint_after(Duration::from_millis(100));
+        } else if view == RuntimeView::Running {
+            ctx.request_repaint_after(Duration::from_secs(1));
         }
     }
 
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        platform::hide_windows();
         self.save_prefs_on_exit();
+        // From here on OpenVRX can be started again: the settings are saved,
+        // and only this app's runtime is still to end.
+        self.instance = None;
+        if let Some(last_thread) = &self.last_thread {
+            ending::end_process_at_last();
+            let last_thread = Arc::clone(last_thread);
+            let ending = self.ending().and_then(ending::Ending::start);
+            *last_thread.lock().unwrap_or_else(PoisonError::into_inner) = ending;
+        }
         if let Some(gl) = gl {
             if let Ok(mut r) = self.renderer.lock() {
                 r.destroy(gl);
             }
-        }
-        if (self.prefs.stop_runtime_on_exit || self.tour.is_some()) && self.daemon.running() {
-            self.backend.send(Command::Shutdown);
-            self.daemon.wait_or_kill(Duration::from_secs(3));
         }
     }
 }

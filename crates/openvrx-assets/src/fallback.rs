@@ -1,5 +1,5 @@
-//! OpenVRX's own device models, used when no SteamVR or driver model can be
-//! found.  They are built procedurally from rounded primitives and colored
+//! Simple device models for tests of the renderers; devices are never shown
+//! with them.  They are built procedurally from rounded primitives and colored
 //! per vertex with the brand palette, so nothing has to be shipped.
 //!
 //! Coordinates follow OpenVR: metres, +Y up, -Z forward.

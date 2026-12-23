@@ -14,6 +14,7 @@ use common::{written, Form, Game, Interface, Library, OVERLAY, SCENE};
 use openvrx_client::{AppIdentity, ClientError, ConnectOptions, RuntimeLink};
 use openvrx_core::components::{BoneTransform, ComponentKind, BONE_COUNT};
 use openvrx_core::pose::Pose;
+use openvrx_core::properties::{id as prop, PropertyValue};
 use openvrx_ipc::protocol::ClientKind;
 use openvrx_ipc::session::{AppApi, AppKind, OverlayPurpose, RegisteredApplication};
 use openvrx_openvr::types::input::{
@@ -527,6 +528,41 @@ fn the_users_choices_count() {
     assert_eq!((call!(input, GetDominantHand(&mut hand) -> i32), hand), (0, 2));
     assert_eq!((call!(input, SetDominantHand(1i32) -> i32), call!(input, SetDominantHand(3i32) -> i32)), (0, 4));
     assert_eq!((call!(input, GetDominantHand(&mut hand) -> i32), hand), (0, 1));
+}
+
+/// A driver may not say what kind its controller is.  It then goes by the
+/// name of its tracking system, and gets what is meant for generic ones.
+#[test]
+fn a_controller_without_a_kind_is_a_generic_one() {
+    let library = Library::load();
+    let test = TestRuntime::start();
+    let system = test.device(LEFT).descriptor().tracking_system;
+    let kind = PropertyValue::string(&format!("{system}_controller"));
+    test.set_property(LEFT, prop::CONTROLLER_TYPE, kind);
+    let files = Files::new("input-nameless");
+    // The program has a binding for generic controllers, besides another.
+    let defaults = r#""default_bindings": [{"controller_type": "generic", "binding_url": "generic.json"}, "#;
+    std::fs::write(files.manifest(), MANIFEST.replace(r#""default_bindings": ["#, defaults)).unwrap();
+    std::fs::write(files.0.join("generic.json"), BINDING.replace("left/input/trigger", "left/input/b")).unwrap();
+    let game = library.start(SCENE).unwrap();
+    let (input, settings) = (game.object(CURRENT), game.object("IVRSettings_003"));
+    use_actions(&input, &files);
+    test.set_input(LEFT, "/input/b/click", 1.0);
+    let fire = wait_for_state(&input, FIRE, true);
+    assert_eq!(fire.origin, handle(&input, "/user/hand/left/input/b"));
+    test.set_input(LEFT, "/input/b/click", 0.0);
+    wait_for_state(&input, FIRE, false);
+
+    // So does the user's choice for generic controllers.
+    let chosen = files.0.join("chosen.json");
+    std::fs::write(&chosen, BINDING.replace("left/input/trigger", "left/input/a")).unwrap();
+    let (section, url) = (CString::new(own_key(&game)).unwrap(), CString::new(chosen.to_string_lossy().into_owned()).unwrap());
+    let mut error = 9i32;
+    call!(settings, SetString(section.as_ptr(), c"generic_CurrentURL".as_ptr(), url.as_ptr(), &mut error));
+    assert_eq!(error, 0);
+    test.set_input(LEFT, "/input/a/click", 1.0);
+    let fire = wait_for_state(&input, FIRE, true);
+    assert_eq!(fire.origin, handle(&input, "/user/hand/left/input/a"));
 }
 
 #[test]

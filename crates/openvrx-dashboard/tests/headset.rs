@@ -42,10 +42,10 @@ impl Headset {
         let turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut options = TestOptions { panel: [1440, 1600], ..TestOptions::default() };
         options.config.output = OutputChoice::Nothing;
-        // The drawn place, not SteamVR's background, which only some PCs
-        // have, in day colors: the stock place is all black, like the
+        // Plain colors, not SteamVR's background, which only some PCs have,
+        // and those of a day: the stock ones are all black, like the
         // dashboard.
-        options.config.environment.drawn = true;
+        options.config.environment.steamvr_background = String::new();
         options.config.environment.horizon = openvrx_config::HexColor([0xAC, 0xD1, 0xE9]);
         options.config.environment.ground = openvrx_config::HexColor([0xE8, 0xD0, 0xA9]);
         let test = TestRuntime::with(options);

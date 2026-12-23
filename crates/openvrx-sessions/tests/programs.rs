@@ -297,6 +297,12 @@ fn the_newest_program_replaces_the_one_before() {
 #[test]
 fn programs_that_draw_nothing_have_sessions_too() {
     let test = TestRuntime::start();
+    let quiet = identity(904, 904, ClientKind::Application);
+    assert_eq!(test.manager.program_on(904), None);
+    open(&test, &quiet, AppKind::Background);
+    assert_eq!(test.manager.program_on(904), Some((AppKind::Background, "app904".into())));
+    test.manager.client_gone(904);
+    assert_eq!(test.manager.program_on(904), None);
     for (number, kind) in [AppKind::Utility, AppKind::Background].into_iter().enumerate() {
         let link = connect(&format!("quiet.{number}"), ClientKind::Application);
         let session = link.open_session(AppApi::OpenVr, kind, Some("Quiet")).unwrap();

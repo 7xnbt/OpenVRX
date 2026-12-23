@@ -124,7 +124,7 @@ pub struct DeviceDescriptor {
 
 /// Which artwork depicts a device, in SteamVR's terms: front-ends load the
 /// render model and status icons from the user's SteamVR install and fall
-/// back to OpenVRX's own artwork when they are not there.
+/// back to SteamVR's generic ones when they are not there.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceAppearance {
     /// Render model name as in `Prop_RenderModelName_String`; may start
@@ -137,6 +137,12 @@ pub struct DeviceAppearance {
     /// Key in that driver's status icon table (`HMD`, a model number, ...).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon_key: Option<String>,
+    /// The icons themselves, where the driver names them: the paths in its
+    /// `Prop_NamedIconPathDevice*` properties, by the property's name.  They
+    /// come before the table, since a driver such as ALVR's lets its
+    /// user choose them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub status_icons: BTreeMap<String, String>,
 }
 
 impl DeviceAppearance {
@@ -146,6 +152,7 @@ impl DeviceAppearance {
             render_model: render_model.map(str::to_owned),
             icon_driver: icon_driver.map(str::to_owned),
             icon_key: icon_key.map(str::to_owned),
+            status_icons: BTreeMap::new(),
         }
     }
 }

@@ -1,10 +1,11 @@
-//! Secondary windows (Settings, VR View, Advanced Frame Timing, Debug
+//! Secondary windows (Settings, VR View, Headset Camera, Advanced Frame Timing, Debug
 //! Commands, System Report, Room Setup, Getting Started, and the device
 //! tools: Pair Controller, Update Device, Base Stations).  Each is a native
 //! window of its own, shown with egui's immediate viewports so it can borrow
 //! the app's state.  They open at the sizes of SteamVR's windows.
 
 pub mod base_stations;
+pub mod camera;
 pub mod console;
 pub mod device_tools;
 pub mod firmware;
@@ -24,6 +25,7 @@ use crate::prefs::{Prefs, WindowPlace};
 pub enum WindowKind {
     Settings,
     VrView,
+    Camera,
     Performance,
     Console,
     Report,
@@ -35,9 +37,10 @@ pub enum WindowKind {
 }
 
 impl WindowKind {
-    pub const ALL: [WindowKind; 10] = [
+    pub const ALL: [WindowKind; 11] = [
         WindowKind::Settings,
         WindowKind::VrView,
+        WindowKind::Camera,
         WindowKind::Performance,
         WindowKind::Console,
         WindowKind::Report,
@@ -53,6 +56,7 @@ impl WindowKind {
         match self {
             WindowKind::Settings => "settings",
             WindowKind::VrView => "vr-view",
+            WindowKind::Camera => "camera",
             WindowKind::Performance => "performance",
             WindowKind::Console => "console",
             WindowKind::Report => "report",
@@ -73,6 +77,7 @@ impl WindowKind {
         match self {
             WindowKind::Settings => "OpenVRX Settings",
             WindowKind::VrView => "VR View",
+            WindowKind::Camera => "Headset Camera",
             WindowKind::Performance => "Advanced Frame Timing",
             WindowKind::Console => "Debug Commands",
             WindowKind::Report => "System Report",
@@ -88,6 +93,7 @@ impl WindowKind {
         match self {
             WindowKind::Settings => vec2(800.0, 600.0),
             WindowKind::VrView => vec2(1078.0, 799.0),
+            WindowKind::Camera => vec2(960.0, 560.0),
             WindowKind::Performance => vec2(1100.0, 385.0),
             WindowKind::Console => vec2(600.0, 800.0),
             WindowKind::Report => vec2(600.0, 500.0),

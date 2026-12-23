@@ -1,7 +1,7 @@
 //! Render models of controllers, trackers and base stations, and pictures
 //! from files.
 
-use glam::Vec3;
+use glam::{Quat, Vec3};
 use openvrx_assets::model::RenderModel;
 use openvrx_assets::Rgba;
 use windows::core::Result;
@@ -196,6 +196,15 @@ impl GpuModel {
 }
 
 impl Light {
+    /// Daylight in a room turned like this.  It comes from high up, a little
+    /// to the left of straight ahead, and is the same whatever is around.
+    pub fn turned(room: Quat) -> Light {
+        const ELEVATION: f32 = 0.98;
+        const AZIMUTH: f32 = -0.2;
+        let sun = Vec3::new(AZIMUTH.sin() * ELEVATION.cos(), ELEVATION.sin(), -AZIMUTH.cos() * ELEVATION.cos());
+        Light { direction: room * sun, color: [1.64, 1.54, 1.40], above: [0.85, 0.875, 0.9], below: [0.2025, 0.1935, 0.18] }
+    }
+
     /// The same light multiplied with a colour, which colours what it
     /// lights, textures too, like a tint.
     pub fn tinted(&self, tint: [f32; 3]) -> Light {

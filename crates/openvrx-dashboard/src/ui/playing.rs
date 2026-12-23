@@ -3,7 +3,7 @@
 use egui::{pos2, vec2, Align2, Rect, Ui};
 use openvrx_brand::icons;
 use openvrx_brand::theme::{font, palette};
-use openvrx_config::{ApplicationProfile, CompositorConfig, FIELD_OF_VIEW_RANGE, WORLD_SCALE_RANGE};
+use openvrx_config::{frame_limit, ApplicationProfile, CompositorConfig, FIELD_OF_VIEW_RANGE, WORLD_SCALE_RANGE};
 
 use super::rows::{self, Rows};
 use super::widgets::{self, lay_out, line, Span, Weight, BUTTON};
@@ -17,8 +17,6 @@ pub const RESOLUTION: Span = Span::new(0.5, 2.0, 0.05);
 pub const VIEW: Span = Span::new(*FIELD_OF_VIEW_RANGE.start(), *FIELD_OF_VIEW_RANGE.end(), 0.01);
 /// Size of the world; 100 % is in the middle.
 pub const WORLD: Span = Span { min: *WORLD_SCALE_RANGE.start(), max: *WORLD_SCALE_RANGE.end(), step: 0.01, logarithmic: true };
-/// The frame rate can be limited to the refresh rate divided by these.
-const CAPS: [f32; 4] = [1.0, 2.0, 3.0, 4.0];
 
 /// A fraction as a percentage.
 pub fn percent(value: f32) -> String {
@@ -34,36 +32,15 @@ pub fn pixels(size: [u32; 2], scale: f32) -> String {
     format!("{width:.0} × {height:.0} for each eye")
 }
 
-/// The choice that stands for a limit: none, or the part of the refresh rate
-/// that comes closest.
-fn cap_index(cap: f32, hz: f32) -> Option<usize> {
-    if cap <= 0.0 || cap >= hz - 0.5 {
-        return Some(0);
-    }
-    CAPS.iter().position(|part| *part > 1.0 && (hz / part - cap).abs() < 0.6)
-}
-
-/// A number with one digit after the point, if it has any.
-fn short(number: f32) -> String {
-    let rounded = (number * 10.0).round() / 10.0;
-    format!("{rounded}")
-}
-
-/// Choose a frame-rate limit on a slider up to the refresh rate, whose far
-/// right is no limit.  Returns the new one, 0 for none.
-pub fn frame_cap(ui: &mut Ui, rows: &mut Rows, cap: f32, hz: f32) -> Option<f32> {
-    let lowest = *openvrx_config::FRAME_RATE_CAP_RANGE.start();
-    let top = hz.round().max(lowest + 1.0);
-    let rate = if cap > 0.0 { cap.min(top) } else { top };
-    let unlimited = rate >= top - 0.5;
-    let detail = match cap_index(cap, hz) {
-        Some(0) => "Every refresh of the headset".to_owned(),
-        Some(_) => "Frames in between follow your head".to_owned(),
-        None => format!("{:.0}% of the refresh rate", rate / hz * 100.0),
-    };
-    let text = if unlimited { "Off".to_owned() } else { format!("{} fps", short(rate)) };
-    let span = Span::new(lowest, top, 1.0);
-    rows.slider(ui, "cap", "Frame-rate limit", &detail, rate, span, &text).map(|value| if value >= top - 0.5 { 0.0 } else { value.round() })
+/// Choose a frame-rate limit: a new frame at every refresh, every second one
+/// and so on.  `note` says whose limit it is.  Returns the new one, 0 for none.
+pub fn frame_cap(ui: &mut Ui, rows: &mut Rows, cap: f32, hz: f32, note: impl FnOnce(String) -> String) -> Option<f32> {
+    let refreshes = frame_limit::refreshes_per_frame(cap, hz);
+    let names = frame_limit::STEPS.map(|step| frame_limit::rate(step, hz).to_string());
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let selected = frame_limit::STEPS.iter().position(|step| *step == refreshes);
+    let detail = note(frame_limit::explain(cap, hz));
+    rows.choice(ui, "cap", "New frames per second", &detail, &names, selected).map(|index| frame_limit::limit_for(frame_limit::STEPS[index], hz))
 }
 
 /// Show it.
@@ -148,7 +125,8 @@ fn limits(ui: &mut Ui, state: &State, key: &str, act: &mut Vec<Action>) {
             act.push(edit(key, "render_scale", value, |p, v| p.render_scale = Some(v)));
         }
         let hz = if state.compositor.refresh_hz > 0.0 { state.compositor.refresh_hz } else { 90.0 };
-        if let Some(cap) = frame_cap(ui, rows, profile.frame_rate_cap.unwrap_or(global.frame_rate_cap), hz) {
+        let cap = profile.frame_rate_cap.unwrap_or(global.frame_rate_cap);
+        if let Some(cap) = frame_cap(ui, rows, cap, hz, |text| note(profile.frame_rate_cap.is_some(), text)) {
             // The one for all isn't kept as its own: it would stay when that
             // one changes.
             let own = (cap != global.frame_rate_cap).then_some(cap);
@@ -196,19 +174,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_limit_is_a_part_of_the_refresh_rate() {
-        assert_eq!(cap_index(0.0, 90.0), Some(0));
-        assert_eq!(cap_index(45.0, 90.0), Some(1));
-        assert_eq!(cap_index(48.0, 144.0), Some(2));
-        assert_eq!(cap_index(120.0, 120.0), Some(0));
-        assert_eq!(cap_index(50.0, 90.0), None, "one that was typed on the PC");
-    }
-
-    #[test]
     fn sizes_are_written_out() {
         assert_eq!(pixels([2000, 2200], 1.5), "3000 × 3300 for each eye");
         assert_eq!(pixels([0, 0], 1.0), "");
         assert_eq!(percent(1.05), "105 %");
-        assert_eq!([short(45.0), short(22.5), short(144.0 / 3.1)], ["45", "22.5", "46.5"]);
     }
 }

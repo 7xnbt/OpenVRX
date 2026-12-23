@@ -1,7 +1,8 @@
 //! Textures that a program draws into and the compositor shows.
 //!
-//! A swapchain has a few images, usually three: one is on the display, one
-//! may be waiting for the GPU, and one is free to draw into.  They are handed
+//! A swapchain has a few images, usually four: one is on the display, one or
+//! two may be waiting for the GPU or their refresh, and one is free to draw
+//! into.  They are handed
 //! out in turn, and which of them are free follows from what the compositor
 //! announces in shared memory ([`openvrx_ipc::shared`] has the rules).
 

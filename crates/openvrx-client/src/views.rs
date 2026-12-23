@@ -9,6 +9,7 @@
 //! * The **world scale** changes how far apart the program is told the eyes
 //!   are (see [`crate::space`]).
 
+use glam::Vec3;
 use openvrx_core::display::{DisplayGeometry, Eye, Fov};
 use openvrx_ipc::session::SwapchainRequest;
 use openvrx_ipc::shared::{ImageRef, Layer, LayerView, Placement, SharedLimits, LAYER_PROJECTION};
@@ -21,9 +22,11 @@ use crate::space::TrackingSpace;
 pub struct ViewSetup {
     /// The view of each eye.
     pub fov: [Fov; 2],
-    /// The view each lens could show.
+    /// The view each eye could show, without the limit.
     pub lens_fov: [Fov; 2],
-    /// Where each eye really is in the head.
+    /// Where the eyes the program draws with really are in the head.  They
+    /// look straight ahead if the headset wants that, even when its panels
+    /// don't: see [`DisplayGeometry::camera`].
     pub eye_to_head: [Placement; 2],
     /// Size each eye's image should have.
     pub render_size: [u32; 2],
@@ -45,7 +48,8 @@ impl ViewSetup {
     pub fn new(display: &DisplayGeometry, limits: &SharedLimits) -> Self {
         let fraction = limit(limits.field_of_view, 0.3..=1.0);
         let scale = limit(limits.render_scale, 0.1..=3.0);
-        let lens_fov = [display.eyes[0].fov, display.eyes[1].fov];
+        let cameras = [0, 1].map(|eye| display.camera(eye));
+        let lens_fov = cameras.map(|camera| camera.fov);
         let fov = lens_fov.map(|f| f.narrowed(fraction));
         // The same size for both eyes: the larger share of the two.
         let share = |size: fn(Fov) -> f32| (size(fov[0]) / size(lens_fov[0])).max(size(fov[1]) / size(lens_fov[1]));
@@ -57,7 +61,7 @@ impl ViewSetup {
         Self {
             fov,
             lens_fov,
-            eye_to_head: [0, 1].map(|i| Placement::from_rows(&display.eyes[i].eye_to_head)),
+            eye_to_head: cameras.map(|camera| Placement::from_rows(&camera.eye_to_head)),
             render_size: [pixels(width, share(Fov::width)), pixels(height, share(Fov::height))],
             world_scale: limit(limits.world_scale, 0.01..=100.0),
         }
@@ -74,8 +78,21 @@ impl ViewSetup {
         head.then(&self.eye_to_head[eye.index()])
     }
 
-    /// Where a point of the whole lens view's image (0..1) is in the image
-    /// the program draws.  Outside 0..1 it isn't drawn.
+    /// Where a point of the image a lens shows (0..1) is in the image the
+    /// program draws, which may be that of an eye that looks elsewhere.
+    pub fn lens_point(&self, display: &DisplayGeometry, eye: Eye, point: [f32; 2]) -> [f32; 2] {
+        if !display.straight_cameras {
+            return self.narrow_point(eye, point);
+        }
+        let real = &display.eyes[eye.index()];
+        let direction = Vec3::new(real.fov.left + point[0] * real.fov.width(), real.fov.up - point[1] * real.fov.height(), -1.0);
+        let turn = self.eye_to_head[eye.index()].rotation().inverse() * Placement::from_rows(&real.eye_to_head).rotation();
+        // Behind the program's eye there is nothing it draws.
+        self.fov[eye.index()].project(turn * direction).unwrap_or([-1.0; 2])
+    }
+
+    /// Where a point of the image without the limit on the view (0..1) is in
+    /// the image the program draws.  Outside 0..1 it isn't drawn.
     pub fn narrow_point(&self, eye: Eye, point: [f32; 2]) -> [f32; 2] {
         let (lens, view) = (self.lens_fov[eye.index()], self.fov[eye.index()]);
         if lens == view {
@@ -88,6 +105,10 @@ impl ViewSetup {
 
     /// Triangles of an eye's image that can't be seen through its lens, in
     /// 0..1 image coordinates.  Empty when unknown.
+    ///
+    /// Drivers mean them for the images programs draw: SteamVR hands them on
+    /// as they are, also when those eyes look straight ahead and the panels
+    /// don't.
     pub fn hidden_area(&self, display: &DisplayGeometry, eye: Eye) -> Vec<[f32; 2]> {
         let whole = &display.eyes[eye.index()].hidden_area;
         if self.fov[eye.index()] == self.lens_fov[eye.index()] {
@@ -141,7 +162,7 @@ pub fn submitted_eye_pose(tracking: &TrackingSpace, space: crate::space::Space, 
 mod tests {
     use super::*;
     use crate::space::Space;
-    use glam::{Quat, Vec3};
+    use glam::Quat;
     use openvrx_core::display::{DistortionGrid, EyeGeometry, PixelRect};
 
     fn display() -> DisplayGeometry {
@@ -162,6 +183,8 @@ mod tests {
             vsync_to_photons_secs: 0.011,
             edid: None,
             dsc: None,
+            straight_cameras: false,
+            wanted_hz: None,
         }
     }
 
@@ -197,6 +220,41 @@ mod tests {
         assert!(views.narrow_point(Eye::Left, [0.0, 0.0])[0] < 0.0);
         assert!(views.hidden_area(&display, Eye::Left).is_empty());
         assert!(views.visible_outline(&display, Eye::Left).is_empty());
+    }
+
+    /// As the Valve Index: panels turned outwards, programs that shall not
+    /// notice.
+    #[test]
+    fn programs_draw_straight_ahead_for_turned_panels() {
+        let mut display = display();
+        for (eye, side) in display.eyes.iter_mut().zip([1.0, -1.0]) {
+            let place = Placement::from_rows(&eye.eye_to_head);
+            eye.eye_to_head = Placement::new(place.translation(), Quat::from_rotation_y(side * 5f32.to_radians())).rows();
+        }
+        let turned = ViewSetup::new(&display, &limits(1.0, 1.0, 1.0));
+        assert_eq!(turned.eye_to_head[0], Placement::from_rows(&display.eyes[0].eye_to_head), "only if the headset wants it");
+        assert_eq!(turned.lens_point(&display, Eye::Left, [0.2, 0.3]), [0.2, 0.3]);
+
+        display.straight_cameras = true;
+        let views = ViewSetup::new(&display, &limits(1.0, 1.0, 1.0));
+        for eye in Eye::BOTH {
+            let seen = views.eye_to_head_seen(eye);
+            assert_eq!(seen.rotation(), Quat::IDENTITY);
+            let real = Placement::from_rows(&display.eyes[eye.index()].eye_to_head);
+            assert!(seen.translation().abs_diff_eq(real.translation(), 1e-6));
+            // Something straight ahead of the head is off the middle of the
+            // panel, and the lens finds it there in the program's image.
+            let fov = display.eyes[eye.index()].fov;
+            let on_panel = fov.project(real.rotation().inverse() * Vec3::NEG_Z).unwrap();
+            let drawn = views.fov[eye.index()].project(Vec3::NEG_Z).unwrap();
+            let found = views.lens_point(&display, eye, on_panel);
+            assert!((found[0] - drawn[0]).abs() < 1e-5 && (found[1] - drawn[1]).abs() < 1e-5, "{found:?} instead of {drawn:?}");
+            // The edges of the panel's view are at those of the image.
+            let level = fov.up / fov.height();
+            assert!(views.lens_point(&display, eye, [0.0, level])[0].abs() < 1e-5);
+            assert!((views.lens_point(&display, eye, [1.0, level])[0] - 1.0).abs() < 1e-5);
+        }
+        assert!(views.fov[0].left < -1.4 && views.fov[1].right > 1.4, "{:?}", views.fov);
     }
 
     #[test]

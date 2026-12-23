@@ -5,6 +5,7 @@ use openvrx_brand::logo::LogoPose;
 use openvrx_brand::theme::{font, palette, Tone};
 use openvrx_brand::widgets::{self, Btn};
 use openvrx_brand::{icons, metrics};
+use openvrx_room_setup::{headset_tracking, HeadsetTracking, RoomSetup};
 
 use crate::app::{AppAction, Page, RuntimeView, WindowKind};
 use crate::model::Model;
@@ -74,14 +75,19 @@ pub fn show(ui: &mut Ui, model: &Model, prefs: &mut Prefs, view: RuntimeView, no
                 Some(("Devices", AppAction::Navigate(Page::Devices))),
                 actions,
             );
-            let has_room = model.room.as_ref().is_some_and(|r| r.floor_height.is_some() || r.chaperone.len() >= 3);
+            let itself = headset_tracking(&model.devices) == HeadsetTracking::Itself;
+            // A headset that tracks itself has a floor and a boundary.
+            let has_room = itself || model.room.as_ref().is_some_and(RoomSetup::has_play_area);
             step(
                 ui,
                 3,
                 has_room,
-                "Set up your room",
-                "Mark the floor and trace your play area so the boundary is where your walls \
-                are.",
+                "Set up your play area",
+                if itself {
+                    "Your headset has a floor and a boundary of its own, so there is nothing to do. You can still set up OpenVRX's own."
+                } else {
+                    "A few short steps: where the floor is, and how much room you have to move."
+                },
                 Some(("Open room setup", AppAction::Open(WindowKind::RoomSetup))),
                 actions,
             );

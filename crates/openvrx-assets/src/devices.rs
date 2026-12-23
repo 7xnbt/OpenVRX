@@ -6,6 +6,7 @@ use openvrx_core::device::{DeviceClass, Handedness};
 use openvrx_core::pose::TrackingResult;
 use openvrx_core::DeviceSnapshot;
 
+use crate::icons::named_icons;
 use crate::{IconKind, IconRequest, IconState};
 
 /// The icon kind of a device.
@@ -53,14 +54,16 @@ pub fn state_of(dev: &DeviceSnapshot) -> IconState {
     }
 }
 
-/// The asset request for a device: from the driver its descriptor names, for
+/// The asset request for a device: from the files and the driver its descriptor names, for
 /// its kind and its state.
 pub fn request_for(dev: &DeviceSnapshot) -> IconRequest {
     let a = &dev.descriptor.appearance;
+    let state = state_of(dev);
     IconRequest {
         driver: a.icon_driver.clone(),
         key: a.icon_key.clone(),
         kind: kind_of(dev),
-        state: state_of(dev),
+        state,
+        named: named_icons(state, &a.status_icons),
     }
 }

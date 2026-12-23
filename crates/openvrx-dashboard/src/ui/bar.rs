@@ -160,7 +160,10 @@ fn game(ui: &Ui, state: &State, rect: Rect, corner: CornerRadius, act: &mut Vec<
             let words = if fps >= 1.0 { format!("{fps:.0} fps") } else { "Waiting".into() };
             (running.name().to_owned(), running.key().to_owned(), words, fps >= 1.0, true)
         }
-        (None, Some(starting)) => (starting.name.clone(), starting.key.clone(), "Starting".into(), false, false),
+        (None, Some(starting)) => {
+            let words = if state.waits_for().is_some() { "Waiting" } else { "Starting" };
+            (starting.name.clone(), starting.key.clone(), words.into(), false, false)
+        }
         (None, None) => return,
     };
     let touch = touch(ui, rect, "playing", true);

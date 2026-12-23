@@ -10,7 +10,7 @@ use openvrx_ipc::protocol::{NativeDriverSummary, ProviderSummary, RuntimeInfo};
 use openvrx_ipc::session::{AppApi, AppKind, DashboardPage, PageOptions};
 use openvrx_ipc::shared::SessionState;
 use openvrx_ipc::status::{ApplicationEntry, ApplicationSource, CompositorStatus, RefreshTiming, SessionSummary};
-use openvrx_room_setup::RoomSetup;
+use openvrx_room_setup::{HeadsetTracking, RoomSetup, Seen};
 
 use crate::state::{Device, Endpoint, Monitor, Notice, Picture, Role, Room, Sound, Starting, State};
 
@@ -137,6 +137,7 @@ pub fn devices() -> Vec<Device> {
             key: None,
             kind: openvrx_assets::IconKind::Other,
             state: openvrx_assets::IconState::Ready,
+            named: Vec::new(),
         },
     };
     vec![
@@ -159,6 +160,7 @@ fn refreshes() -> impl Iterator<Item = RefreshTiming> {
             session: 7,
             fresh: !slow,
             missed: 0,
+            mistimed: 0,
             app_cpu_ms: 3.1 + wave * 0.4,
             app_gpu_ms: if slow { 14.5 } else { 7.2 + wave },
             compositor_cpu_ms: 0.3,
@@ -198,7 +200,7 @@ pub fn state(ctx: &egui::Context) -> State {
         render_size: [2016, 2240],
         problem: None,
     };
-    state.refresh_rates = vec![72.0, 80.0, 90.0, 120.0, 144.0];
+    state.refresh_rates = vec![72, 80, 90, 120, 144];
     state.runtime = Some(runtime());
     state.refreshes = refreshes().collect();
     state.desktop.monitors = vec![
@@ -220,8 +222,15 @@ pub fn state(ctx: &egui::Context) -> State {
             chaperone: [(-1.8, -1.4), (-1.8, 1.5), (0.4, 1.5), (0.4, 0.8), (1.6, 0.8), (1.6, -1.4)].map(Vec2::from).to_vec(),
             ..RoomSetup::default()
         }),
-        user: Some((Vec2::new(-0.3, 0.2), 0.5)),
+        seen: Seen {
+            headset: true,
+            head: Some((glam::Vec3::new(-0.3, 1.66, 0.2), 0.5)),
+            controllers_on: 2,
+            controllers: 2,
+            tracking: HeadsetTracking::BaseStations,
+        },
         hands: vec![Vec2::new(-0.65, -0.1), Vec2::new(0.0, -0.15)],
+        heights: vec![1.04, 0.98],
         ..Room::default()
     };
     state

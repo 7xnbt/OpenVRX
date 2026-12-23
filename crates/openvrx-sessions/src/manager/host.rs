@@ -80,4 +80,11 @@ pub trait Host: Send + Sync {
     fn settings_key(&self, _key: &str) -> Option<String> {
         None
     }
+
+    /// Whether a program is known for sure to be a game, and no tool with
+    /// which the user may be making something.  It must not wait, nor call the
+    /// manager.
+    fn is_game(&self, _key: &str) -> bool {
+        false
+    }
 }

@@ -7,15 +7,22 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use windows_sys::Win32::Foundation::{CloseHandle, BOOL, FILETIME, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, STILL_ACTIVE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, BOOL, ERROR_NO_MORE_FILES, FILETIME, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, STILL_ACTIVE,
+    WAIT_OBJECT_0,
+};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::Threading::{
-    GetExitCodeProcess, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, TerminateProcess, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+    GetExitCodeProcess, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE};
+
+/// How long Windows gets to end a process, in ms.  It takes a moment on a busy
+/// PC, longer when a driver still works for the process.
+const END_WITHIN: u32 = 2000;
 
 /// A process in the list of all of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,7 +33,8 @@ pub struct Listed {
     pub name: String,
 }
 
-/// All processes.  The list may be out of date by the time it is read.
+/// All processes, or an error when not all of them could be read.  The list
+/// may be out of date by the time it is read.
 pub fn list() -> io::Result<Vec<Listed>> {
     // SAFETY: plain call; the handle is closed below.
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
@@ -34,15 +42,34 @@ pub fn list() -> io::Result<Vec<Listed>> {
         return Err(io::Error::last_os_error());
     }
     let handle = Handle(snapshot);
+    let mut read = Process32FirstW as unsafe extern "system" fn(HANDLE, *mut PROCESSENTRY32W) -> BOOL;
+    entries(|entry| {
+        // SAFETY: the snapshot is open and the entry says how big it is.
+        let ok = unsafe { read(handle.0, entry) } != 0;
+        read = Process32NextW;
+        // Asked at once, before another call changes it.
+        if ok { Ok(()) } else { Err(io::Error::last_os_error()) }
+    })
+}
+
+/// Read entries with `next` until it says that there are no more.  Any other
+/// error is one of the whole list, and so is an empty list: at least this
+/// process is always there.
+fn entries(mut next: impl FnMut(&mut PROCESSENTRY32W) -> io::Result<()>) -> io::Result<Vec<Listed>> {
     let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..unsafe_zeroed() };
     let mut all = Vec::new();
-    // SAFETY: the snapshot is open and the entry says how big it is.
-    let mut more = unsafe { Process32FirstW(handle.0, &mut entry) } != 0;
-    while more {
-        let length = entry.szExeFile.iter().position(|&unit| unit == 0).unwrap_or(entry.szExeFile.len());
-        all.push(Listed { pid: entry.th32ProcessID, name: String::from_utf16_lossy(&entry.szExeFile[..length]) });
-        // SAFETY: as above.
-        more = unsafe { Process32NextW(handle.0, &mut entry) } != 0;
+    loop {
+        match next(&mut entry) {
+            Ok(()) => {
+                let length = entry.szExeFile.iter().position(|&unit| unit == 0).unwrap_or(entry.szExeFile.len());
+                all.push(Listed { pid: entry.th32ProcessID, name: String::from_utf16_lossy(&entry.szExeFile[..length]) });
+            }
+            Err(error) if error.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) => break,
+            Err(error) => return Err(error),
+        }
+    }
+    if all.is_empty() {
+        return Err(io::Error::other("Windows listed no process at all"));
     }
     Ok(all)
 }
@@ -87,10 +114,15 @@ pub struct Process {
 impl Process {
     /// Open it to ask about it, and to end it if `terminate`.
     pub fn open(pid: u32, terminate: bool) -> Option<Self> {
-        let access = PROCESS_QUERY_LIMITED_INFORMATION | if terminate { PROCESS_TERMINATE } else { 0 };
+        let access = PROCESS_QUERY_LIMITED_INFORMATION | if terminate { PROCESS_TERMINATE | PROCESS_SYNCHRONIZE } else { 0 };
         // SAFETY: plain call; the handle gets one owner.
         let handle = unsafe { OpenProcess(access, 0, pid) };
         (!handle.is_null()).then(|| Self { handle: Handle(handle), pid })
+    }
+
+    /// Its number.
+    pub fn pid(&self) -> u32 {
+        self.pid
     }
 
     /// When it started.
@@ -127,11 +159,17 @@ impl Process {
         }
     }
 
-    /// End it at once.  It needs to have been opened for that.
+    /// End it at once.  It needs to have been opened for that.  Windows only
+    /// notes the wish, so this waits a moment for the end: whoever lists the
+    /// processes next would take a dying one for one that runs.
     pub fn terminate(&self) -> io::Result<()> {
         // SAFETY: the handle is open; 1 is the exit code.
         if unsafe { TerminateProcess(self.handle.0, 1) } == 0 {
             return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the handle is open with the right to wait.
+        if unsafe { WaitForSingleObject(self.handle.0, END_WITHIN) } != WAIT_OBJECT_0 {
+            tracing::warn!(pid = self.pid, "a process was told to end and is still ending");
         }
         Ok(())
     }
@@ -172,6 +210,9 @@ impl Process {
 /// A handle that is closed when it is dropped.
 struct Handle(HANDLE);
 
+// SAFETY: a process or snapshot handle may be used and closed from any thread.
+unsafe impl Send for Handle {}
+
 impl Drop for Handle {
     fn drop(&mut self) {
         // SAFETY: the handle is open and owned here.
@@ -196,6 +237,28 @@ mod tests {
     }
 
     #[test]
+    fn a_list_that_breaks_off_is_an_error() {
+        /// What `list` returns when Windows gives out `count` processes and then this error.
+        fn listed(count: u32, error: u32) -> io::Result<usize> {
+            let mut given = 0;
+            let all = entries(|entry| {
+                if given == count {
+                    return Err(io::Error::from_raw_os_error(error as i32));
+                }
+                given += 1;
+                entry.th32ProcessID = given;
+                Ok(())
+            })?;
+            Ok(all.len())
+        }
+        use windows_sys::Win32::Foundation::ERROR_BAD_LENGTH;
+        assert_eq!(listed(3, ERROR_NO_MORE_FILES).unwrap(), 3);
+        assert_eq!(listed(3, ERROR_BAD_LENGTH).unwrap_err().raw_os_error(), Some(ERROR_BAD_LENGTH as i32), "the rest is missing");
+        assert_eq!(listed(0, ERROR_BAD_LENGTH).unwrap_err().raw_os_error(), Some(ERROR_BAD_LENGTH as i32));
+        assert!(listed(0, ERROR_NO_MORE_FILES).is_err(), "this process is always there");
+    }
+
+    #[test]
     fn an_ended_process_is_not_alive() {
         let mut child = std::process::Command::new("cmd.exe").args(["/c", "exit 0"]).spawn().unwrap();
         let process = Process::open(child.id(), false).unwrap();
@@ -203,5 +266,14 @@ mod tests {
         child.wait().unwrap();
         assert!(!process.is_running());
         assert!(!identity.is_alive());
+    }
+
+    #[test]
+    fn a_process_that_was_ended_is_gone_afterwards() {
+        for _ in 0..20 {
+            let mut child = std::process::Command::new("cmd.exe").args(["/c", "pause"]).stdin(std::process::Stdio::piped()).spawn().unwrap();
+            Process::open(child.id(), true).unwrap().terminate().unwrap();
+            assert!(child.try_wait().unwrap().is_some(), "it is still ending");
+        }
     }
 }

@@ -23,7 +23,7 @@ use openvrx_dashboard::placement::{Arrangement, Stand, PANEL};
 use openvrx_dashboard::sample;
 use openvrx_dashboard::state::{DesktopView, Floor, IpdView, Page, Popover, Section, State, Typing};
 use openvrx_ipc::shared::Placement;
-use openvrx_room_setup::Lying;
+use openvrx_room_setup::{CalibrationQuality, HeadsetTracking, Lying, Method, SetupPlace, SpaceKind, Stage, Wizard};
 
 type Failed = Box<dyn std::error::Error>;
 
@@ -66,6 +66,13 @@ fn advanced_tracking(state: &mut State) {
     section(state, Section::Tracking);
 }
 
+/// The boundary with everything that can be set about it.
+fn advanced_boundary(state: &mut State) {
+    state.advanced = true;
+    state.config.boundary.style = openvrx_config::BoundaryStyle::Hexagons;
+    section(state, Section::Boundary);
+}
+
 fn text(state: &mut State, description: &str, text: &str, password: bool) {
     state.keyboard = Some(Typing {
         purpose: Purpose::Text { multiline: false, done: true },
@@ -97,6 +104,15 @@ const SHOTS: &[Shot] = &[
         let profile = s.config.applications.entry("sample.app.1".into()).or_default();
         (profile.render_scale, profile.frame_rate_cap) = (Some(1.35), Some(45.0));
     }),
+    shot("playing-limited-for-all", Panel::Main, |s| {
+        s.page = Page::Playing;
+        // From a settings file: between two steps.
+        s.config.compositor.frame_rate_cap = 53.0;
+    }),
+    shot("settings-video-limited", Panel::Main, |s| {
+        section(s, Section::Video);
+        s.config.compositor.frame_rate_cap = 53.0;
+    }),
     shot("playing-nothing", Panel::Main, |s| {
         s.page = Page::Playing;
         s.sessions.clear();
@@ -116,38 +132,141 @@ const SHOTS: &[Shot] = &[
     }),
     shot("other-empty", Panel::Main, |s| s.page = Page::Other(102)),
     shot("room", Panel::Main, |s| s.page = Page::Room),
+    down("room-lower", |s| s.page = Page::Room, 400.0),
     shot("room-measuring", Panel::Main, |s| {
         s.page = Page::Room;
         s.room.floor = Floor::Measuring(0.4);
-        if let Some(setup) = &mut s.room.setup {
-            setup.chaperone.clear();
-        }
-    }),
-    down("room-lower", |s| s.page = Page::Room, 400.0),
-    shot("room-first", Panel::Main, |s| {
-        s.page = Page::Room;
-        s.room.setup = Some(Default::default());
-    }),
-    shot("room-drawing", Panel::Main, |s| draw_boundary(s, &[(1.6, 1.4), (-1.7, 1.3), (-1.8, -1.2), (0.6, -1.3)])),
-    shot("room-crossed", Panel::Main, |s| draw_boundary(s, &[(1.6, 0.4), (-1.0, 0.4), (-1.0, 1.6), (0.4, 1.6), (0.4, -1.0)])),
-    shot("room-small", Panel::Main, |s| {
-        draw_boundary(s, &[(0.4, 1.4), (1.6, 1.4), (1.6, 1.9), (0.4, 1.9), (0.4, 1.42)]);
-        s.room.flaw = s.room.drawing.as_ref().and_then(|drawing| drawing.finish().err());
-        with_camera(s);
-    }),
-    shot("room-draw-begins", Panel::Main, |s| {
-        draw_boundary(s, &[]);
-        s.room.setup = Some(Default::default());
-        with_camera(s);
     }),
     shot("room-unsure", Panel::Main, |s| {
         s.page = Page::Room;
-        s.room.floor = Floor::Unsure(Lying { device: 1, place: Vec3::new(0.3, 0.75, 0.0), below_head: Some(0.86) });
+        s.room.floor = Floor::Unsure(on_a_desk());
     }),
-    shot("room-line-kept", Panel::Main, |s| {
-        draw_boundary(s, &[(1.6, 1.4), (-1.7, 1.3), (-1.8, -1.2)]);
-        s.room.parked = s.room.drawing.take();
-        s.room.eyes = Some(1.65);
+    shot("room-spot", Panel::Main, |s| {
+        s.page = Page::Room;
+        s.room.setup.as_mut().unwrap().make_stationary(Vec3::new(-0.3, 0.0, 0.2), 0.5, 1.0, 0.0, CalibrationQuality::Good);
+    }),
+    shot("setup-elsewhere", Panel::Main, |s| {
+        set_up(s, Stage::Welcome, |_| {});
+        s.room.elsewhere = Some(SetupPlace::Pc);
+    }),
+    shot("setup-1-welcome", Panel::Main, |s| set_up(s, Stage::Welcome, |_| {})),
+    shot("setup-1-missing", Panel::Main, |s| {
+        set_up(s, Stage::Welcome, |_| {});
+        (s.room.seen.head, s.room.seen.controllers, s.room.seen.controllers_on) = (None, 0, 0);
+        s.room.hands.clear();
+    }),
+    shot("setup-1-itself", Panel::Main, |s| {
+        set_up(s, Stage::Welcome, |_| {});
+        s.room.seen.tracking = HeadsetTracking::Itself;
+    }),
+    pointed("setup-2-space", Panel::Main, |s| set_up(s, Stage::Space, |_| {}), "kind-room"),
+    shot("setup-2-chosen", Panel::Main, |s| set_up(s, Stage::Space, |w| w.choose(SpaceKind::Stationary))),
+    shot("setup-3-floor", Panel::Main, |s| {
+        set_up(s, Stage::Floor, |_| {});
+        s.room.floor = Floor::Measuring(0.55);
+        s.room.heights = vec![0.0, 0.98];
+    }),
+    shot("setup-3-headset", Panel::Main, |s| {
+        set_up(s, Stage::Floor, |_| {});
+        s.room.floor = Floor::LayDown(11);
+        s.room.seen.controllers = 0;
+        s.room.heights.clear();
+    }),
+    shot("setup-3-headset-unsure", Panel::Main, |s| {
+        set_up(s, Stage::Floor, |_| {});
+        let question = "The headset lay only 0.85 m (2.8 ft) below where you wore it. Was it on the floor, and not on a table?";
+        s.room.floor = Floor::UnsureHeadset(0.7, question.into());
+        s.room.heights.clear();
+    }),
+    shot("setup-3-unsure", Panel::Main, |s| {
+        set_up(s, Stage::Floor, |_| {});
+        s.room.floor = Floor::Unsure(on_a_desk());
+        s.room.heights = vec![0.75, 0.98];
+    }),
+    shot("setup-3-failed", Panel::Main, |s| {
+        set_up(s, Stage::Floor, |_| {});
+        s.room.setup.as_mut().unwrap().floor_height = Some(0.0);
+        s.room.wizard = Some(at(s, Stage::Floor));
+        s.room.floor = Floor::Failed(openvrx_room_setup::FloorFlaw::TooHigh(0.6).advice());
+    }),
+    shot("setup-3-found", Panel::Main, |s| {
+        set_up(s, Stage::Floor, |w| w.set_floor(0.0, CalibrationQuality::Good));
+        s.room.heights = vec![0.0, 0.98];
+    }),
+    shot("setup-4-begin", Panel::Main, |s| {
+        set_up(s, Stage::Area, |_| {});
+        with_camera(s);
+    }),
+    shot("setup-4-drawing", Panel::Main, |s| set_up(s, Stage::Area, |w| draw(w, &[(1.6, 1.4), (-1.7, 1.3), (-1.8, -1.2), (0.6, -1.3)]))),
+    shot("setup-4-crossed", Panel::Main, |s| {
+        set_up(s, Stage::Area, |w| draw(w, &[(1.6, 0.4), (-1.0, 0.4), (-1.0, 1.6), (0.4, 1.6), (0.4, -1.0)]));
+    }),
+    shot("setup-4-small", Panel::Main, |s| {
+        set_up(s, Stage::Area, |w| draw(w, &[(0.4, 1.4), (1.6, 1.4), (1.6, 1.9), (0.4, 1.9), (0.4, 1.42)]));
+        with_camera(s);
+    }),
+    shot("setup-4-corners", Panel::Main, |s| {
+        set_up(s, Stage::Area, |w| mark(w, &[(-1.7, -1.2), (1.5, -1.3)]));
+        s.room.pointed = Some(Vec2::new(1.4, 1.1));
+    }),
+    shot("setup-4-size", Panel::Main, |s| set_up(s, Stage::Area, |w| w.use_method(Method::Size))),
+    shot("setup-4-spot", Panel::Main, |s| set_up(s, Stage::Area, |w| w.choose(SpaceKind::Stationary))),
+    shot("setup-4-spot-fixed", Panel::Main, |s| {
+        set_up(s, Stage::Area, |w| {
+            w.choose(SpaceKind::Stationary);
+            w.fix();
+        });
+    }),
+    shot("setup-4-size-fixed", Panel::Main, |s| {
+        set_up(s, Stage::Area, |w| {
+            w.use_method(Method::Size);
+            w.fix();
+        });
+    }),
+    shot("setup-4-again", Panel::Main, |s| {
+        s.page = Page::Room;
+        let room = s.room.setup.as_ref().expect("the sample has a room");
+        s.room.wizard = Some(Wizard::edge_again(room));
+    }),
+    shot("setup-4-lost", Panel::Main, |s| {
+        set_up(s, Stage::Area, |w| draw(w, &[(1.6, 1.4), (-1.7, 1.3), (-1.8, -1.2)]));
+        (s.room.seen.head, s.room.seen.controllers) = (None, 0);
+        s.room.hands.clear();
+    }),
+    shot("setup-5-check", Panel::Main, |s| {
+        set_up(s, Stage::Area, |w| draw(w, &[(1.6, 1.4), (-1.7, 1.3), (-1.8, -1.2), (0.6, -1.3), (0.6, 0.1), (1.6, 0.1), (1.6, 1.35)]));
+        go_on(s);
+    }),
+    shot("setup-5-small", Panel::Main, |s| {
+        set_up(s, Stage::Area, |w| {
+            w.use_method(Method::Size);
+            w.set_size(Vec2::new(1.8, 1.2));
+        });
+        go_on(s);
+    }),
+    shot("setup-5-spot", Panel::Main, |s| {
+        set_up(s, Stage::Area, |w| w.choose(SpaceKind::Stationary));
+        go_on(s);
+    }),
+    shot("setup-6-done", Panel::Main, |s| {
+        set_up(s, Stage::Area, |w| w.choose(SpaceKind::Stationary));
+        go_on(s);
+        let saved = s.room.setup.clone().unwrap_or_default();
+        s.room.setup = s.room.wizard.as_mut().and_then(|wizard| wizard.finish(&saved));
+    }),
+    shot("setup-6-done-off", Panel::Main, |s| {
+        set_up(s, Stage::Area, |w| w.choose(SpaceKind::Stationary));
+        go_on(s);
+        let saved = s.room.setup.clone().unwrap_or_default();
+        s.room.setup = s.room.wizard.as_mut().and_then(|wizard| wizard.finish(&saved));
+        s.config.boundary.enabled = false;
+    }),
+    shot("setup-6-done-never", Panel::Main, |s| {
+        set_up(s, Stage::Area, |w| w.choose(SpaceKind::Stationary));
+        go_on(s);
+        let saved = s.room.setup.clone().unwrap_or_default();
+        s.room.setup = s.room.wizard.as_mut().and_then(|wizard| wizard.finish(&saved));
+        (s.config.boundary.headset, s.config.boundary.controllers) = (false, false);
     }),
     pointed("settings-video", Panel::Main, |s| section(s, Section::Video), "section:3"),
     shot("settings-dashboard", Panel::Main, |s| section(s, Section::Dashboard)),
@@ -168,6 +287,16 @@ const SHOTS: &[Shot] = &[
     down("settings-surroundings-colors", |s| section(s, Section::Surroundings), 400.0),
     down("settings-boundary-more", |s| section(s, Section::Boundary), 500.0),
     down("settings-boundary-floor", |s| section(s, Section::Boundary), 1000.0),
+    down("settings-boundary-warning", |s| section(s, Section::Boundary), 1500.0),
+    down("settings-boundary-advanced", advanced_boundary, 330.0),
+    shot("settings-boundary-floor-only", Panel::Main, |s| {
+        section(s, Section::Boundary);
+        s.config.boundary.style = openvrx_config::BoundaryStyle::Floor;
+    }),
+    shot("settings-boundary-never", Panel::Main, |s| {
+        section(s, Section::Boundary);
+        (s.config.boundary.headset, s.config.boundary.controllers, s.config.boundary.floor_outline) = (false, false, true);
+    }),
     down("settings-devices-power", |s| section(s, Section::Devices), 420.0),
     down("settings-devices-models", |s| section(s, Section::Devices), 1000.0),
     shot("settings-camera", Panel::Main, |s| section(s, Section::Camera)),
@@ -359,17 +488,60 @@ impl Image {
     }
 }
 
-/// The room page while the boundary is being drawn along these corners.
-fn draw_boundary(state: &mut State, corners: &[(f32, f32)]) {
-    let mut drawing = openvrx_room_setup::Drawing::default();
+/// A controller that lies too high for the floor.
+fn on_a_desk() -> Lying {
+    Lying { device: 1, place: Vec3::new(0.3, 0.75, 0.0), below_head: Some(0.86) }
+}
+
+/// The setup for walking around, on this page and with nothing done there.
+fn at(state: &State, stage: Stage) -> Wizard {
+    let mut wizard = Wizard::new(state.room.setup.as_ref().expect("the sample has a room"));
+    while wizard.stage() < stage {
+        match wizard.stage() {
+            Stage::Space => wizard.choose(SpaceKind::RoomScale),
+            Stage::Floor => wizard.set_floor(0.0, CalibrationQuality::Good),
+            _ => {}
+        }
+        assert!(wizard.next(&state.room.seen));
+    }
+    wizard
+}
+
+/// The setup of a room that has none, after somebody did something.
+fn set_up(state: &mut State, stage: Stage, act: fn(&mut Wizard)) {
+    state.page = Page::Room;
+    state.room.setup = Some(Default::default());
+    let mut wizard = at(state, stage);
+    wizard.follow(&state.room.seen);
+    act(&mut wizard);
+    wizard.follow(&state.room.seen);
+    state.room.wizard = Some(wizard);
+}
+
+fn go_on(state: &mut State) {
+    let seen = state.room.seen;
+    let wizard = state.room.wizard.as_mut().expect("it goes on");
+    assert!(wizard.next(&seen), "{:?}", wizard.obstacle(&seen));
+}
+
+/// Draw along these corners.
+fn draw(wizard: &mut Wizard, corners: &[(f32, f32)]) {
+    wizard.trigger(None, false);
     for pair in corners.windows(2) {
         let (from, to) = (Vec2::from(pair[0]), Vec2::from(pair[1]));
         (0..=40).for_each(|i| {
-            drawing.follow(Some(from.lerp(to, i as f32 / 40.0)), true);
+            wizard.trigger(Some(from.lerp(to, i as f32 / 40.0)), true);
         });
     }
-    state.page = Page::Room;
-    state.room.drawing = Some(drawing);
+}
+
+/// Mark these corners.
+fn mark(wizard: &mut Wizard, corners: &[(f32, f32)]) {
+    wizard.use_method(Method::Corners);
+    for corner in corners {
+        wizard.trigger(None, false);
+        wizard.trigger(Some(Vec2::from(*corner)), true);
+    }
 }
 
 /// The dashboard in a room, seen by somebody who has it open.

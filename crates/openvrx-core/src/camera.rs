@@ -12,7 +12,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use glam::Affine3A;
 
-use crate::display::Fov;
+mod lens;
+mod path;
+
+pub use lens::{Bend, Lens};
+
+use crate::pose::Pose;
 
 /// How the pictures of several cameras share one frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -62,8 +67,8 @@ impl FrameLayout {
 pub struct CameraInfo {
     /// How a frame holds the cameras' pictures.
     pub layout: FrameLayout,
-    /// What each camera sees, if the driver says.
-    pub fov: [Option<Fov>; 2],
+    /// What the lens of each camera does, if the driver says.
+    pub lens: [Option<Lens>; 2],
     /// Where each camera is on the headset, if the driver says: from the
     /// camera's space (x right, y up, looking along -z) to the head's.
     pub to_head: [Option<Affine3A>; 2],
@@ -81,6 +86,13 @@ pub struct CameraFrame {
     pub sequence: u32,
     /// When it arrived, on the shared clock, in nanoseconds.
     pub received_ns: u64,
+    /// When it was taken (the middle of its exposure and of its rows), as
+    /// well as that is known, on the same clock.
+    pub taken_ns: u64,
+    /// Where the head was when its first and its last row were taken; twice
+    /// the same for a camera that takes all of them at once, or doesn't tell.
+    /// `None` when the head's poses don't go back that far.
+    pub heads: Option<[Pose; 2]>,
 }
 
 /// Whether there are pictures, and why not.
@@ -127,7 +139,13 @@ struct Inner {
     request: StreamRequest,
     /// Why the headset has no camera, when that is known.
     absent: Option<String>,
+    /// Milliseconds from taking to lighting up, for each picture shown since
+    /// somebody asked.
+    lit: Vec<f32>,
 }
+
+/// So many pictures are remembered for [`CameraFeed::take_lit`].
+const MOST_LIT: usize = 8192;
 
 /// The pictures of the headset's camera and who wants them.
 #[derive(Default)]
@@ -139,6 +157,9 @@ pub struct CameraFeed {
     /// Others who want the pictures, such as a test in the settings.
     watchers: AtomicU32,
     inner: Mutex<Inner>,
+    /// Where the head was while pictures are wanted.  By itself, because the
+    /// headset's poses come up to a thousand times a second.
+    path: Mutex<path::HeadPath>,
 }
 
 impl std::fmt::Debug for CameraFeed {
@@ -206,6 +227,34 @@ impl CameraFeed {
         self.inner().frame.clone()
     }
 
+    /// For whoever has the headset's poses: the head is there at `at_ns` on
+    /// the shared clock.  Nothing is kept while nobody wants pictures.
+    pub fn head_moved(&self, at_ns: u64, pose: &Pose) {
+        if self.wanted() {
+            self.path.lock().unwrap_or_else(PoisonError::into_inner).record(at_ns, *pose);
+        }
+    }
+
+    /// Where the head was at a moment of the last half second.
+    pub fn head_at(&self, at_ns: u64) -> Option<Pose> {
+        self.path.lock().unwrap_or_else(PoisonError::into_inner).at(at_ns)
+    }
+
+    /// For the compositor: this picture lights up for the first time at
+    /// `lights_up_ns`.
+    pub fn lit(&self, frame: &CameraFrame, lights_up_ns: u64) {
+        let mut inner = self.inner();
+        if inner.lit.len() < MOST_LIT {
+            inner.lit.push(lights_up_ns.saturating_sub(frame.taken_ns) as f32 / 1e6);
+        }
+    }
+
+    /// For the driver host's log: milliseconds from taking to lighting up of
+    /// every picture shown since the last call.
+    pub fn take_lit(&self) -> Vec<f32> {
+        std::mem::take(&mut self.inner().lit)
+    }
+
     /// What is known about the cameras.
     pub fn info(&self) -> Option<CameraInfo> {
         self.inner().info.clone()
@@ -216,9 +265,11 @@ impl CameraFeed {
         self.inner().state.clone()
     }
 
-    /// For the driver host: a new picture.
-    pub fn publish(&self, frame: CameraFrame) {
-        self.inner().frame = Some(Arc::new(frame));
+    /// For the driver host: a new picture.  Returns it as others see it.
+    pub fn publish(&self, frame: CameraFrame) -> Arc<CameraFrame> {
+        let frame = Arc::new(frame);
+        self.inner().frame = Some(Arc::clone(&frame));
+        frame
     }
 
     /// For the driver host: how things are.  Without a stream the last
@@ -227,6 +278,10 @@ impl CameraFeed {
         let mut inner = self.inner();
         if !matches!(state, CameraState::Streaming { .. }) {
             inner.frame = None;
+        }
+        if state == CameraState::Idle {
+            // The headset may be put on somewhere else before the next start.
+            self.path.lock().unwrap_or_else(PoisonError::into_inner).clear();
         }
         inner.state = state;
     }
@@ -310,10 +365,31 @@ mod tests {
         feed.set_info(Some(CameraInfo::default()));
         assert_eq!(feed.state(), CameraState::Idle);
         feed.set_state(CameraState::Streaming { format: "RGB24".into(), rate: 30.0 });
-        feed.publish(CameraFrame { size: [1, 1], rgba: vec![0; 4], sequence: 1, received_ns: 0 });
+        feed.publish(CameraFrame { size: [1, 1], rgba: vec![0; 4], sequence: 1, received_ns: 0, taken_ns: 0, heads: None });
         assert!(feed.latest().is_some());
         feed.set_state(CameraState::Idle);
         assert!(feed.latest().is_none());
+    }
+
+    #[test]
+    fn the_head_is_followed_only_while_pictures_are_wanted() {
+        let feed = CameraFeed::default();
+        feed.head_moved(1000, &Pose::identity_valid());
+        assert_eq!(feed.head_at(1000), None, "nobody wants them");
+        feed.set_allowed(true, StreamRequest::default());
+        feed.set_shown(true);
+        feed.head_moved(1000, &Pose::identity_valid());
+        assert_eq!(feed.head_at(1000), Some(Pose::identity_valid()));
+        feed.set_state(CameraState::Idle);
+        assert_eq!(feed.head_at(1000), None, "an old path is forgotten");
+    }
+
+    #[test]
+    fn the_time_from_taking_to_light_is_told_once() {
+        let feed = CameraFeed::default();
+        let frame = CameraFrame { size: [1, 1], rgba: vec![0; 4], sequence: 1, received_ns: 0, taken_ns: 5_000_000, heads: None };
+        feed.lit(&frame, 45_000_000);
+        assert_eq!((feed.take_lit(), feed.take_lit()), (vec![40.0], vec![]));
     }
 
     #[test]

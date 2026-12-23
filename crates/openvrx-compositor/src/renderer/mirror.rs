@@ -190,7 +190,8 @@ impl View {
 
     /// Draw the picture it wants and send it on its way.
     pub fn draw(&mut self, painter: &Painter, canvas: &Canvas, request: MirrorRequest, now_ns: u64) -> Result<()> {
-        let size = [request.width.clamp(1, MIRROR_MAX_WIDTH as u32), request.height.clamp(1, MIRROR_MAX_HEIGHT as u32)];
+        let first = if request.view == MIRROR_RIGHT { 1 } else { 0 };
+        let size = supplied(request, canvas.eye(first).size);
         if self.ring.as_ref().is_none_or(|r| r.size != size) {
             // Pictures that are still on their way are for the old size.
             self.ring = None;
@@ -262,6 +263,21 @@ impl View {
     }
 }
 
+/// The size of the picture for a viewer, when an eye sees `image`.  It has the
+/// shape the viewer asked for, but no more pixels than there are: the viewer
+/// enlarges it as well as the card would, and every pixel has to come back
+/// from the card while a game needs it.
+fn supplied(request: MirrorRequest, image: [u32; 2]) -> [u32; 2] {
+    let wanted = [request.width.max(1) as f32, request.height.max(1) as f32];
+    let eyes = if matches!(request.view, MIRROR_LEFT | MIRROR_RIGHT) { 1.0 } else { 2.0 };
+    let into = [wanted[0] / eyes, wanted[1]];
+    let seen = cropped(image, into)[2] * image[0] as f32;
+    let room = (MIRROR_MAX_WIDTH as f32 / wanted[0]).min(MIRROR_MAX_HEIGHT as f32 / wanted[1]);
+    let scale = (seen / into[0]).min(room).min(1.0);
+    let side = |side: f32, most: usize| ((side * scale).round() as u32).clamp(1, most as u32);
+    [side(wanted[0], MIRROR_MAX_WIDTH), side(wanted[1], MIRROR_MAX_HEIGHT)]
+}
+
 /// The largest part from the middle of an image that fills a rectangle of
 /// another shape, as u, v, width and height.
 fn cropped(image: [u32; 2], into: [f32; 2]) -> [f32; 4] {
@@ -274,6 +290,17 @@ fn cropped(image: [u32; 2], into: [f32; 2]) -> [f32; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_more_pixels_come_back_than_there_are() {
+        let ask = |view, width, height| supplied(MirrorRequest { view, width, height, fps: 45 }, [1512, 1680]);
+        // A maximized window shows the middle of the eye.
+        assert_eq!(ask(MIRROR_RIGHT, 1920, 1080), [1512, 851]);
+        assert_eq!(ask(MIRROR_LEFT, 800, 600), [800, 600], "a small one gets what it shows");
+        assert_eq!(ask(MIRROR_LEFT, 1000, 5000), [240, 1200], "the shared memory has no more room, and the shape stays");
+        assert_eq!(ask(0, 1920, 1080), [1920, 1080], "side by side both fit");
+        assert_eq!(supplied(MirrorRequest { view: MIRROR_LEFT, width: 0, height: 0, fps: 45 }, [0, 0]), [1, 1]);
+    }
 
     #[test]
     fn the_middle_is_kept_when_the_shape_differs() {

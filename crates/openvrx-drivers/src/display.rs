@@ -6,14 +6,15 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use openvrx_core::device::DeviceClass;
 use openvrx_core::display::{
-    DisplayGeometry, DistortionGrid, DistortionPoint, EdidId, EyeGeometry, Fov, HeadsetDisplay, HeadsetOutput, PixelRect,
-    StreamCompression,
+    photon_delay_secs, DisplayGeometry, DistortionGrid, DistortionPoint, EdidId, EyeGeometry, Fov, HeadsetDisplay, HeadsetOutput,
+    PixelRect, StreamCompression,
 };
-use openvrx_core::properties::{id as prop, tag, PropertyStore};
+use openvrx_core::properties::{id as prop, tag, PropertyStore, PropertyValue};
 use openvrx_core::time::Timestamp;
 
 use crate::device::{display_modes, DriverDevice};
 use crate::driver::{Driver, Run, Shared};
+use crate::gaps;
 use crate::openvr::driver_side::{call, DIRECT_MODE, DISPLAY, VIRTUAL_DISPLAY};
 use crate::openvr::types::Matrix34;
 use crate::openvr::{DirectModeVtable, DisplayVtable, DistortionCoordinates, Pointer, ServerDeviceVtable, VirtualDisplayVtable};
@@ -23,8 +24,9 @@ use crate::sync::{lock, read, write};
 /// Cells across and down in which a lens is sampled, unless the driver asks
 /// for another number.
 const LENS_CELLS: i32 = 64;
-/// `Prop_Hmd_EnableParallelRenderCameras_Bool`: the eyes look straight ahead,
-/// however much the panels are canted.
+/// `Prop_Hmd_EnableParallelRenderCameras_Bool`: programs draw as if the eyes
+/// looked straight ahead, however much the panels are canted.  SteamVR's
+/// driver sets it for the Valve Index.
 const PARALLEL_CAMERAS: u32 = 2094;
 /// `Prop_DSCVersion_Int32`, `Prop_DSCSliceCount_Int32` and
 /// `Prop_DSCBPPx16_Int32`: how the picture has to be compressed on the cable.
@@ -53,6 +55,7 @@ pub(crate) mod dirty {
     pub fn by_property(property: u32) -> u8 {
         match property {
             prop::SECONDS_FROM_VSYNC_TO_PHOTONS
+            | prop::SECONDS_FROM_PHOTONS_TO_VBLANK
             | prop::DISPLAY_FREQUENCY
             | prop::USER_IPD_METERS
             | prop::EDID_VENDOR_ID
@@ -65,6 +68,8 @@ pub(crate) mod dirty {
             | super::DSC_BITS_PER_PIXEL_X16 => GEOMETRY,
             prop::DISTORTION_MESH_RESOLUTION => LENSES,
             first if first == prop::DISPLAY_HIDDEN_AREA_START || first == prop::DISPLAY_HIDDEN_AREA_START + 1 => GEOMETRY,
+            // A driver may learn only later which card it works with.
+            prop::GRAPHICS_ADAPTER_LUID => OUTPUT,
             _ => 0,
         }
     }
@@ -102,18 +107,28 @@ pub(crate) struct Overrides {
 #[derive(Default)]
 pub(crate) struct Screen {
     /// What changed since the drivers' thread last looked; see [`dirty`].
-    changed: AtomicU8,
+    changed: Arc<AtomicU8>,
     overrides: Mutex<Overrides>,
     parts: OnceLock<Parts>,
     /// Only the drivers' thread uses these.
     lenses: Mutex<Option<[DistortionGrid; 2]>>,
     published: Mutex<Option<Arc<DriverDisplay>>>,
+    /// The refresh rate without a choice of the user's: the one the driver
+    /// named, or the one OpenVRX picks for a driver that names none.  And the
+    /// one that was written in its place.
+    named_hz: Mutex<Option<(f32, f32)>>,
 }
 
 impl Screen {
     /// Have the drivers' thread look again.
     pub fn look_again(&self, what: u8) {
         self.changed.fetch_or(what, Ordering::AcqRel);
+    }
+
+    /// OpenVRX has written the refresh rate `written` for a driver that names
+    /// none; without the user's choice it would have been `own`.
+    pub fn rate_chosen(&self, own: f32, written: f32) {
+        *lock(&self.named_hz) = Some((own, written));
     }
 
     /// Change what the driver laid down for its display.
@@ -149,6 +164,19 @@ struct DriverDisplay {
     geometry: RwLock<Arc<DisplayGeometry>>,
     output: RwLock<HeadsetOutput>,
     last_vsync: Arc<AtomicU64>,
+    /// The graphics card the driver asks for; 0 when it doesn't.
+    card: AtomicU64,
+    /// What the compositor found out about the panel when it opened it, until
+    /// the drivers' thread takes it.
+    running: Mutex<Option<Running>>,
+    /// That of the [`Screen`].
+    changed: Arc<AtomicU8>,
+}
+
+/// How fast a panel refreshes, and how fast it could.
+struct Running {
+    hz: f32,
+    rates: Vec<f32>,
 }
 
 impl HeadsetDisplay for DriverDisplay {
@@ -165,6 +193,35 @@ impl HeadsetDisplay for DriverDisplay {
             0 => None,
             at => Some(Timestamp::from_ns(at)),
         }
+    }
+
+    fn graphics_card(&self) -> Option<u64> {
+        Some(self.card.load(Ordering::Acquire)).filter(|luid| *luid != 0)
+    }
+
+    fn runs_at(&self, hz: f32, rates: &[f32]) {
+        *lock(&self.running) = Some(Running { hz, rates: rates.to_vec() });
+        self.changed.fetch_or(dirty::GEOMETRY, Ordering::AcqRel);
+    }
+}
+
+/// Write down what the panel really does, as SteamVR's compositor does.
+/// Many drivers name one rate and leave the choice to the compositor: that
+/// for the Valve Index always says the same one.
+fn note_running(run: &Run, device: &DriverDevice, running: Running) {
+    let now = device.entry.properties();
+    let events = run.context.events();
+    let named = now.float(prop::DISPLAY_FREQUENCY);
+    if running.hz.is_finite() && running.hz > 0.0 && named != Some(running.hz) {
+        let mut kept = lock(&device.screen.named_hz);
+        let own = kept.filter(|(_, written)| named == Some(*written)).map_or(named, |(own, _)| Some(own));
+        *kept = own.map(|own| (own, running.hz));
+        drop(kept);
+        device.entry.set_property(prop::DISPLAY_FREQUENCY, PropertyValue::float(running.hz), events);
+    }
+    let known = now.get(prop::DISPLAY_AVAILABLE_FRAME_RATES).and_then(PropertyValue::as_floats);
+    if !running.rates.is_empty() && known.as_ref() != Some(&running.rates) {
+        device.entry.set_property(prop::DISPLAY_AVAILABLE_FRAME_RATES, PropertyValue::floats(&running.rates), events);
     }
 }
 
@@ -184,6 +241,10 @@ pub(crate) fn refresh(shared: &Shared, driver: &Driver, run: &Run, device: &Driv
         return;
     };
 
+    let running = lock(&screen.published).as_ref().and_then(|published| lock(&published.running).take());
+    if let Some(running) = running {
+        note_running(run, device, running);
+    }
     let properties = device.entry.properties();
     let overrides = *lock(&screen.overrides);
     let ipd_offset = shared.settings.float("steamvr", "ipdOffset").filter(|offset| offset.is_finite()).unwrap_or(0.0);
@@ -194,6 +255,13 @@ pub(crate) fn refresh(shared: &Shared, driver: &Driver, run: &Run, device: &Driv
     let lenses = known.unwrap_or_else(|| unsafe { sample_lenses(driver, display, &properties) });
     // SAFETY: as above.
     let mut geometry = unsafe { read_geometry(display, &properties, &overrides, ipd, &lenses) };
+    geometry.wanted_hz = shared.settings.float("steamvr", "preferredRefreshRate").filter(|hz| hz.is_finite() && *hz > 0.0);
+    if geometry.wanted_hz.is_none() {
+        // The panel's own rate stands where the driver's was.  Without this
+        // the one the user chose last would stay for good.
+        let named = lock(&screen.named_hz).filter(|(_, written)| *written == geometry.refresh_hz);
+        geometry.wanted_hz = named.map(|(own, _)| own);
+    }
     if geometry.edid.is_none() {
         geometry.edid = panel_found(shared, properties.string(prop::SERIAL_NUMBER));
     }
@@ -215,11 +283,22 @@ pub(crate) fn refresh(shared: &Shared, driver: &Driver, run: &Run, device: &Driv
     if is_new {
         tell_geometry(properties.string(prop::SERIAL_NUMBER).unwrap_or_default(), &geometry, &overrides);
     }
+    let card_of = |properties: &PropertyStore| properties.uint64(prop::GRAPHICS_ADAPTER_LUID).filter(|luid| *luid != 0);
+    let find_output = || {
+        let (output, redirect) = output(shared, run, parts);
+        // Who takes the picture over knows which card it has to be on.
+        let card = redirect.and_then(|redirect| redirect.entry.with_properties(card_of)).or_else(|| card_of(&properties));
+        (output, card.unwrap_or(0))
+    };
     let Some(published) = published else {
+        let (output, card) = find_output();
         let display = Arc::new(DriverDisplay {
             geometry: RwLock::new(Arc::new(geometry)),
-            output: RwLock::new(output(shared, run, parts)),
+            output: RwLock::new(output),
             last_vsync: Arc::clone(&shared.last_vsync),
+            card: AtomicU64::new(card),
+            running: Mutex::default(),
+            changed: Arc::clone(&screen.changed),
         });
         *lock(&screen.published) = Some(Arc::clone(&display));
         device.entry.publish_display(Some(display), bus);
@@ -231,8 +310,10 @@ pub(crate) fn refresh(shared: &Shared, driver: &Driver, run: &Run, device: &Driv
         news = true;
     }
     if changed & (dirty::OUTPUT | dirty::TEXTURES) != 0 {
+        let (output, card) = find_output();
+        published.card.store(card, Ordering::Release);
         // A new object tells the compositor that its textures are gone.
-        *write(&published.output) = output(shared, run, parts);
+        *write(&published.output) = output;
         news = true;
     }
     if news {
@@ -267,7 +348,10 @@ fn tell_geometry(serial: &str, geometry: &DisplayGeometry, overrides: &Overrides
             eye_at = format!("{:.4},{:.4},{:.4} m, turned {turned:.2}°", m[0][3], m[1][3], m[2][3]),
             lens = format!("middle {} left {} right {} top {} bottom {}", lens(0.5, 0.5), lens(0.0, 0.5), lens(1.0, 0.5), lens(0.5, 0.0), lens(0.5, 1.0)),
             draw = format!("{}x{}", geometry.recommended_size[0], geometry.recommended_size[1]),
+            cameras = if geometry.straight_cameras { "straight ahead" } else { "as the eyes" },
             hz = geometry.refresh_hz,
+            wanted_hz = geometry.wanted_hz,
+            photons = format!("{:.1} ms after a refresh", geometry.vsync_to_photons_secs * 1000.0),
             "the headset's display, as its driver describes it"
         );
     }
@@ -305,13 +389,14 @@ pub(crate) fn withdraw(run: &Run, device: &DriverDevice) {
     }
 }
 
-/// How pictures get to the panel.
-fn output(shared: &Shared, run: &Run, parts: &Parts) -> HeadsetOutput {
+/// How pictures get to the panel, and the device that takes them over from
+/// the headset, if one does.
+fn output(shared: &Shared, run: &Run, parts: &Parts) -> (HeadsetOutput, Option<Arc<DriverDevice>>) {
     if let Some((object, _, version)) = parts.direct_mode {
-        return HeadsetOutput::DriverDirect(Arc::new(DirectMode { object, version, gate: Arc::clone(&run.gate) }));
+        return (HeadsetOutput::DriverDirect(Arc::new(DirectMode { object, version, gate: Arc::clone(&run.gate) })), None);
     }
     if let Some(object) = parts.virtual_display {
-        return HeadsetOutput::Virtual(Arc::new(VirtualScreen { object, gate: Arc::clone(&run.gate) }));
+        return (HeadsetOutput::Virtual(Arc::new(VirtualScreen { object, gate: Arc::clone(&run.gate) })), None);
     }
     // Another driver may take over the picture, as wireless adapters do.
     for driver in &shared.drivers {
@@ -320,11 +405,12 @@ fn output(shared: &Shared, run: &Run, parts: &Parts) -> HeadsetOutput {
         };
         for device in run.devices().iter().filter(|device| device.class == DeviceClass::DisplayRedirect && device.active()) {
             if let Some(object) = device.screen.parts.get().and_then(|parts| parts.virtual_display) {
-                return HeadsetOutput::Virtual(Arc::new(VirtualScreen { object, gate: Arc::clone(&run.gate) }));
+                let screen = VirtualScreen { object, gate: Arc::clone(&run.gate) };
+                return (HeadsetOutput::Virtual(Arc::new(screen)), Some(Arc::clone(device)));
             }
         }
     }
-    HeadsetOutput::Display
+    (HeadsetOutput::Display, None)
 }
 
 /// Sample both lenses.
@@ -352,7 +438,13 @@ unsafe fn sample_lenses(driver: &Driver, display: Pointer<DisplayVtable>, proper
     if unusable > 0 {
         driver.complain("ComputeDistortion", || format!("{unusable} points of the lens correction aren't numbers; they stay black"));
     }
-    lenses
+    lenses.map(|lens| {
+        if !gaps::is_blank(&lens) {
+            return lens;
+        }
+        driver.complain("the lens correction", || "it is the same everywhere, so the picture is shown without one".to_owned());
+        DistortionGrid::identity()
+    })
 }
 
 /// Ask a display for everything about it.
@@ -394,6 +486,7 @@ unsafe fn read_geometry(
             hidden_area: hidden_area(properties, eye as u32),
         }
     });
+    let refresh_hz = properties.float(prop::DISPLAY_FREQUENCY).unwrap_or(0.0);
     let edid = |property| properties.int32(property).map(|number| number as u16).filter(|number| *number != 0);
     DisplayGeometry {
         window,
@@ -404,10 +497,16 @@ unsafe fn read_geometry(
         real: call!(display, is_display_real_display) != 0,
         recommended_size,
         eyes,
-        refresh_hz: properties.float(prop::DISPLAY_FREQUENCY).unwrap_or(0.0),
-        vsync_to_photons_secs: properties.float(prop::SECONDS_FROM_VSYNC_TO_PHOTONS).filter(|t| t.is_finite()).unwrap_or(0.0),
+        refresh_hz,
+        wanted_hz: None,
+        vsync_to_photons_secs: photon_delay_secs(
+            properties.float(prop::SECONDS_FROM_VSYNC_TO_PHOTONS),
+            properties.float(prop::SECONDS_FROM_PHOTONS_TO_VBLANK),
+            refresh_hz,
+        ),
         edid: edid(prop::EDID_VENDOR_ID).zip(edid(prop::EDID_PRODUCT_ID)).map(|(vendor, product)| EdidId { vendor, product }),
         dsc: stream_compression(properties),
+        straight_cameras: properties.bool(PARALLEL_CAMERAS) == Some(true),
     }
 }
 
@@ -447,9 +546,6 @@ fn eyes_of_the_headset(properties: &PropertyStore, overrides: &Overrides, ipd_of
     let at = |x: f32, y: f32, z: f32| [[1.0, 0.0, 0.0, x], [0.0, 1.0, 0.0, y], [0.0, 0.0, 1.0, z]];
     let finite = |m: &Matrix34| m.iter().flatten().all(|value| value.is_finite());
     if let Some(eyes) = overrides.eye_to_head.filter(|eyes| eyes.iter().all(finite)) {
-        if properties.bool(PARALLEL_CAMERAS) == Some(true) {
-            return eyes.map(|m| at(m[0][3], m[1][3], m[2][3]));
-        }
         return eyes;
     }
     let number = |property| properties.float(property).filter(|value| value.is_finite()).unwrap_or(0.0);
@@ -518,8 +614,7 @@ mod tests {
         let overrides = Overrides { eye_to_head: Some([TURNED; 2]), ..Overrides::default() };
         assert_eq!(eye_positions(&properties, &overrides, offset(0.5)), [TURNED; 2]);
         properties.set(PARALLEL_CAMERAS, PropertyValue::bool(true));
-        let eyes = eye_positions(&properties, &overrides, offset(0.5));
-        assert_eq!(eyes[0], [[1.0, 0.0, 0.0, -0.04], [0.0, 1.0, 0.0, 0.01], [0.0, 0.0, 1.0, 0.02]]);
+        assert_eq!(eye_positions(&properties, &overrides, offset(0.5)), [TURNED; 2], "the panels stay turned whatever programs draw with");
         let nonsense = Overrides { eye_to_head: Some([[[f32::NAN; 4]; 3]; 2]), ..Overrides::default() };
         assert_eq!(eye_positions(&properties, &nonsense, offset(0.0))[1][0][3], 0.032, "it can't be used");
     }

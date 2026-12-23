@@ -128,6 +128,8 @@ mod tests {
             vsync_to_photons_secs: 0.011,
             edid: None,
             dsc: None,
+            straight_cameras: false,
+            wanted_hz: None,
         };
         assert_eq!(viewport(&geometry, 1, [2160, 1200]), [1080.0, 0.0, 1080.0, 1200.0]);
         assert_eq!(viewport(&geometry, 1, [1080, 600]), [540.0, 0.0, 540.0, 600.0]);

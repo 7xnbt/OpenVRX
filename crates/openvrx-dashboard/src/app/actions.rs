@@ -10,7 +10,7 @@ use openvrx_room_setup::{RoomSetup, TOO_CLOSE_TO_CENTER};
 
 use super::{typing, App};
 use crate::placement::heading_of;
-use crate::state::{Action, AfterFloor, Direction, Edit, Page, Popover, SoundChange, Starting};
+use crate::state::{Action, Direction, Edit, Page, Popover, SoundChange, Starting};
 use crate::worker::Order;
 
 /// Pages that are remembered to go back to.
@@ -74,10 +74,9 @@ impl App {
             Action::Identify(device) => self.worker.order(Order::Identify(device)),
             Action::TurnOff(device) => self.worker.order(Order::TurnOff(device)),
             Action::ShowCamera(visible) => self.worker.order(Order::ShowCamera(visible)),
-            Action::MeasureFloor(start) => self.measure_floor(start, None),
+            Action::MeasureFloor(start) => self.measure_floor(start),
             Action::ConfirmFloor => self.confirm_floor(),
-            Action::StandingOnly(start) => self.measure_floor(start, Some(AfterFloor::StandingOnly)),
-            Action::DrawRoom(step) => self.draw_room(step),
+            Action::SetUpRoom(step) => self.set_up_room(step),
             Action::TurnFront => {
                 let Some(head) = self.view.head else {
                     self.state.problem = Some("The headset isn't tracked at the moment, so nobody knows where you look.".into());

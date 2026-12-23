@@ -65,6 +65,8 @@ pub enum Command {
     /// floor that was just measured or on the room's, and whether something
     /// is wrong with it; without points it is over.
     DrawRoom(Vec<[f32; 2]>, Option<f32>, bool),
+    /// Whether the room is being set up here.
+    SetUpRoom(openvrx_room_setup::Told),
     /// Make a device available to applications or not.
     SetActivated(u32, bool),
     /// Ask providers to rescan.
@@ -87,6 +89,13 @@ pub enum Command {
     ListApplications,
     /// Start a VR application.
     Launch {
+        /// Its key.
+        key: String,
+        /// Its name, for what the user is told.
+        name: String,
+    },
+    /// Take back the start of a VR application.
+    CancelLaunch {
         /// Its key.
         key: String,
         /// Its name, for what the user is told.
@@ -180,6 +189,7 @@ pub enum Task {
     StopRuntime,
     ResetSeated,
     Launch(String),
+    CancelLaunch(String),
     AddApplication(String),
     RemoveApplication(String),
     AutoLaunch(String),
@@ -209,6 +219,7 @@ impl std::fmt::Display for Task {
             Task::StopRuntime => f.write_str("stop the runtime"),
             Task::ResetSeated => f.write_str("reset the seated position"),
             Task::Launch(name) => write!(f, "start {name}"),
+            Task::CancelLaunch(name) => write!(f, "take back the start of {name}"),
             Task::AddApplication(file) => write!(f, "add {file}"),
             Task::RemoveApplication(name) => write!(f, "remove {name}"),
             Task::AutoLaunch(name) => write!(f, "change when {name} starts"),
@@ -248,8 +259,8 @@ pub enum Update {
     Info(Box<RuntimeInfo>),
     /// Runtime configuration TOML.
     Config(String),
-    /// Room setup TOML.
-    Room(String),
+    /// Room setup TOML, who sets it up, and where it belongs.
+    Room(String, openvrx_ipc::room::RoomStatus),
     /// A runtime event.
     Event(RuntimeEvent),
     /// The benchmark suite started.

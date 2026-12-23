@@ -7,11 +7,13 @@ use std::sync::{Arc, Mutex};
 use openvrx_core::device::{BatteryStatus, DeviceAppearance, DeviceClass, DeviceDescriptor, DeviceId, DisplayMode, Handedness};
 use openvrx_core::properties::{id as prop, PropertyStore, PropertyValue};
 use openvrx_core::registry::DeviceEntry;
+use openvrx_core::time::SystemClock;
 use openvrx_core::Pose;
 
-use crate::camera::Camera;
+use crate::camera::{self, Camera, Learned};
 use crate::display::{dirty, Screen};
 use crate::driver::{Driver, Run, Shared};
+use crate::gaps;
 use crate::openvr::driver_side::{call, CameraVtable, CAMERA};
 use crate::openvr::numbers::{class, container, init_error_text};
 use crate::openvr::{DriverPose, Pointer, ServerDeviceVtable};
@@ -92,6 +94,10 @@ impl DriverDevice {
         // Dropped as an outlier: the device stays where it was.
         let Some(pose) = shared.filters.apply(self.id, self.class, pose, now) else { return };
         if state == ACTIVE {
+            if self.class == DeviceClass::HeadMountedDisplay {
+                // The pictures of its camera belong where the head was.
+                run.context.registry().camera().head_moved(SystemClock::new().to_shared_ns(pose.timestamp), &pose);
+            }
             self.entry.publish_pose(pose, now, bus);
         } else {
             *early = Some(pose);
@@ -245,17 +251,20 @@ pub(crate) fn activate(shared: &Shared, driver: &Driver, run: &Run, device: &Arc
     has(prop::HAS_CAMERA_COMPONENT, false);
     let interfaces = parts.names();
     device.entry.update_descriptor(|descriptor| descriptor.interfaces = interfaces);
+    // Programs learn of the device next, and some look at its kind just then.
+    // A tracker's role is looked at as well, also if its driver gave no kind.
+    shared.roles.settle(shared, run, &device.entry, device.index);
     device.set_active(run);
     match device.class {
         DeviceClass::HeadMountedDisplay => {
             choose_refresh_rate(shared, run, device);
             device.screen.look_again(dirty::ALL);
-            start_camera(run, device);
+            start_camera(shared, run, device);
             remember_headset(shared, device);
         }
         // It shows the picture of the headset, which has to learn of it.
         DeviceClass::DisplayRedirect => look_again_at_headset(shared, dirty::OUTPUT),
-        // Its role may be known by now, also if its driver gave no kind.
+        // The user may have chosen another role just before it was in use.
         DeviceClass::GenericTracker => shared.roles.apply(shared, run, &device.entry, device.index),
         _ => {}
     }
@@ -263,7 +272,7 @@ pub(crate) fn activate(shared: &Shared, driver: &Driver, run: &Run, device: &Arc
 
 /// Watch the headset's camera, if its driver has one.  Runs on the drivers'
 /// thread.
-fn start_camera(run: &Run, device: &DriverDevice) {
+fn start_camera(shared: &Shared, run: &Run, device: &DriverDevice) {
     // SAFETY: the device was just activated, so its object is alive, and no
     // lock is held.
     let component = unsafe { call!(device.object, get_component, CAMERA.as_ptr()) };
@@ -281,10 +290,21 @@ fn start_camera(run: &Run, device: &DriverDevice) {
             descriptor.interfaces.push(name);
         }
     });
-    let serial = device.entry.descriptor().serial;
+    let descriptor = device.entry.descriptor();
+    // Seconds from the arrival back to the picture, for cameras whose clock
+    // the driver doesn't know.  `lighthouse` has it for the Vive's.
+    let offset = shared.settings.float(&format!("driver_{}", descriptor.provider), "cameraFrameCaptureOffsetTime");
+    let on_its_way_ms = offset.map(|offset| f64::from(offset) * -1000.0).filter(|ms| (1.0..100.0).contains(ms));
+    // The pictures themselves may have told it better the last time.
+    let headset = format!("{} {}", descriptor.provider, descriptor.model);
+    let kept = camera::recall(&shared.settings, &headset);
+    let supposed = kept.unwrap_or(Learned { delay: on_its_way_ms.unwrap_or(camera::ON_ITS_WAY_MS), readout: 0.0 });
+    tracing::info!(headset, by_its_driver_ms = on_its_way_ms, ?kept, "how long the camera's pictures are supposed to be on their way");
+    let keep = camera::keeper(Arc::clone(&shared.settings), headset);
+    let serial = descriptor.serial;
     // SAFETY: the camera is stopped in `deactivate`, before the driver hears
     // that the device isn't used any more.
-    let camera = device.entry.with_properties(|properties| unsafe { Camera::start(component, feed, properties, serial) });
+    let camera = device.entry.with_properties(|properties| unsafe { Camera::start(component, feed, properties, serial, supposed, keep) });
     *lock(&device.camera) = Some(camera);
 }
 
@@ -328,13 +348,19 @@ fn no_camera(driver: &str) -> String {
 /// this property, as SteamVR does it.
 fn choose_refresh_rate(shared: &Shared, run: &Run, device: &DriverDevice) {
     let properties = device.entry.properties();
-    if properties.float(prop::DISPLAY_FREQUENCY).is_some_and(|rate| rate > 0.0) {
+    if gaps::refresh_rate(properties.float(prop::DISPLAY_FREQUENCY)).is_some() {
         return;
     }
-    let wanted = shared.settings.float("steamvr", "preferredRefreshRate").filter(|rate| *rate > 0.0).unwrap_or(90.0);
     let possible = properties.get(prop::DISPLAY_AVAILABLE_FRAME_RATES).and_then(PropertyValue::as_floats).unwrap_or_default();
-    let distance = |rate: &f32| (rate - wanted).abs();
-    let rate = possible.into_iter().filter(|rate| *rate > 0.0).min_by(|a, b| distance(a).total_cmp(&distance(b))).unwrap_or(wanted);
+    let nearest = |wanted: f32| {
+        let distance = |rate: &f32| (rate - wanted).abs();
+        let possible = possible.iter().filter_map(|rate| gaps::refresh_rate(Some(*rate)));
+        possible.min_by(|a, b| distance(a).total_cmp(&distance(b))).unwrap_or(wanted)
+    };
+    let own = nearest(gaps::USUAL_HZ);
+    let rate = gaps::refresh_rate(shared.settings.float("steamvr", "preferredRefreshRate")).map_or(own, nearest);
+    // The user may go back to no choice while the headset runs.
+    device.screen.rate_chosen(own, rate);
     tracing::info!(driver = %device.entry.descriptor().provider, rate, "the display's refresh rate was chosen for the driver");
     device.entry.set_property(prop::DISPLAY_FREQUENCY, PropertyValue::float(rate), run.context.events());
 }
@@ -381,8 +407,7 @@ pub(crate) fn property_changed(shared: &Shared, run: &Run, entry: &DeviceEntry, 
         | prop::FIRMWARE_VERSION
         | prop::RESOURCE_ROOT
         | prop::CONTROLLER_ROLE_HINT
-        | prop::NAMED_ICON_PATH_READY
-        | prop::NAMED_ICON_PATH_OFF => describe(entry),
+        | prop::NAMED_ICON_PATH_OFF..=prop::NAMED_ICON_PATH_STANDBY_ALERT => describe(entry),
         prop::DEVICE_PROVIDES_BATTERY_STATUS | prop::DEVICE_BATTERY_PERCENTAGE | prop::DEVICE_IS_CHARGING => {
             entry.publish_battery(entry.with_properties(battery));
         }
@@ -396,6 +421,10 @@ pub(crate) fn property_changed(shared: &Shared, run: &Run, entry: &DeviceEntry, 
     if again != 0 {
         if let Some((_, _, device)) = shared.device(index) {
             device.screen.look_again(again);
+            // It shows the picture of the headset, on the card it names.
+            if device.class == DeviceClass::DisplayRedirect && again & dirty::OUTPUT != 0 && device.active() {
+                look_again_at_headset(shared, dirty::OUTPUT);
+            }
         }
     }
 }
@@ -407,6 +436,7 @@ pub(crate) fn property_changed(shared: &Shared, run: &Run, entry: &DeviceEntry, 
 /// without a kind, so such a game doesn't follow the head.
 ///
 /// The driver's own kind stays: this is only for devices that have none.
+/// Those without a profile get one in [`crate::roles::TrackerRoles::settle`].
 /// The kind from the profile counts as the driver's own; a tracker's role
 /// stands in for either (see [`crate::roles`]).
 fn type_from_profile(shared: &Shared, run: &Run, entry: &DeviceEntry, index: u32) {
@@ -452,6 +482,20 @@ fn battery(properties: &PropertyStore) -> Option<BatteryStatus> {
     Some(BatteryStatus { level: level.map(|level| level.clamp(0.0, 1.0)), charging: properties.bool(prop::DEVICE_IS_CHARGING).unwrap_or(false) })
 }
 
+/// The properties with the files of a device's status icons, and their names
+/// in the tables of drivers.
+const STATUS_ICONS: [(u32, &str); 9] = [
+    (prop::NAMED_ICON_PATH_OFF, "Prop_NamedIconPathDeviceOff_String"),
+    (prop::NAMED_ICON_PATH_SEARCHING, "Prop_NamedIconPathDeviceSearching_String"),
+    (prop::NAMED_ICON_PATH_SEARCHING_ALERT, "Prop_NamedIconPathDeviceSearchingAlert_String"),
+    (prop::NAMED_ICON_PATH_READY, "Prop_NamedIconPathDeviceReady_String"),
+    (prop::NAMED_ICON_PATH_READY_ALERT, "Prop_NamedIconPathDeviceReadyAlert_String"),
+    (prop::NAMED_ICON_PATH_NOT_READY, "Prop_NamedIconPathDeviceNotReady_String"),
+    (prop::NAMED_ICON_PATH_STANDBY, "Prop_NamedIconPathDeviceStandby_String"),
+    (prop::NAMED_ICON_PATH_ALERT_LOW, "Prop_NamedIconPathDeviceAlertLow_String"),
+    (prop::NAMED_ICON_PATH_STANDBY_ALERT, "Prop_NamedIconPathDeviceStandbyAlert_String"),
+];
+
 /// Bring the descriptor in line with the properties.
 fn describe(entry: &DeviceEntry) {
     let properties = entry.properties();
@@ -481,6 +525,11 @@ fn describe(entry: &DeviceEntry) {
             render_model: text(prop::RENDER_MODEL_NAME),
             icon_driver: icon_driver.or_else(|| text(prop::RESOURCE_ROOT)).or_else(|| Some(descriptor.provider.clone())),
             icon_key: text(prop::MODEL_NUMBER),
+            // An empty one is none: it's how a driver says so in its table.
+            status_icons: STATUS_ICONS
+                .into_iter()
+                .filter_map(|(property, name)| Some((name.to_owned(), text(property).filter(|path| !path.trim().is_empty())?)))
+                .collect(),
         };
     });
 }

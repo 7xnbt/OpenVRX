@@ -144,7 +144,7 @@ pub fn assets(args: &[String]) -> Result<(), String> {
         let mut line = format!("  {:<22}", d.unwrap_or("(generic)"));
         let mut any = false;
         for kind in kinds {
-            let req = IconRequest { driver: d.map(str::to_owned), key: None, kind, state: IconState::Ready };
+            let req = IconRequest { driver: d.map(str::to_owned), key: None, kind, state: IconState::Ready, named: Vec::new() };
             let cell = match install.find_icon(&req) {
                 Some(src) if d.is_none() || src.origin != "steamvr" => {
                     any = true;

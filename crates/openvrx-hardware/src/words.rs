@@ -55,10 +55,12 @@ fn headset(name: &str, driver: &str, product: Option<&Product>, panel: &PanelSta
         PanelState::DirectMode { vendor } if picture == Picture::Driver => {
             fine(format!("The {name} is connected. Its driver shows the pictures itself, through {vendor}'s direct mode."))
         }
-        // Tried with a Dell Visor.
+        // Tried with a Dell Visor and an HTC Vive.
         PanelState::DirectMode { vendor } if vendor == "NVIDIA" => {
-            let tried = product.is_some_and(|product| product.slug == "wmr");
-            let otherwise = || format!("So far this has only been tried with a Dell Visor. If the {name} stays dark: {}", leave_direct_mode(marked));
+            let tried = product.is_some_and(|product| matches!(product.slug, "wmr" | "htc_vive"));
+            let otherwise = || {
+                format!("So far this has only been tried with an HTC Vive and a Dell Visor. If the {name} stays dark: {}", leave_direct_mode(marked))
+            };
             Explanation {
                 ready: true,
                 text: format!("The {name} is connected. OpenVRX draws on its display through NVIDIA's direct mode."),
@@ -104,8 +106,8 @@ fn leave_direct_mode(marked: Option<bool>) -> String {
         None => "If Windows shows the headset as an ordinary monitor after that, OpenVRX can use it.",
     };
     format!(
-        "In SteamVR open Settings, turn on \"Advanced Settings\", choose \"Developer\" and press \"Disable Direct Mode\" under \
-         \"Legacy Settings\". Then restart SteamVR once and close it. {then} \"Enable Direct Mode\" in the same place undoes this."
+        "Quit OpenVRX first, because SteamVR can't start while it is open. In SteamVR open Settings, turn on \"Advanced Settings\", choose \"Developer\" and press \"Disable Direct Mode\" under \
+         \"Legacy Settings\". Then restart SteamVR once, close it and open OpenVRX again. {then} \"Enable Direct Mode\" in the same place undoes this."
     )
 }
 
@@ -118,7 +120,9 @@ fn find_display(picture: Picture, marked: Option<bool>) -> String {
         }
         (_, Some(true)) => "On a graphics card that isn't NVIDIA's, OpenVRX can't see a display that SteamVR's direct mode hides.",
         _ => {
-            "On a graphics card that isn't NVIDIA's, SteamVR's direct mode can hide it too: turn that off in SteamVR, under Settings, \"Developer\"."
+            "On a graphics card that isn't NVIDIA's, SteamVR's direct mode can hide it too. To free it, quit OpenVRX, because SteamVR can't start \
+             while it is open. In SteamVR's Settings turn on \"Advanced Settings\", choose \"Developer\" and press \"Disable Direct Mode\". Then \
+             close SteamVR and open OpenVRX again."
         }
     };
     format!(
@@ -202,12 +206,16 @@ mod tests {
     }
 
     #[test]
-    fn a_vive_in_direct_mode_comes_with_the_way_out() {
+    fn a_vive_in_direct_mode_works_or_comes_with_the_way_out() {
         let told = explain(&HardwareItem { panel: nvidia(), ..item("htc_vive") });
-        assert!(told.ready);
+        assert!(told.ready && told.advice.is_none(), "{told:?}");
         assert!(told.text.contains("HTC Vive") && told.text.contains("NVIDIA"), "{}", told.text);
+        let told = explain(&HardwareItem { panel: PanelState::DirectMode { vendor: "Somebody".into() }, ..item("htc_vive") });
         let advice = told.advice.unwrap();
-        assert!(advice.contains("Disable Direct Mode") && advice.contains("should then be an ordinary monitor"), "{advice}");
+        assert!(!told.ready && advice.contains("Disable Direct Mode"), "{advice}");
+        // SteamVR can't start as long as OpenVRX runs.
+        assert!(advice.starts_with("Quit OpenVRX first") && advice.contains("open OpenVRX again"), "{advice}");
+        assert!(advice.contains("should then be an ordinary monitor"), "{advice}");
     }
 
     #[test]
@@ -219,7 +227,7 @@ mod tests {
             let advice = told.advice.unwrap();
             assert!(!told.ready && advice.contains("doesn't become an ordinary monitor") && advice.contains("Windows' own interface"), "{advice}");
             let lost = explain(&HardwareItem { panel: PanelState::Missing, ..item(slug) }).advice.unwrap();
-            assert!(lost.contains("power") && !lost.contains("turn that off"), "{lost}");
+            assert!(lost.contains("power") && !lost.contains("Disable Direct Mode"), "{lost}");
         }
         // Nobody has looked at the display of an Index.
         let advice = explain(&HardwareItem { panel: nvidia(), ..item("valve_index") }).advice.unwrap();
@@ -233,10 +241,12 @@ mod tests {
             assert!(told.ready, "{told:?}");
             // Its driver needs direct mode, so nobody should switch that off for it.
             let lost = explain(&HardwareItem { panel: PanelState::Missing, ..item(slug) }).advice.unwrap();
-            assert!(lost.contains("power") && !lost.contains("turn that off"), "{lost}");
+            assert!(lost.contains("power") && !lost.contains("Disable Direct Mode"), "{lost}");
         }
         let lost = explain(&HardwareItem { panel: PanelState::Missing, ..item("htc_vive") }).advice.unwrap();
-        assert!(lost.contains("turn that off"), "{lost}");
+        // The whole way: the page "Developer" is hidden without the first step.
+        let steps = ["quit OpenVRX", "Advanced Settings", "Developer", "Disable Direct Mode", "open OpenVRX again"].map(|step| lost.find(step));
+        assert!(steps.iter().all(Option::is_some) && steps.is_sorted(), "{lost}");
     }
 
     #[test]

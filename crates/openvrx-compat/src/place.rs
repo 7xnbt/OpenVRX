@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use openvrx_apps::{RuntimeFiles, PATH_FILE_VARIABLE};
+use openvrx_apps::{openvr_path_file, steam_game_folders, RuntimeFiles, PATH_FILE_VARIABLE};
 use openvrx_core::logging;
 use openvrx_ipc::protocol::{instance_suffix, INSTANCE_VARIABLE};
 
@@ -44,6 +44,65 @@ pub fn may_register() -> Result<(), String> {
         return Ok(());
     }
     Err(format!("{INSTANCE_VARIABLE} is set without {PATH_FILE_VARIABLE}, so the PC's OpenVR runtime stays as it is"))
+}
+
+/// Where SteamVR is on this PC.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SteamVrFolders {
+    /// The folders that have `bin\win64\vrserver.exe`.
+    pub installs: Vec<PathBuf>,
+    /// Other SteamVRs are none of this process' business: it is a test with a
+    /// file of OpenVR runtimes of its own ([`PATH_FILE_VARIABLE`]).
+    pub only_these: bool,
+}
+
+/// Find SteamVR: the registered OpenVR runtimes, and the usual folder in each
+/// of Steam's libraries.
+pub(crate) fn steamvr_folders() -> SteamVrFolders {
+    let only_these = std::env::var_os(PATH_FILE_VARIABLE).is_some_and(|file| !file.is_empty());
+    let mut candidates = registered_runtimes();
+    if !only_these {
+        candidates.extend(steam_game_folders().into_iter().map(|common| common.join("SteamVR")));
+    }
+    let mut installs: Vec<PathBuf> = Vec::new();
+    for folder in candidates {
+        let is_steamvr = folder.join("bin").join("win64").join("vrserver.exe").is_file();
+        if is_steamvr && !installs.iter().any(|known| same_folder(known, &folder)) {
+            installs.push(folder);
+        }
+    }
+    SteamVrFolders { installs, only_these }
+}
+
+/// Every runtime in the file of OpenVR runtimes.
+fn registered_runtimes() -> Vec<PathBuf> {
+    let Some(file) = openvr_path_file() else { return Vec::new() };
+    let text = match std::fs::read(&file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) => {
+            tracing::debug!(file = %file.display(), %error, "the registered OpenVR runtimes can't be read");
+            return Vec::new();
+        }
+    };
+    // SteamVR's files may have something behind the first value.
+    let first = serde_json::Deserializer::from_slice(&text).into_iter::<serde_json::Value>().next();
+    let Some(Ok(content)) = first else {
+        tracing::debug!(file = %file.display(), "the file of OpenVR runtimes can't be understood");
+        return Vec::new();
+    };
+    let runtimes = content.get("runtime").and_then(|runtimes| runtimes.as_array());
+    runtimes.into_iter().flatten().filter_map(|folder| folder.as_str()).map(PathBuf::from).collect()
+}
+
+/// Name of the lock for closing a SteamVR that shouldn't have started.
+pub(crate) fn closing_lock_name() -> String {
+    format!("Local\\OpenVRX-closes-SteamVR{}", instance_suffix())
+}
+
+/// Name of the mark that is set while the app is open.
+pub(crate) fn app_mark_name() -> String {
+    format!("Local\\OpenVRX-app-is-open{}", instance_suffix())
 }
 
 /// Name of the lock that the parts of one OpenVRX share.

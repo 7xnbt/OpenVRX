@@ -1,5 +1,5 @@
-//! The edge of the play area, the markers in its middle, and the play area's
-//! rectangle.
+//! The edge of the play area, the floor beside it, the markers in its middle,
+//! and the play area's rectangle.
 
 use glam::Vec2;
 use windows::core::Result;
@@ -9,13 +9,17 @@ use super::tools::{Depth, Mesh, Mix, Tools};
 use crate::gpu::Gpu;
 use crate::renderer::picture::{BoundaryLook, FloorLineKind, Walls, MAX_BOUNDARY_DEVICES};
 
+mod floor;
+
 /// Shorter edges than this can't be seen and have no direction.
 const SHORTEST: f32 = 0.005;
-/// Half the length of the arms of the cross in the middle, in metres.
-const CROSS: f32 = 0.15;
-/// The arrow that points to the front: where its shaft begins and ends, and
-/// how far its head reaches back and to the side, in metres.
-const ARROW: (f32, f32, f32) = (0.25, 0.65, 0.12);
+/// Half the length of the arms of the cross where a line begins, in metres.
+const START: f32 = 0.075;
+/// Half the size of the square that has the markers in it, in metres: the
+/// arrow ends 0.65 m from the middle, and lines have a width.
+const MARKERS: f32 = 0.85;
+/// The end of a line that meets no other one, in [`Corner::side`].
+const FREE: f32 = 100.0;
 
 /// `cbuffer Boundary` of `boundary.hlsl`.
 #[repr(C)]
@@ -24,13 +28,20 @@ struct Constants {
     wall_color: [f32; 4],
     floor_color: [f32; 4],
     post_color: [f32; 4],
+    warning: [f32; 4],
     form: [f32; 4],
     sizes: [f32; 4],
+    finish: [f32; 4],
     mode: [f32; 4],
     origin: [f32; 4],
-    half_area: [f32; 4],
+    ground: [f32; 4],
+    marks: [f32; 4],
     devices: [[f32; 4]; MAX_BOUNDARY_DEVICES],
+    touches: [[f32; 4]; MAX_BOUNDARY_DEVICES],
 }
+
+/// Eleven vectors and two for every device, as in the shader.
+const _: () = assert!(size_of::<Constants>() == (11 + 2 * MAX_BOUNDARY_DEVICES) * 16);
 
 /// What a draw call of `boundary.hlsl` draws: `mode.y`.
 #[derive(Clone, Copy)]
@@ -39,6 +50,7 @@ enum Pass {
     FloorLine = 1,
     Markers = 2,
     PlayArea = 3,
+    Floor = 4,
 }
 
 /// A corner of one of the rectangles along the edge.
@@ -47,11 +59,12 @@ enum Pass {
 struct Corner {
     /// x and z.
     at: [f32; 2],
-    /// Metres along the edge, and its length.
+    /// Metres along the edge, and its length.  The floor: its distance from
+    /// the edge.
     along: [f32; 2],
     /// Walls: the height as a part of the wall's.  Lines: the direction of
-    /// the line's side as an angle, and which side: 1 to the one and -1 to
-    /// the other, twice that at the end of the edge.
+    /// the line's side as an angle, and how far the corner is ahead for every
+    /// metre to that side, or [`FREE`].
     side: [f32; 2],
 }
 
@@ -59,8 +72,8 @@ struct Corner {
 pub struct BoundaryMesh {
     walls: Option<Mesh>,
     line: Option<Mesh>,
-    cross: Option<Mesh>,
-    arrow: Option<Mesh>,
+    floor: Option<Mesh>,
+    markers: Option<Mesh>,
     play_area: Option<Mesh>,
 }
 
@@ -110,20 +123,44 @@ fn walls(edges: &[(Vec2, Vec2)]) -> Vec<Corner> {
     walls
 }
 
+/// How far ahead the corner of a line is for every metre to its side, where
+/// it meets another line there: both end where they cross, so that no part of
+/// the floor is covered twice.  Directions are of length 1.
+fn mitre(ahead: Vec2, other: Vec2) -> f32 {
+    let (side, others) = (ahead.perp(), other.perp());
+    let shared = 1.0 + side.dot(others);
+    // The corner of two lines that nearly turn back would be far away.
+    if shared > 0.15 {
+        others.dot(ahead) / shared
+    } else {
+        FREE
+    }
+}
+
 /// Rectangles for lines along the segments; the shader gives them their
 /// width.
 fn lines(segments: &[(Vec2, Vec2)]) -> Vec<Corner> {
+    let runs = runs(segments);
+    let ahead = |i: usize| (runs[i].1 - runs[i].0).normalize_or_zero();
+    let count = runs.len();
     let mut line = Vec::new();
-    for (from, to, start, whole) in runs(segments) {
-        let length = from.distance(to);
-        let ahead = (to - from) / length;
-        let angle = ahead.x.atan2(-ahead.y);
-        let end = start + length;
-        for (at, along, side) in [(from, start, -1.0), (from, start, 1.0), (to, end, -2.0), (to, end, 2.0)] {
-            line.push(Corner { at: at.to_array(), along: [along, whole], side: [angle, side] });
+    for (i, (from, to, start, whole)) in runs.iter().copied().enumerate() {
+        let (before, after) = ((i + count - 1) % count, (i + 1) % count);
+        let meets = |other: usize, there: Vec2, here: Vec2| if there.distance(here) < SHORTEST { mitre(ahead(i), ahead(other)) } else { FREE };
+        let (first, last) = (meets(before, runs[before].1, from), meets(after, runs[after].0, to));
+        let angle = ahead(i).x.atan2(-ahead(i).y);
+        let end = start + from.distance(to);
+        for (at, along, mitre) in [(from, start, first), (from, start, first), (to, end, last), (to, end, last)] {
+            line.push(Corner { at: at.to_array(), along: [along, whole], side: [angle, mitre] });
         }
     }
     line
+}
+
+/// The square that has the markers in it.
+fn markers() -> Vec<Corner> {
+    let corner = |x: f32, z: f32| Corner { at: [x * MARKERS, z * MARKERS], along: [0.0; 2], side: [0.0; 2] };
+    vec![corner(-1.0, -1.0), corner(-1.0, 1.0), corner(1.0, -1.0), corner(1.0, 1.0)]
 }
 
 /// The play area's edges as a square of 2 m around its middle, which the
@@ -134,8 +171,8 @@ fn square() -> Vec<Corner> {
     for (from, to) in edges(&corners.map(|c| c.to_array())) {
         let ahead = (to - from) / 2.0;
         let angle = ahead.x.atan2(-ahead.y);
-        for (at, side) in [(from, -1.0), (from, 1.0), (to, -1.0), (to, 1.0)] {
-            square.push(Corner { at: at.to_array(), along: [0.0, 0.0], side: [angle, side] });
+        for at in [from, from, to, to] {
+            square.push(Corner { at: at.to_array(), along: [0.0, 0.0], side: [angle, 0.0] });
         }
     }
     square
@@ -151,15 +188,12 @@ impl BoundaryMesh {
     /// any thread.
     pub fn new(gpu: &Gpu, corners: &[[f32; 2]]) -> Result<Self> {
         let edges = edges(corners);
-        let (shaft, tip, back) = ARROW;
-        let head = |side: f32| (Vec2::new(0.0, -tip), Vec2::new(side * back, back - tip));
-        let arrow = [(Vec2::new(0.0, -shaft), Vec2::new(0.0, -tip)), head(-1.0), head(1.0)];
-        let cross = [(Vec2::new(-CROSS, 0.0), Vec2::new(CROSS, 0.0)), (Vec2::new(0.0, -CROSS), Vec2::new(0.0, CROSS))];
+        let (floor, floor_indices) = floor::floor(corners);
         Ok(Self {
             walls: upload(gpu, &walls(&edges))?,
             line: upload(gpu, &lines(&edges))?,
-            cross: upload(gpu, &lines(&cross))?,
-            arrow: upload(gpu, &lines(&arrow))?,
+            floor: Mesh::new(gpu, &floor, Some(&floor_indices))?,
+            markers: upload(gpu, &markers())?,
             play_area: upload(gpu, &square())?,
         })
     }
@@ -172,9 +206,9 @@ impl BoundaryMesh {
         let points: Vec<Vec2> = points.iter().copied().map(Vec2::from_array).collect();
         let mut segments: Vec<(Vec2, Vec2)> = points.windows(2).map(|w| (w[0], w[1])).collect();
         if let Some(start) = points.first() {
-            segments.extend([Vec2::X, Vec2::Y].map(|arm| (*start - arm * CROSS / 2.0, *start + arm * CROSS / 2.0)));
+            segments.extend([Vec2::X, Vec2::Y].map(|arm| (*start - arm * START, *start + arm * START)));
         }
-        Ok(Self { walls: None, line: upload(gpu, &lines(&segments))?, cross: None, arrow: None, play_area: None })
+        Ok(Self { walls: None, line: upload(gpu, &lines(&segments))?, floor: None, markers: None, play_area: None })
     }
 }
 
@@ -186,6 +220,10 @@ pub fn draw(tools: &Tools, mesh: &BoundaryMesh, look: &BoundaryLook) -> Result<(
         Walls::None => 2.0,
         Walls::Squares => 3.0,
         Walls::Plain => 4.0,
+        Walls::Dots => 5.0,
+        Walls::Hexagons => 6.0,
+        Walls::Lines => 7.0,
+        Walls::Diagonal => 8.0,
     };
     let line = match look.line {
         FloorLineKind::Solid => 0.0,
@@ -198,12 +236,16 @@ pub fn draw(tools: &Tools, mesh: &BoundaryMesh, look: &BoundaryLook) -> Result<(
         wall_color: look.wall,
         floor_color: look.floor_line,
         post_color: look.posts,
+        warning: look.warning,
         form: [look.floor, look.height, style, f32::from(u8::from(look.outline))],
         sizes: look.sizes,
-        mode: [line, 0.0, look.everywhere, 0.0],
+        finish: [look.fill, look.top_fade, f32::from(u8::from(look.top_line)), look.softness],
+        mode: [line, 0.0, look.everywhere, look.moved],
         origin: [marks.origin[0], marks.origin[1], cos, sin],
-        half_area: [marks.play_area[0] * 0.5, marks.play_area[1] * 0.5, 0.0, 0.0],
+        ground: [marks.play_area[0] * 0.5, marks.play_area[1] * 0.5, look.floor_glow, look.outside_fill],
+        marks: [look.devices_used() as f32, f32::from(u8::from(marks.center)), f32::from(u8::from(marks.forward)), 0.0],
         devices: look.devices,
+        touches: look.touches,
     };
     let pass = |constants: &mut Constants, pass: Pass, mesh: &Option<Mesh>, pixel: Program| -> Result<()> {
         let Some(mesh) = mesh else { return Ok(()) };
@@ -214,6 +256,9 @@ pub fn draw(tools: &Tools, mesh: &BoundaryMesh, look: &BoundaryLook) -> Result<(
         Ok(())
     };
     if look.shows() {
+        if look.floor_line[3] > 0.0 && (look.floor_glow > 0.0 || look.outside_fill > 0.0) {
+            pass(&mut constants, Pass::Floor, &mesh.floor, Program::FloorPs)?;
+        }
         if look.walls != Walls::None && look.wall_shows() {
             pass(&mut constants, Pass::Walls, &mesh.walls, Program::WallPs)?;
         }
@@ -225,11 +270,8 @@ pub fn draw(tools: &Tools, mesh: &BoundaryMesh, look: &BoundaryLook) -> Result<(
     constants.floor_color = look.marker_color;
     constants.mode[0] = 0.0;
     if look.marker_color[3] > 0.0 {
-        if marks.center {
-            pass(&mut constants, Pass::Markers, &mesh.cross, Program::LinePs)?;
-        }
-        if marks.forward {
-            pass(&mut constants, Pass::Markers, &mesh.arrow, Program::LinePs)?;
+        if marks.center || marks.forward {
+            pass(&mut constants, Pass::Markers, &mesh.markers, Program::LinePs)?;
         }
         if marks.play_area.iter().all(|side| *side > SHORTEST) && marks.show_play_area {
             // Dashes, so that it can't be taken for the boundary.
@@ -269,6 +311,7 @@ mod tests {
         let edges = edges(&ROOM);
         let (wall, line) = (walls(&edges), lines(&edges));
         assert_eq!((wall.len(), line.len()), (16, 16));
+        assert!(line.iter().all(|corner| (corner.side[1].abs() - 1.0).abs() < 1e-6), "right angles: as far ahead as to the side");
         assert_eq!(wall[0], Corner { at: [-1.0, -2.0], along: [0.0, 2.0], side: [0.0, 0.0] });
         assert_eq!(wall[3], Corner { at: [1.0, -2.0], along: [2.0, 2.0], side: [1.0, 0.0] });
         // The first edge runs along +x; its line's side points along +z.
@@ -294,6 +337,73 @@ mod tests {
         let mut lengths: Vec<f32> = runs_of(&bent).iter().map(|(.., whole)| (whole * 10.0).round() / 10.0).collect();
         lengths.sort_by(f32::total_cmp);
         assert_eq!(lengths, [2.0, 2.0, 2.0, 4.0, 4.0]);
+    }
+
+    #[test]
+    fn lines_that_meet_end_where_they_cross() {
+        // The outer corners of both lines are the same point, and so are the
+        // inner ones, for a gentle bend, a sharp one, and the other way.
+        for turn in [0.2f32, 1.2, 2.2, -0.2, -1.2, -2.2] {
+            let (a, b) = (Vec2::new(-1.0, 0.0), Vec2::from_angle(turn) * 1.5);
+            let line = lines(&[(a, Vec2::ZERO), (Vec2::ZERO, b)]);
+            let corner = |c: &Corner, across: f32| {
+                let aside = Vec2::from_angle(c.side[0]);
+                Vec2::from_array(c.at) + (aside + Vec2::new(aside.y, -aside.x) * c.side[1]) * across
+            };
+            for across in [-0.05, 0.05] {
+                assert!(corner(&line[2], across).distance(corner(&line[4], across)) < 1e-5, "{turn} {across}");
+            }
+            assert_eq!((line[0].side[1], line[6].side[1]), (FREE, FREE), "the ends meet nothing");
+        }
+        // Lines that turn back have no corner anywhere near.
+        assert_eq!(lines(&[(Vec2::ZERO, Vec2::X), (Vec2::X, Vec2::new(0.0, 0.01))])[2].side[1], FREE);
+    }
+
+    #[test]
+    fn the_shader_reads_the_constants_as_they_are_written() {
+        use windows::Win32::Graphics::Direct3D::Fxc::D3DReflect;
+        use windows::Win32::Graphics::Direct3D11::{ID3D11ShaderReflection, D3D11_SHADER_BUFFER_DESC, D3D11_SHADER_VARIABLE_DESC};
+
+        let code = crate::renderer::paint::shaders::Compiled::get().expect("the shaders compile");
+        let code = code.code(Program::WallPs);
+        // SAFETY: the code is valid for its length, the names end with a zero
+        // byte, and the objects are only used while `shader` lives.
+        let (size, start) = unsafe {
+            let mut shader = std::ptr::null_mut();
+            D3DReflect(code.as_ptr().cast(), code.len(), &<ID3D11ShaderReflection as windows::core::Interface>::IID, &mut shader)
+                .expect("it can be read");
+            let shader = <ID3D11ShaderReflection as windows::core::Interface>::from_raw(shader);
+            let buffer = shader.GetConstantBufferByName(windows::core::s!("Boundary")).expect("the buffer");
+            let mut desc = D3D11_SHADER_BUFFER_DESC::default();
+            buffer.GetDesc(&mut desc).expect("its description");
+            let start = |name: windows::core::PCSTR| {
+                let mut desc = D3D11_SHADER_VARIABLE_DESC::default();
+                buffer.GetVariableByName(name).expect("the variable").GetDesc(&mut desc).expect("its description");
+                desc.StartOffset as usize
+            };
+            use windows::core::s;
+            let names = [
+                s!("wall_color"),
+                s!("floor_color"),
+                s!("post_color"),
+                s!("warning"),
+                s!("form"),
+                s!("sizes"),
+                s!("finish"),
+                s!("mode"),
+                s!("origin"),
+                s!("ground"),
+                s!("marks"),
+                s!("devices"),
+                s!("touches"),
+            ];
+            (desc.Size as usize, names.map(start))
+        };
+        macro_rules! offsets {
+            ($($field:ident)*) => { [$(std::mem::offset_of!(Constants, $field)),*] };
+        }
+        assert_eq!(size, size_of::<Constants>());
+        assert_eq!(start, offsets!(wall_color floor_color post_color warning form sizes finish mode origin ground marks devices touches));
     }
 
     #[test]

@@ -186,7 +186,7 @@ fn quick(ui: &mut Ui, state: &State, act: &mut Vec<Action>) {
     let config = &state.config;
     rows::narrow_group(ui, "", |ui, rows| {
         if let Some(on) = rows.toggle(ui, "quick-boundary", "Show the boundary", "", config.boundary.enabled) {
-            act.push(configure("boundary.enabled", on, |c, v| c.boundary.enabled = v));
+            act.push(configure("boundary.enabled", on, |c, v| c.boundary.show(v)));
         }
         let bright = config.environment.brightness;
         let text = super::playing::percent(bright);
@@ -229,6 +229,44 @@ fn list_pages(ui: &mut Ui, state: &State, act: &mut Vec<Action>) {
         let tone = if on { Tone::Accent } else { Tone::Neutral };
         if item(ui, &format!("other:{}", page.overlay), icons::APP_WINDOW, &page.name, "", tone) {
             act.extend([Action::Show(Page::Other(page.overlay)), Action::CloseMenu]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::{Event, Modifiers, PointerButton, ViewportId};
+
+    use super::*;
+
+    #[test]
+    fn the_quick_switch_brings_back_a_boundary_that_nothing_made_appear() {
+        let ctx = egui::Context::default();
+        crate::ui::prepare(&ctx, &openvrx_brand::look::Appearance::default(), true);
+        let mut time = 1.0;
+        let mut frame = |state: &State, events: Vec<Event>| {
+            time += 0.1;
+            let screen_rect = Some(Rect::from_min_max(pos2(0.0, 0.0), POPOVER.to_pos2()));
+            let mut act = Vec::new();
+            let _ = ctx.run(egui::RawInput { screen_rect, time: Some(time), events, ..Default::default() }, |ctx| popover(ctx, state, &mut act));
+            act
+        };
+        let mut state = State { popover: Some(Popover::Quick), ..State::default() };
+        (state.config.boundary.headset, state.config.boundary.controllers) = (false, false);
+        for on in [false, true] {
+            (0..8).for_each(|_| drop(frame(&state, Vec::new())));
+            let pos = crate::ui::marks(&ctx, ViewportId::ROOT).places["quick-boundary"].center();
+            let press = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            let mut asked = Vec::new();
+            for event in [Event::PointerMoved(pos), press(true), press(false), Event::PointerGone] {
+                asked.extend(frame(&state, vec![event]));
+            }
+            for action in asked {
+                if let Action::Configure(edit) = action {
+                    edit.apply(&mut state.config);
+                }
+            }
+            assert_eq!((state.config.boundary.enabled, state.config.boundary.appears()), (on, on));
         }
     }
 }

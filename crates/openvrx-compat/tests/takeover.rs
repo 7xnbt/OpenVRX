@@ -178,6 +178,7 @@ fn the_watcher_follows_the_setting() {
         runtime_files(),
         data_folder(),
         move || setting.lock().unwrap().clone(),
+        || true,
         move |event| told.lock().unwrap().push(event),
     )
     .unwrap();

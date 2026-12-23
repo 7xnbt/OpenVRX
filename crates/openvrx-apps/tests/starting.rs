@@ -271,3 +271,32 @@ fn an_application_made_from_a_template_starts_under_its_own_key() {
     ended(&library.launch_registered("maker.player", Some("maker.film1"), &[], "", &pc.runtime("runtime")).unwrap());
     assert_eq!(library.registered().len(), 2);
 }
+
+#[test]
+fn what_draws_a_world_is_remembered() {
+    let pc = Pc::new("world");
+    let program = pc.program("cube.exe");
+    let panel = json!({ "applications": [ {
+        "app_key": "maker.panel", "launch_type": "binary", "binary_path_windows": "cube.exe", "is_dashboard_overlay": true
+    } ] });
+    let library = pc.library(Place::Nowhere);
+    library.add(&program, None).unwrap();
+    assert!(!library.expects_world("cube.exe"), "nobody knows yet");
+    assert!(library.may_draw_world("cube.exe"));
+    library.remember_world("cube.exe", true);
+    assert!(library.expects_world("cube.exe"));
+    assert!(pc.library(Place::Nowhere).expects_world("cube.exe"), "also next time");
+    library.remember_world("cube.exe", false);
+    assert!(!library.expects_world("cube.exe") && !library.may_draw_world("cube.exe"));
+    library.add_manifest(&pc.write("app.vrmanifest", &panel.to_string()), true).unwrap();
+    assert!(!library.expects_world("maker.panel") && !library.expects_world("nobody"));
+    assert!(!library.may_draw_world("maker.panel") && !library.may_draw_world("nobody"));
+
+    // Whoever closes a game for this one asks first.
+    let runtime = pc.runtime("runtime");
+    library.check("cube.exe", &runtime).unwrap();
+    std::fs::remove_file(&program).unwrap();
+    assert!(library.check("cube.exe", &runtime).unwrap_err().to_string().contains("missing"));
+    assert!(library.check("nobody", &runtime).is_err());
+    assert!(!program.with_extension("json").exists(), "nothing was started");
+}

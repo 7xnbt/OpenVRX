@@ -17,6 +17,17 @@ use crate::time::Timestamp;
 /// registry snapshot instead of the event log.
 const EVENT_CAPACITY: usize = 2048;
 
+/// Where the room can be set up: in the app on the PC, or in the dashboard in
+/// the headset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SetupPlace {
+    /// On the PC.
+    Pc,
+    /// In the headset.
+    Headset,
+}
+
 /// Application-level events crossing subsystem boundaries.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum RuntimeEvent {
@@ -66,7 +77,14 @@ pub enum RuntimeEvent {
         line: Vec<[f32; 2]>,
         /// It can't be used the way it is.
         wrong: bool,
+        /// Where it is drawn, if whoever draws has said so.
+        #[serde(default)]
+        by: Option<SetupPlace>,
     },
+    /// Somebody began to set up the room or ended that, or the room belongs
+    /// to another tracking space.  Whoever shows the room should read it
+    /// again.
+    RoomStatusChanged,
     /// The runtime is shutting down; subscribers should release hardware fast.
     ShuttingDown,
     /// A driver/provider failed; carries enough text to diagnose the device.

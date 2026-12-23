@@ -19,6 +19,7 @@
 //! ├── registry  single source of truth for devices
 //! ├── provider  hardware backend / driver extension trait
 //! ├── runtime   lifecycle and housekeeping
+//! ├── processes notices that programs start or end
 //! └── logging   log + config directory layout
 //! ```
 
@@ -32,6 +33,7 @@ pub mod hardware;
 pub mod logging;
 pub mod math;
 pub mod pose;
+pub mod processes;
 pub mod properties;
 pub mod provider;
 pub mod registry;

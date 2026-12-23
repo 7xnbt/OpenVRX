@@ -6,7 +6,9 @@
 
 pub mod bench;
 pub mod brake;
+mod camera;
 mod layers;
+mod looks;
 mod places;
 mod scenes;
 mod walls;

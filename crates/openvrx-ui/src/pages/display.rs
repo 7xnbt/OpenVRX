@@ -5,7 +5,7 @@ use egui::{RichText, Ui};
 use openvrx_brand::icons;
 use openvrx_brand::theme::{font, palette, Tone};
 use openvrx_brand::widgets;
-use openvrx_config::RuntimeConfig;
+use openvrx_config::{frame_limit, RuntimeConfig};
 use openvrx_core::device::DeviceClass;
 
 use super::{output, runtime_required, two_columns, PageCtx};
@@ -133,15 +133,18 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
                 ui.add_space(8.0);
                 let hz = refresh_hz(config, model);
                 widgets::setting_row(ui, "Frame rate cap", FRAME_CAP_HELP, |ui| {
-                    frame_cap_control(ui, &mut config.compositor.frame_rate_cap, hz);
+                    frame_cap_control(ui, "frame-cap", &mut config.compositor.frame_rate_cap, hz);
                 });
                 // A game's own cap counts in place of this one.
-                let mut own: Vec<String> =
-                    config.applications.iter().filter(|(_, profile)| profile.frame_rate_cap.is_some()).map(|(key, _)| key.clone()).collect();
+                let mut own: Vec<String> = config
+                    .applications
+                    .iter()
+                    .filter_map(|(key, profile)| Some((key, profile.frame_rate_cap?)))
+                    .map(|(key, cap)| format!("{key}: {}", frame_limit::name(frame_limit::refreshes_per_frame(cap, hz), hz)))
+                    .collect();
                 if !own.is_empty() {
                     own.sort();
-                    let verb = if own.len() == 1 { "has" } else { "have" };
-                    let text = format!("{} {verb} a cap of its own, which counts in place of this one.", own.join(", "));
+                    let text = format!("Apps with a cap of their own, which counts in place of this one: {}.", own.join(", "));
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new(text).color(p.text_faint));
@@ -152,13 +155,9 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
                 }
             });
             widgets::card(ui, |ui| {
-                widgets::card_header(ui, icons::GAUGE, "Frame budget", Some("At the selected refresh rate"), |_| {});
+                widgets::card_header(ui, icons::GAUGE, "Frame budget", Some("At the refresh rate the headset runs at"), |_| {});
                 ui.add_space(8.0);
-                let hz = if config.compositor.forced_refresh_hz > 0 {
-                    config.compositor.forced_refresh_hz as f32
-                } else {
-                    hmd.and_then(|h| h.display_modes.first()).map(|m| m.refresh_hz()).unwrap_or(90.0)
-                };
+                let hz = refresh_hz(config, model);
                 ui.horizontal(|ui| {
                     widgets::stat(ui, "Refresh", &format!("{hz:.0}"), "Hz", p.text_strong);
                     ui.add_space(24.0);
@@ -200,7 +199,7 @@ fn unavailable<T>(ui: &mut Ui, title: &str, why: &str, value: &mut T, is_on: imp
 }
 
 pub(super) const FRAME_CAP_HELP: &str =
-    "Apps draw at most this many frames per second. Reprojection shows the frames in between, so the headset keeps its refresh rate.";
+    "How often apps draw a new frame. In between, the headset shows the last one again, turned with your head.";
 pub(super) const FIELD_OF_VIEW_HELP: &str = "Draw a narrower view than the lenses can show: fewer pixels to render, dark edges in return.";
 const IPD_HELP: &str = "Auto: the headset's own IPD. Manual: the override below, on any headset. It applies at once.";
 const IPD_OVERRIDE_HELP: &str =
@@ -214,9 +213,14 @@ fn ipd_slider(value: &mut f32) -> widgets::Slider<'_> {
 
 pub(super) const WORLD_SCALE_HELP: &str = "How large the world is, as in SteamVR. Above 100% the world is larger and you feel smaller; below 100% you feel larger.";
 
-/// The refresh rate that frame limits are relative to: the forced one, else
-/// the headset's default mode, else 90 Hz.
+/// The refresh rate that frame limits are relative to: the one the picture
+/// is really shown at.  Until the compositor has said it, the chosen one, else
+/// the first the headset reports, else 90 Hz.
 pub(super) fn refresh_hz(config: &RuntimeConfig, model: &Model) -> f32 {
+    let usable = |hz: &f32| hz.is_finite() && *hz >= 10.0;
+    if let Some(hz) = model.live.compositor.as_ref().map(|c| c.refresh_hz).filter(usable) {
+        return hz;
+    }
     if config.compositor.forced_refresh_hz > 0 {
         return config.compositor.forced_refresh_hz as f32;
     }
@@ -226,7 +230,7 @@ pub(super) fn refresh_hz(config: &RuntimeConfig, model: &Model) -> f32 {
         .find(|d| d.descriptor.class == DeviceClass::HeadMountedDisplay)
         .and_then(|h| h.display_modes.first())
         .map(|m| m.refresh_hz())
-        .filter(|hz| hz.is_finite() && *hz >= 10.0)
+        .filter(usable)
         .unwrap_or(90.0)
 }
 
@@ -240,72 +244,26 @@ pub(super) fn world_scale_slider(value: &mut f32) -> widgets::Slider<'_> {
     widgets::slider(value, *openvrx_config::WORLD_SCALE_RANGE.start()..=*openvrx_config::WORLD_SCALE_RANGE.end()).logarithmic().percent()
 }
 
-/// How a frame-rate cap relates to the refresh rate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum CapChoice {
-    Off,
-    Half,
-    Third,
-    Custom,
-}
-
-/// Which choice a stored cap is.
-pub(super) fn cap_choice(cap: f32, hz: f32) -> CapChoice {
-    if cap <= 0.0 {
-        CapChoice::Off
-    } else if (cap - hz / 2.0).abs() < 0.5 {
-        CapChoice::Half
-    } else if (cap - hz / 3.0).abs() < 0.5 {
-        CapChoice::Third
-    } else {
-        CapChoice::Custom
+/// The frame-rate cap control: the steps there are, and what the chosen one
+/// does.  Returns whether the value changed.
+pub(super) fn frame_cap_control(ui: &mut Ui, id_salt: impl std::hash::Hash, cap: &mut f32, hz: f32) -> bool {
+    let before = frame_limit::refreshes_per_frame(*cap, hz);
+    let mut refreshes = before;
+    let mut steps = frame_limit::STEPS.to_vec();
+    // One from the settings file, or from another refresh rate.
+    if !steps.contains(&before) {
+        steps.push(before);
     }
-}
-
-/// The cap a choice stands for; a custom one keeps `current` where that is
-/// already a custom rate, and otherwise starts at three quarters of the
-/// refresh rate.
-pub(super) fn cap_for(choice: CapChoice, current: f32, hz: f32) -> f32 {
-    let lowest = *openvrx_config::FRAME_RATE_CAP_RANGE.start();
-    match choice {
-        CapChoice::Off => 0.0,
-        CapChoice::Half => (hz / 2.0).max(lowest),
-        CapChoice::Third => (hz / 3.0).max(lowest),
-        CapChoice::Custom if cap_choice(current, hz) == CapChoice::Custom => current,
-        CapChoice::Custom => (hz * 0.75).round().max(lowest),
-    }
-}
-
-/// What a cap is called in a line of text.
-pub(super) fn cap_text(cap: f32) -> String {
-    if cap > 0.0 {
-        format!("{cap:.0} fps")
-    } else {
-        "off".to_owned()
-    }
-}
-
-/// The frame-rate cap control: a slider from the lowest rate the runtime
-/// allows to the headset's refresh rate, where the far right is no cap.
-/// Returns whether the value changed.
-pub(super) fn frame_cap_control(ui: &mut Ui, cap: &mut f32, hz: f32) -> bool {
-    let before = *cap;
-    let lowest = *openvrx_config::FRAME_RATE_CAP_RANGE.start();
-    let top = hz.round().max(lowest + 1.0);
-    let mut rate = if *cap > 0.0 { cap.min(top) } else { top };
+    let names: Vec<String> = steps.iter().map(|step| frame_limit::name(*step, hz)).collect();
+    let options: Vec<(u32, &str)> = steps.iter().copied().zip(names.iter().map(String::as_str)).collect();
     ui.vertical(|ui| {
-        if ui.add(widgets::slider(&mut rate, lowest..=top).suffix(" fps").decimals(0).fill()).changed() {
-            *cap = if rate >= top - 0.5 { 0.0 } else { rate.round() };
+        widgets::chips(ui, id_salt, &mut refreshes, &options);
+        if refreshes != before {
+            *cap = frame_limit::limit_for(refreshes, hz);
         }
-        let text = match cap_choice(*cap, hz) {
-            CapChoice::Off => format!("No cap: every refresh of the headset ({hz:.0} Hz)"),
-            CapChoice::Half => "Half the refresh rate".to_owned(),
-            CapChoice::Third => "A third of the refresh rate".to_owned(),
-            CapChoice::Custom => format!("{:.0}% of the refresh rate", *cap / hz * 100.0),
-        };
-        ui.label(RichText::new(text).font(font::regular(12.5)).color(palette().text_dim));
+        ui.label(RichText::new(format!("{}.", frame_limit::explain(*cap, hz))).font(font::regular(12.5)).color(palette().text_dim));
     });
-    *cap != before
+    refreshes != before
 }
 
 #[cfg(test)]
@@ -313,28 +271,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn caps_are_named_after_the_refresh_rate() {
-        assert_eq!(cap_choice(0.0, 90.0), CapChoice::Off);
-        assert_eq!(cap_choice(45.0, 90.0), CapChoice::Half);
-        assert_eq!(cap_choice(30.0, 90.0), CapChoice::Third);
-        assert_eq!(cap_choice(72.0, 90.0), CapChoice::Custom);
-        // At 144 Hz half is 72 and a third is 48.
-        assert_eq!(cap_choice(72.0, 144.0), CapChoice::Half);
-        assert_eq!(cap_choice(48.0, 144.0), CapChoice::Third);
-    }
-
-    #[test]
-    fn choosing_a_cap_gives_a_rate_the_runtime_accepts() {
-        for hz in [60.0, 72.0, 80.0, 90.0, 120.0, 144.0] {
-            for choice in [CapChoice::Off, CapChoice::Half, CapChoice::Third, CapChoice::Custom] {
-                let cap = cap_for(choice, 0.0, hz);
-                assert_eq!(cap_choice(cap, hz), choice, "{hz} Hz {choice:?}");
-                let mut config = RuntimeConfig::default();
-                config.compositor.frame_rate_cap = cap;
-                assert!(config.validate().is_ok(), "{hz} Hz {choice:?} gives {cap}");
-            }
-        }
-        // A custom rate stays when Custom is chosen again.
-        assert_eq!(cap_for(CapChoice::Custom, 55.0, 90.0), 55.0);
+    fn limits_go_by_the_rate_the_headset_runs_at() {
+        use openvrx_core::device::DisplayMode;
+        use openvrx_ipc::status::CompositorStatus;
+        let mut config = RuntimeConfig::default();
+        let mut model = Model::default();
+        assert_eq!(refresh_hz(&config, &model), 90.0);
+        let mut headset = crate::model::test_device(0, DeviceClass::HeadMountedDisplay);
+        headset.display_modes = [80, 90, 120, 144].map(|hz| DisplayMode::new(1440, 1600, hz)).to_vec();
+        model.devices.push(headset);
+        model.live.compositor = Some(CompositorStatus { refresh_hz: 120.0, ..CompositorStatus::default() });
+        assert_eq!(refresh_hz(&config, &model), 120.0, "not the slowest it can do");
+        // A rate that is chosen, but that the headset doesn't have.
+        config.compositor.forced_refresh_hz = 165;
+        assert_eq!(refresh_hz(&config, &model), 120.0);
+        // 0 is no display.
+        model.live.compositor = Some(CompositorStatus::default());
+        assert_eq!(refresh_hz(&config, &model), 165.0);
     }
 }

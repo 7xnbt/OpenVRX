@@ -336,6 +336,12 @@ pub enum AppRequest {
     },
     /// Which program draws the world.
     GetSceneApplication,
+    /// The program knows that it is to quit and needs time for it (OpenVR's
+    /// `AcknowledgeQuit_*`).
+    QuitAcknowledged {
+        /// It asks the user something first.
+        asks_user: bool,
+    },
 }
 
 /// Answers to [`AppRequest`].

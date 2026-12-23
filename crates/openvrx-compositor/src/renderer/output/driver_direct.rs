@@ -20,9 +20,10 @@ use windows::Win32::Graphics::Direct3D11::{ID3D11Texture2D, D3D11_TEXTURE2D_DESC
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB};
 
 use super::errands::{Errands, Runners, STUCK_NS};
+use super::queue::Stopwatch;
 use super::shared::{Finish, Guarded, Work};
 use super::{Feedback, Moment, Output, Refused, Shown, Wanted};
-use crate::gpu::{handle, Gpu};
+use crate::gpu::{self, handle, AdapterChoice, Card, Gpu};
 use crate::renderer::paint::{Canvas, Painter, FAR, NEAR};
 
 /// Time a driver gets to make its textures.
@@ -102,6 +103,7 @@ pub struct DriverDirect {
     loan: Loan,
     guard: Guarded,
     finish: Finish,
+    stopwatch: Stopwatch,
     /// For the driver's thread.
     sender: Sender<Answer>,
     answers: Receiver<Answer>,
@@ -197,6 +199,28 @@ fn open_texture(gpu: &Gpu, set: &SwapTextureSet, name: u64, size: [u32; 2]) -> R
     }
 }
 
+/// The graphics card that can open a driver's textures when that of `gpu`
+/// can't.  A texture can only be opened on the card it was made on, and drivers
+/// often take the first one Windows lists: in a laptop that can be the
+/// processor's graphics, while the compositor starts on the fastest card.
+fn card_of(gpu: &Gpu, set: &SwapTextureSet, size: [u32; 2]) -> Option<Card> {
+    let cards = gpu::cards().inspect_err(|e| tracing::debug!("Windows doesn't list the graphics cards: {e}")).ok()?;
+    cards.into_iter().filter(|card| card.luid != gpu.luid).find(|card| opens_on(card, set, size))
+}
+
+/// The driver works on the entry of this card that stands for made-up monitors
+/// ([`Card::made_up`]).  Its textures can be opened on the card itself then, but
+/// it can't open those of the compositor.
+pub(super) fn on_made_up_twin(gpu: &Gpu, set: &SwapTextureSet, size: [u32; 2]) -> Option<Card> {
+    let cards = gpu::cards().inspect_err(|e| tracing::debug!("Windows doesn't list the graphics cards: {e}")).ok()?;
+    cards.into_iter().filter(|card| card.made_up && card.luid != gpu.luid && card.name == gpu.name).find(|card| opens_on(card, set, size))
+}
+
+/// The driver's textures can be opened on this card.
+fn opens_on(card: &Card, set: &SwapTextureSet, size: [u32; 2]) -> bool {
+    Gpu::new(AdapterChoice::Luid(card.luid), false).is_ok_and(|gpu| open_texture(&gpu, set, set.handles[0], size).is_ok())
+}
+
 /// A projection the way OpenVR writes it, row by row.
 fn rows(fov: Fov) -> [[f32; 4]; 4] {
     fov.projection(NEAR, FAR).transpose().to_cols_array_2d()
@@ -226,6 +250,7 @@ impl DriverDirect {
             Refused::for_good(format!(
                 "The textures of the {headset}'s driver can't be used ({why}). It may draw with another graphics card than OpenVRX."
             ))
+            .but_on(card_of(gpu, &loan.sets[0], size))
         };
         let textures = |set: &SwapTextureSet| {
             // Unused handles are 0; with fewer than three, the driver names
@@ -233,10 +258,20 @@ impl DriverDirect {
             let names = set.handles.iter().take_while(|name| **name != 0);
             names.map(|name| open_texture(gpu, set, *name, size)).collect::<Result<Vec<_>, _>>().map_err(unusable)
         };
+        let textures = [textures(&loan.sets[0])?, textures(&loan.sets[1])?];
+        if on_made_up_twin(gpu, &loan.sets[0], size).is_some() {
+            tracing::warn!(
+                "the driver of the {headset} draws on the made-up monitors' entry of {}, where it can't open the compositor's textures; \
+                 the headset may stay dark until the program that makes up monitors is removed",
+                gpu.name
+            );
+        }
+        let finish = Finish::new(gpu)?;
         Ok(Self {
-            textures: [textures(&loan.sets[0])?, textures(&loan.sets[1])?],
+            textures,
             guard: Guarded::new(gpu, [8, 8])?,
-            finish: Finish::new(gpu)?,
+            stopwatch: Stopwatch::new(finish.fence().clone()).map_err(no_thread)?,
+            finish,
             headset: headset.clone(),
             display: Arc::clone(&wanted.display),
             clock: SystemClock::new(),
@@ -263,7 +298,9 @@ impl DriverDirect {
                 // A driver that had to wait for a later refresh got the
                 // picture too late for the right one.
                 let missed = vsync_ns.is_some_and(|at| at.saturating_sub(planned_ns) > self.period_ns / 2);
-                self.feedback = Feedback { vsync_ns, late: self.feedback.late || late || missed && self.period_ns != 0, behind: 0 };
+                let late = late || missed && self.period_ns != 0;
+                let mistimed = self.feedback.mistimed + u32::from(late);
+                self.feedback = Feedback { vsync_ns, late: self.feedback.late || late, mistimed, ..Feedback::default() };
             }
         }
     }
@@ -272,6 +309,12 @@ impl DriverDirect {
 impl Output for DriverDirect {
     fn name(&self) -> String {
         format!("The driver of the {}", self.headset)
+    }
+
+    /// Every picture goes there with the "HMD pose used to render this
+    /// layer", and the headset at the other end does the rest.
+    fn turns_pictures(&self) -> bool {
+        true
     }
 
     fn draw(&mut self, _: &Painter, canvas: &Canvas, moment: &Moment) -> Result<(), Refused> {
@@ -324,6 +367,7 @@ impl Output for DriverDirect {
             return if waiting { Err(Refused::silent(&self.headset)) } else { Ok(Shown::Busy) };
         };
         let work = self.finish.send()?;
+        self.stopwatch.start(work.number());
         self.next = None;
         self.handed_ns = now_ns;
         self.errands.leave(move || hand_over(delivery, &work));
@@ -341,6 +385,6 @@ impl Output for DriverDirect {
             feedback.vsync_ns = (at != self.reported_ns).then_some(at);
             self.reported_ns = at;
         }
-        (feedback != Feedback::default()).then_some(feedback)
+        (feedback != Feedback::default()).then(|| Feedback { way_ns: self.stopwatch.take(), ..feedback })
     }
 }

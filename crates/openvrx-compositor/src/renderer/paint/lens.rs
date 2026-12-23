@@ -36,7 +36,9 @@ impl Lenses {
             Mesh::new(gpu, &mesh.vertices, Some(&mesh.indices))
         };
         let hidden = |eye: usize| {
-            let corners = &geometry.eyes[eye].hidden_area;
+            // The triangles are meant for the images of programs, which are
+            // others than the panel's when only its eyes are turned.
+            let corners = if geometry.straight_cameras { &[][..] } else { &geometry.eyes[eye].hidden_area[..] };
             // Whole triangles only, and no wild numbers of a driver.
             let usable = corners.len() % 3 == 0 && corners.iter().flatten().all(|v| v.is_finite());
             Mesh::new(gpu, if usable { corners } else { &[][..] }, None)
