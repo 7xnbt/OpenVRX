@@ -59,9 +59,12 @@ first: asked, then its window, then by force. You can switch that off.
 controller on the floor, and draw the edge, mark its corners or pick a size.
 The line appears on the floor as you go. Nothing changes until you save it.
 
-**Tunes tracking and picture.** Prediction, smoothing, refresh rate, render
-scale and frame limits, for everything or for a single game, with graphs that
-show what a change did.
+**Tunes tracking and picture.** Prediction, smoothing, render scale and frame
+limits, for everything or for a single game, with graphs that show what a
+change did. The refresh rate is picked from those your headset really has.
+
+**Shows the headset's camera.** In VR with a double click of the system button,
+or in a window on the desktop.
 
 **Handles the hardware.** Turns controllers and trackers off, switches base
 stations on and off with VR, shows your IPD while you move the slider, and
@@ -138,16 +141,21 @@ Checked on one Windows 11 PC with an NVIDIA RTX 4060.
 
 ### Not there yet
 
+- **Valve Index.** A tester ran 0.1.0 on one and saw the same picture with both
+  eyes and a stretched camera. Both are repaired in 0.1.1, but not yet confirmed
+  on an Index.
 - **Other headsets.** Any that Windows shows as a monitor, or that Windows or
   NVIDIA's driver keeps for VR, should work, and none has been tried. For
   PlayStation VR2 the picture path is written and waits for a test.
 - **AMD and Intel graphics cards.** They are supported in code and untested:
   see [below](#graphics-cards-and-headsets).
-- **Quest over Steam Link**, the cameras of other headsets than the Vive,
-  pairing, firmware updates and base stations 2.0 are written and haven't met
-  real devices.
+- **Quest over Steam Link**, the cameras of headsets other than the Vive and
+  the Index, pairing, firmware updates and base stations 2.0 are written and
+  haven't met real devices.
 - **Fixed foveated rendering** needs Direct3D 11 and an NVIDIA GTX 16 or RTX
   card, and has been measured with test programs, not games.
+- **Light games** repeated a picture about once a second on the Vive. The repair
+  in 0.1.1 has been tested with a simulated headset, not yet in a game.
 - **Motion smoothing** doesn't exist. A game that is too slow is reprojected.
 - **Anti-cheat.** Online games may refuse any runtime they don't know. OpenVRX
   points out games that ship an anti-cheat and never tries to get around one.
@@ -224,7 +232,7 @@ flowchart LR
     A[Desktop app] <--> R
 ```
 
-24 crates, each with one job, about 200,000 lines of Rust and more than 1,900
+24 crates, each with one job, about 230,000 lines of Rust and more than 2,300
 tests. [docs/architecture.md](docs/architecture.md) goes through them, shows
 how tracking works and how it is measured, and explains how to run the tests.
 
