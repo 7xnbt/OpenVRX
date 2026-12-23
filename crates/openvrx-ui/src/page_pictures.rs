@@ -231,6 +231,24 @@ fn page_pictures() {
     save(&mut prefs, Of::App("steam.app.2"), "app-advanced-no-art");
 }
 
+/// The refresh rates of a headset with several, and of one with a single one.
+#[test]
+#[ignore = "only makes pictures"]
+fn refresh_rate_pictures() {
+    use openvrx_core::device::{DeviceClass, DisplayMode};
+    let folder = PathBuf::from(std::env::var_os("OVX_PAGE_PICTURES").expect("OVX_PAGE_PICTURES names a folder"));
+    let gpu = Gpu::new(Adapter::Software).unwrap();
+    for (name, rates, running) in [("several", vec![80, 90, 120, 144], 120.0), ("one", vec![90], 89.527)] {
+        let mut model = Model::default();
+        (model.conn, model.config) = (Conn::Connected, Some(Default::default()));
+        let mut headset = crate::model::test_device(0, DeviceClass::HeadMountedDisplay);
+        headset.display_modes = rates.into_iter().map(|hz| DisplayMode::new(1440, 1600, hz)).collect();
+        model.devices = vec![headset];
+        model.live.compositor = Some(openvrx_ipc::status::CompositorStatus { refresh_hz: running, ..Default::default() });
+        picture(&gpu, &mut Prefs::default(), &model, Of::Page(Page::Video, 0.0), &folder.join(format!("pc-video-rates-{name}.png")));
+    }
+}
+
 /// The Games page while one game waits for the one before it.
 #[test]
 #[ignore = "only makes pictures"]

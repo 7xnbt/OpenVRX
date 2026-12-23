@@ -457,25 +457,23 @@ fn the_boundary_offers_only_what_its_style_has() {
 }
 
 #[test]
-fn the_fastest_refresh_rates_can_be_chosen() {
+fn the_headsets_refresh_rates_can_be_chosen() {
     let mut state = at(Section::Video);
-    state.refresh_rates = vec![50, 60, 72, 75, 80, 90, 120, 144];
-    state.config = changed(&state, Panel::new().click(&state, "refresh:6"));
+    state.refresh_rates = vec![80, 90, 120, 144];
+    state.config = changed(&state, Panel::new().click(&state, "refresh:3"));
     assert_eq!(state.config.compositor.forced_refresh_hz, 144);
-    state.config = changed(&state, Panel::new().click(&state, "refresh:1"));
-    assert_eq!(state.config.compositor.forced_refresh_hz, 72);
     state.config = changed(&state, Panel::new().click(&state, "refresh:0"));
-    assert_eq!(state.config.compositor.forced_refresh_hz, 0);
+    assert_eq!(state.config.compositor.forced_refresh_hz, 80);
 }
 
 #[test]
-fn a_chosen_refresh_rate_is_always_among_the_choices() {
-    let all = [50, 60, 72, 75, 80, 90, 120, 144];
-    assert_eq!(offered_rates(&all, 0), [72, 75, 80, 90, 120, 144]);
-    assert_eq!(offered_rates(&all, 90), [72, 75, 80, 90, 120, 144]);
-    assert_eq!(offered_rates(&all, 60), [60, 75, 80, 90, 120, 144], "a slow one");
-    assert_eq!(offered_rates(&[80, 90], 120), [80, 90, 120], "one this headset doesn't have");
-    assert!(offered_rates(&[], 90).is_empty());
+fn only_the_headsets_refresh_rates_are_shown() {
+    assert_eq!(shown_rates(&[90], Some(90)), [90]);
+    assert_eq!(shown_rates(&[60, 90], None), [60, 90]);
+    let many = [50, 60, 72, 80, 90, 120, 144];
+    assert_eq!(shown_rates(&many, Some(90)), [72, 80, 90, 120, 144], "the fastest");
+    assert_eq!(shown_rates(&many, Some(60)), [60, 80, 90, 120, 144], "and the one that counts");
+    assert!(shown_rates(&[], None).is_empty());
 }
 
 #[test]

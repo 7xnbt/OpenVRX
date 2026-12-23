@@ -248,7 +248,7 @@ impl Surface {
         let counted = (report.SyncRefreshCount, report.PresentCount);
         let repeated = self.counted.replace(counted).map(|last| repeated(last, counted));
         let way_ns = images.watch.as_ref().and_then(|watch| watch.stopwatch.take());
-        Some(Feedback { vsync_ns: Some(vsync_ns), late, behind: self.way.usual(), way_ns, repeated, mistimed: u32::from(late) })
+        Some(Feedback { vsync_ns: Some(vsync_ns), late, behind: self.way.usual(), way_ns, repeated, mistimed: u32::from(late), ..Feedback::default() })
     }
 }
 

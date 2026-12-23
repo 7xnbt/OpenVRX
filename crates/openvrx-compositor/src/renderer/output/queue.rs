@@ -11,7 +11,7 @@ use windows::Win32::Graphics::Direct3D11::ID3D11Fence;
 
 use super::Feedback;
 use crate::renderer::wait::{Precedence, Signal};
-use crate::timing::Recent;
+use crate::timing::{Given, Recent};
 
 /// Longer than any time between two refreshes.
 const MOST_PERIOD_NS: u64 = 50_000_000;
@@ -28,9 +28,8 @@ pub struct Queue {
     period_ns: u64,
     /// There was a refresh since the last report.
     news: bool,
-    /// The pictures that haven't been on the display yet: the number, and the
-    /// refresh each is meant for.
-    waiting: VecDeque<(u64, u64)>,
+    /// The pictures that haven't been on the display yet.
+    waiting: VecDeque<Waiting>,
     late: bool,
     /// The display has shown one of these pictures.
     began: bool,
@@ -40,6 +39,31 @@ pub struct Queue {
     /// Pictures since the last report that came onto the display at another
     /// refresh than theirs.
     mistimed: u32,
+    /// The longest call since the last report that gave the driver a picture,
+    /// 0 for none.
+    call_ns: u64,
+    /// When the driver was given the last picture that came too late, since the
+    /// last report.
+    late_given: Option<Given>,
+}
+
+/// A picture on its way.
+#[derive(Clone, Copy)]
+struct Waiting {
+    number: u64,
+    /// The refresh it is meant for.
+    planned_ns: u64,
+    /// When the display's driver was given it, if the output says so.
+    given: Option<Given>,
+    /// It was reported as late: it may miss more than one refresh.
+    told: bool,
+}
+
+impl Waiting {
+    /// It is late.  True the first time.
+    fn is_news(&mut self) -> bool {
+        !std::mem::replace(&mut self.told, true)
+    }
 }
 
 impl Default for Queue {
@@ -54,6 +78,8 @@ impl Default for Queue {
             began: false,
             repeated: 0,
             mistimed: 0,
+            call_ns: 0,
+            late_given: None,
         }
     }
 }
@@ -69,23 +95,27 @@ impl Queue {
         self.last_ns = now_ns;
         self.news = true;
         let mut newest = None;
-        while let Some((_, planned_ns)) = self.waiting.front().copied().filter(|(number, _)| *number <= landed) {
+        while let Some(picture) = self.waiting.front().copied().filter(|picture| picture.number <= landed) {
             self.waiting.pop_front();
-            newest = Some(planned_ns);
+            newest = Some(picture);
         }
         let is_new = newest.is_some();
         // If nobody looked for a while, it may have been any of the refreshes
         // since then.
         let first_ns = now_ns.saturating_sub(u64::from(count.saturating_sub(1)) * self.period_ns);
         let half = self.period_ns / 2;
-        let elsewhere = newest.is_some_and(|planned| planned + half < first_ns || planned > now_ns + half);
-        self.mistimed += u32::from(elsewhere && self.period_ns != 0);
+        let too_late = newest.filter(|picture| picture.planned_ns + half < first_ns);
+        let too_early = newest.is_some_and(|picture| picture.planned_ns > now_ns + half);
+        if self.period_ns != 0 {
+            self.mistimed += u32::from(too_late.is_some() || too_early);
+            self.late_given = too_late.and_then(|picture| picture.given).or(self.late_given);
+        }
         if self.began {
             self.repeated += count.saturating_sub(u32::from(is_new));
         }
         self.began |= is_new;
         // Not ready at the refresh it was drawn for.
-        self.late |= self.waiting.front().is_some_and(|(_, planned_ns)| *planned_ns < now_ns + half);
+        self.late |= self.waiting.front_mut().is_some_and(|picture| picture.planned_ns < now_ns + half && picture.is_news());
     }
 
     /// The last refresh, 0 before the first one.
@@ -111,7 +141,7 @@ impl Queue {
     /// This picture is the next one the display should get.  One before it
     /// would never be seen if this came first.
     pub fn is_next(&self, number: u64) -> bool {
-        self.waiting.front().is_none_or(|(first, _)| *first >= number)
+        self.waiting.front().is_none_or(|first| first.number >= number)
     }
 
     /// The display may get this picture at `now_ns`, to show it at the next
@@ -120,16 +150,25 @@ impl Queue {
     pub fn is_due(&self, number: u64, now_ns: u64) -> bool {
         let too_early = |planned_ns: u64| planned_ns > now_ns.max(self.last_ns + self.period_ns) + self.period_ns / 2;
         // Before the second refresh nobody knows when the next one is.
-        self.is_next(number) && (self.period_ns == 0 || !self.waiting.iter().any(|(waiting, planned)| *waiting == number && too_early(*planned)))
+        self.is_next(number) && (self.period_ns == 0 || !self.waiting.iter().any(|picture| picture.number == number && too_early(picture.planned_ns)))
     }
 
     /// A picture sets out for the refresh at `planned_ns`.
     pub fn hand_over(&mut self, number: u64, planned_ns: u64) {
         // Its refresh has been already: it is shown at the next one.
-        if planned_ns < self.last_ns + self.period_ns / 4 {
-            self.late = true;
+        let told = planned_ns < self.last_ns + self.period_ns / 4;
+        self.late |= told;
+        self.waiting.push_back(Waiting { number, planned_ns, given: None, told });
+    }
+
+    /// The display's driver was given this picture at `at_ns`, in a call that
+    /// took `call_ns`.
+    pub fn given(&mut self, number: u64, at_ns: u64, call_ns: u64) {
+        self.call_ns = self.call_ns.max(call_ns);
+        if let Some(picture) = self.waiting.iter_mut().find(|picture| picture.number == number) {
+            let begun_ns = at_ns as i64 - picture.planned_ns as i64;
+            picture.given = Some(Given { begun_ns, returned_ns: begun_ns + call_ns as i64 });
         }
-        self.waiting.push_back((number, planned_ns));
     }
 
     /// What there is to say since the last report.  `way_ns`: how long the
@@ -142,6 +181,8 @@ impl Queue {
             way_ns,
             repeated: Some(std::mem::take(&mut self.repeated)),
             mistimed: std::mem::take(&mut self.mistimed),
+            call_ns: Some(std::mem::take(&mut self.call_ns)).filter(|ns| *ns != 0),
+            late_given: self.late_given.take(),
         })
     }
 }
@@ -386,6 +427,28 @@ mod tests {
         given: u64,
         /// Processor time before the loop asks whether there is room.
         cpu_ns: u64,
+        /// The most that comes on top of that, each time another part of it.
+        uneven_ns: u64,
+        /// The driver takes a picture for a refresh only until so long before
+        /// it.  A call that comes later waits for the refresh, and the picture
+        /// is shown at the one after.
+        closes_ns: u64,
+        /// How long the call for a picture takes otherwise.
+        call_ns: fn(u64) -> u64,
+        /// The picture that is in a call, and when the driver has it.
+        inside: Option<(u64, u64)>,
+        /// When a picture was handed over, and how long they took until the
+        /// driver had them: the longest since anybody asked.
+        handed_ns: VecDeque<(u64, u64)>,
+        way_ns: Option<u64>,
+        /// Refreshes at which pictures were late.
+        late: Vec<u64>,
+    }
+
+    /// A repeatable number between 0 and 1.
+    fn even(n: u64) -> f64 {
+        let mixed = (n ^ (n >> 31)).wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        ((mixed ^ (mixed >> 29)).wrapping_mul(0xBF58_476D_1CE4_E5B9) >> 40) as f64 / (1u64 << 24) as f64
     }
 
     /// What a stretch of refreshes was like.
@@ -411,16 +474,34 @@ mod tests {
             let mut schedule = Schedule::new(now_ns);
             schedule.move_to(deepest);
             schedule.set_refresh(refresh_ns);
-            Self { schedule, queue: Queue::default(), refresh_ns, now_ns, next_ns: now_ns + refresh_ns, number: 0, drawn: VecDeque::new(), given: 0, cpu_ns: 400_000 }
+            Self { schedule, queue: Queue::default(), refresh_ns, now_ns, next_ns: now_ns + refresh_ns, number: 0, drawn: VecDeque::new(), given: 0, cpu_ns: 400_000, uneven_ns: 0, closes_ns: 0, call_ns: |_| 0, inside: None, handed_ns: VecDeque::new(), way_ns: None, late: Vec::new() }
         }
 
         /// The panel gets the picture that is ready and next, as it does from
         /// the outputs' threads.
         fn give(&mut self, by_ns: u64) {
-            let Some((number, done_ns)) = self.drawn.front().copied() else { return };
-            if done_ns <= by_ns && self.queue.is_due(number, by_ns) {
-                self.drawn.pop_front();
+            let Some((number, done_ns)) = self.drawn.front().copied().filter(|_| self.inside.is_none()) else { return };
+            if done_ns > by_ns || !self.queue.is_due(number, by_ns) {
+                return;
+            }
+            self.drawn.pop_front();
+            // It was its turn since the last refresh at the latest.
+            let at_ns = done_ns.max(self.next_ns - self.refresh_ns);
+            let mut has_it_ns = at_ns + (self.call_ns)(number);
+            if at_ns + self.closes_ns > self.next_ns {
+                self.inside = Some((number, self.next_ns));
+                has_it_ns = self.next_ns;
+            } else if has_it_ns > self.next_ns {
+                self.inside = Some((number, has_it_ns));
+            } else {
                 self.given = number;
+            }
+            self.queue.given(number, at_ns, has_it_ns - at_ns);
+            // Waiting for its turn doesn't count.
+            let ready_ns = if at_ns == done_ns { has_it_ns } else { done_ns };
+            while let Some((_, handed_ns)) = self.handed_ns.front().copied().filter(|(handed, _)| *handed <= number) {
+                self.handed_ns.pop_front();
+                self.way_ns = self.way_ns.max(Some(ready_ns.saturating_sub(handed_ns)));
             }
         }
 
@@ -428,6 +509,8 @@ mod tests {
             while self.next_ns <= time_ns {
                 self.give(self.next_ns);
                 self.queue.refresh(self.next_ns, 1, self.given);
+                let taken = self.inside.take_if(|(_, has_it_ns)| *has_it_ns <= self.next_ns);
+                self.given = taken.map_or(self.given, |(number, _)| number);
                 self.next_ns += self.refresh_ns;
             }
             self.give(time_ns);
@@ -449,28 +532,229 @@ mod tests {
                 self.pass_until(turn.start_ns.max(self.now_ns));
                 lead_ns = turn.vsync.time_ns - self.now_ns;
                 // The outputs only ask when the picture is nearly drawn.
-                self.pass_until(self.now_ns + self.cpu_ns);
+                let cpu_ns = self.cpu_ns + (self.uneven_ns as f64 * even(turn.vsync.index).powi(3)) as u64;
+                self.pass_until(self.now_ns + cpu_ns);
                 let has_room = self.queue.has_room(self.schedule.pictures_under_way(), turn.vsync.time_ns);
-                self.schedule.budget().cpu_took(self.cpu_ns);
+                self.schedule.budget().cpu_took(cpu_ns);
                 if has_room {
                     self.number += 1;
                     let way_ns = way(self.number);
                     self.queue.hand_over(self.number, turn.vsync.time_ns);
                     self.drawn.push_back((self.number, self.now_ns + way_ns));
-                    // As the outputs do, but known a little early.
-                    self.schedule.budget().way_took(way_ns);
+                    self.handed_ns.push_back((self.number, self.now_ns));
                 }
-                if let Some(feedback) = self.queue.feedback(None) {
+                let way_ns = self.way_ns.take();
+                if let Some(feedback) = self.queue.feedback(way_ns) {
+                    if let Some(way_ns) = feedback.way_ns {
+                        self.schedule.budget().way_took(way_ns);
+                    }
                     self.schedule.observe(feedback.vsync_ns.expect("the panel tells"));
                     repeated += feedback.repeated.expect("the panel tells");
                     mistimed += feedback.mistimed;
+                    if let Some(given) = feedback.late_given {
+                        self.schedule.budget().refused(given, self.refresh_ns);
+                    }
                     if feedback.late {
                         self.schedule.budget().missed();
+                        self.late.push(turn.vsync.index);
                     }
                 }
             }
             Stretch { repeated, mistimed, lead_ns }
         }
+    }
+
+    /// The way to the display when the card has little to do.
+    fn light(number: u64) -> u64 {
+        uneven(450_000, 500_000, number)
+    }
+
+    /// A way of at least `least_ns`, and at most so much more.
+    fn uneven(least_ns: u64, more_ns: u64, number: u64) -> u64 {
+        least_ns + (more_ns as f64 * even(number + 1_000_000).powi(3)) as u64
+    }
+
+    /// Between 2 and 20 ms for a few pictures, about so many in half a minute at
+    /// 89.53 Hz, and nothing for the others.
+    fn hitches(in_half_a_minute: f64, number: u64) -> u64 {
+        if even(number * 7 + 3) < in_half_a_minute / 2686.0 {
+            2 * MS + (18e6 * even(number * 13 + 5)) as u64
+        } else {
+            0
+        }
+    }
+
+    impl Bench {
+        /// The processor's part is uneven, and the driver takes pictures until so
+        /// long before a refresh.
+        fn uneven(refresh_ns: u64, closes_ns: u64) -> Self {
+            Self { uneven_ns: 500_000, closes_ns, ..Self::at(2, refresh_ns) }
+        }
+
+        /// Refreshes with an old picture in half a minute, and how far ahead
+        /// pictures are begun, in the middle.  Watches so many of them.
+        fn half_minutes(&mut self, count: u64, way: impl Fn(u64) -> u64) -> (f64, u64) {
+            const EVERY: u64 = 15;
+            let (mut repeated, mut leads) = (0, Vec::new());
+            for _ in 0..count * 30_000_000_000 / self.refresh_ns / EVERY {
+                let stretch = self.run_with(EVERY, &way);
+                repeated += stretch.repeated;
+                leads.push(stretch.lead_ns);
+            }
+            leads.sort_unstable();
+            (f64::from(repeated) / count as f64, leads[leads.len() / 2])
+        }
+    }
+
+    const REFRESHES: [u64; 6] = [16_666_667, 13_888_889, 12_500_000, REFRESH, 8_333_333, 6_944_444];
+    /// How long before a refresh the driver takes no more pictures for it, in
+    /// the tests where it does that.
+    const CLOSES: u64 = 1_800_000;
+
+    /// Check these cases at the same time.
+    fn each<T: Send>(cases: impl IntoIterator<Item = T>, check: impl Fn(T) + Sync) {
+        std::thread::scope(|scope| {
+            for case in cases {
+                let check = &check;
+                scope.spawn(move || check(case));
+            }
+        });
+    }
+
+    #[test]
+    fn a_driver_that_wants_pictures_early_costs_neither_old_ones_nor_old_head_poses() {
+        each(REFRESHES, |refresh| {
+            let mut bench = Bench::uneven(refresh, CLOSES);
+            bench.run_with(900, light);
+            let (repeated, lead_ns) = bench.half_minutes(2, light);
+            assert!(repeated <= 2.0 && lead_ns <= 4_500_000, "{refresh}: {repeated}, {lead_ns}");
+            let mut bench = Bench::uneven(refresh, 0);
+            bench.run_with(900, light);
+            let (repeated, lead_ns) = bench.half_minutes(1, light);
+            assert!(repeated == 0.0 && lead_ns <= 2_600_000, "{refresh}: {repeated}, {lead_ns}");
+        });
+    }
+
+    #[test]
+    fn hitches_that_nothing_helps_against_make_no_head_pose_older() {
+        each([(2.0, 4.0), (4.0, 6.0), (8.0, 11.0)], |(count, most)| {
+            let mut bench = Bench::uneven(REFRESH, 0);
+            let way = |number| light(number) + hitches(count, number);
+            bench.half_minutes(1, way);
+            let (repeated, lead_ns) = bench.half_minutes(8, way);
+            // Without any it is 2.4 ms.
+            assert!(repeated > 1.0 && repeated <= most && lead_ns <= 2_900_000, "{count}: {repeated}, {lead_ns}");
+        });
+    }
+
+    #[test]
+    fn what_delays_a_picture_every_second_does_not_make_it_late_every_time() {
+        each([REFRESH, 6_944_444], |refresh| {
+            for every in [60, 96, 150] {
+                for (closes_ns, by_ns) in [(CLOSES, 2 * MS), (0, 2_500_000)] {
+                    let mut bench = Bench::uneven(refresh, closes_ns);
+                    let way = |number: u64| light(number) + if number.is_multiple_of(every) { by_ns } else { 0 };
+                    bench.run_with(900, way);
+                    let (repeated, lead_ns) = bench.half_minutes(1, way);
+                    assert!(repeated <= 5.0 && lead_ns <= 6 * MS, "{refresh}, {every}, {closes_ns}: {repeated}, {lead_ns}");
+                }
+            }
+        });
+    }
+
+    /// No start would be early enough for them, so the others don't pay.
+    #[test]
+    fn what_holds_pictures_up_for_two_refreshes_makes_no_other_head_pose_older() {
+        each([0, CLOSES], |closes_ns| {
+            let mut bench = Bench::uneven(REFRESH, closes_ns);
+            let way = |number: u64| light(number) + if number.is_multiple_of(180) { 22 * MS } else { 0 };
+            bench.run_with(900, way);
+            let (_, lead_ns) = bench.half_minutes(2, way);
+            assert!(lead_ns <= 4_500_000, "{closes_ns}: {lead_ns}");
+        });
+    }
+
+    /// If the driver wants pictures early, some ways fit into a refresh only
+    /// without that.  Those pictures have to be begun a refresh earlier.
+    #[test]
+    fn no_way_to_a_driver_that_wants_pictures_early_makes_many_late() {
+        each([13_888_889, REFRESH, 8_333_333, 6_944_444], |refresh| {
+            for part in (42..=90).step_by(4) {
+                let mut bench = Bench::uneven(refresh, CLOSES);
+                let way = |number| uneven(refresh * part / 100, 500_000, number);
+                bench.run_with(900, way);
+                let (repeated, lead_ns) = bench.half_minutes(1, way);
+                assert!(repeated <= 6.0 && lead_ns < 2 * refresh, "{refresh}, {part} %: {repeated}, {lead_ns}");
+            }
+        });
+    }
+
+    #[test]
+    fn nothing_of_a_heavy_scene_is_left_after_ten_seconds() {
+        const TEN_SECONDS: u64 = 895;
+        each([0, CLOSES], |closes_ns| {
+            for (least_ns, more_ns) in [(10 * MS, 3 * MS), (7 * MS, 3 * MS), (4 * MS, 2 * MS), (3 * MS, 9 * MS)] {
+                let mut bench = Bench::uneven(REFRESH, closes_ns);
+                bench.run_with(900, light);
+                let (_, usual_ns) = bench.half_minutes(1, light);
+                bench.half_minutes(1, |number| uneven(least_ns, more_ns, number) + hitches(6.0, number));
+                bench.run_with(TEN_SECONDS, light);
+                let (repeated, lead_ns) = bench.half_minutes(1, light);
+                assert!(repeated <= 5.0 && lead_ns < usual_ns + 600_000, "{closes_ns}, {least_ns}: {repeated}, {lead_ns} instead of {usual_ns}");
+            }
+        });
+        // Nor of a rough time: a late picture now and then costs as much as ever.
+        let mut bench = Bench::uneven(REFRESH, 0);
+        bench.half_minutes(3, |number| light(number) + if number.is_multiple_of(400) { 15 * MS } else { 0 });
+        let (_, lead_ns) = bench.half_minutes(3, |number| light(number) + if number.is_multiple_of(1343) { 15 * MS } else { 0 });
+        assert!(lead_ns <= 2_600_000, "{lead_ns}");
+    }
+
+    #[test]
+    fn a_late_picture_counts_once_however_late_it_is() {
+        for by_ns in [3 * MS, 8 * MS, 15 * MS, 30 * MS] {
+            let mut bench = Bench::uneven(REFRESH, 0);
+            let way = |number: u64| light(number) + if number % 1000 == 900 { by_ns } else { 0 };
+            bench.run_with(800, way);
+            bench.late.clear();
+            bench.run_with(5_000, way);
+            assert_eq!(bench.late.len(), 5, "{by_ns}: {:?}", bench.late);
+        }
+        // One that sets out after its refresh, and misses the next as well.
+        let mut queue = Queue::default();
+        queue.refresh(90 * MS, 1, 0);
+        queue.refresh(100 * MS, 1, 0);
+        queue.hand_over(1, 101 * MS);
+        assert!(queue.feedback(None).is_some_and(|told| told.late));
+        queue.refresh(110 * MS, 1, 0);
+        assert!(queue.feedback(None).is_some_and(|told| !told.late));
+    }
+
+    #[test]
+    fn a_picture_the_driver_had_in_time_but_showed_late_is_reported() {
+        let mut queue = Queue::default();
+        queue.refresh(90 * MS, 1, 0);
+        queue.refresh(100 * MS, 1, 0);
+        queue.feedback(None);
+        queue.hand_over(1, 110 * MS);
+        queue.given(1, 109 * MS, MS);
+        queue.refresh(110 * MS, 1, 0);
+        let told = queue.feedback(None).expect("there was a refresh");
+        assert_eq!((told.call_ns, told.late_given, told.late), (Some(MS), None, true));
+        queue.refresh(120 * MS, 1, 1);
+        let told = queue.feedback(None).expect("there was a refresh");
+        let ms = MS as i64;
+        assert_eq!((told.call_ns, told.late_given, told.late), (None, Some(Given { begun_ns: -ms, returned_ns: 0 }), false));
+        // One that came after its refresh, and one in time.
+        queue.hand_over(2, 130 * MS);
+        queue.refresh(130 * MS, 1, 1);
+        queue.given(2, 132 * MS, 300);
+        queue.refresh(140 * MS, 1, 2);
+        assert_eq!(queue.feedback(None).and_then(|told| told.late_given), Some(Given { begun_ns: 2 * ms, returned_ns: 2 * ms + 300 }));
+        queue.hand_over(3, 150 * MS);
+        queue.given(3, 145 * MS, 300);
+        queue.refresh(150 * MS, 1, 3);
+        assert_eq!(queue.feedback(None).and_then(|told| told.late_given), None);
     }
 
     /// With one picture at a time, a card that needs as long as a refresh for

@@ -3,9 +3,9 @@
 
 use egui::{RichText, Ui};
 use openvrx_brand::icons;
-use openvrx_brand::theme::{font, palette, Tone};
+use openvrx_brand::theme::{font, palette};
 use openvrx_brand::widgets;
-use openvrx_config::{frame_limit, RuntimeConfig};
+use openvrx_config::{frame_limit, refresh_rate, RuntimeConfig};
 use openvrx_core::device::DeviceClass;
 
 use super::{output, runtime_required, two_columns, PageCtx};
@@ -34,38 +34,7 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
             widgets::card(ui, |ui| {
                 widgets::card_header(ui, icons::MONITOR, "Refresh rate", hmd.map(|h| h.descriptor.model.as_str()), |_| {});
                 ui.add_space(10.0);
-                let mut rates: Vec<u32> = hmd.map(|h| h.display_modes.iter().map(|m| m.refresh_hz().round() as u32).collect()).unwrap_or_default();
-                rates.sort_unstable();
-                rates.dedup();
-                // A chosen rate stays, also when this headset doesn't have it.
-                let chosen = config.compositor.forced_refresh_hz;
-                let missing = chosen != 0 && !rates.contains(&chosen);
-                if missing {
-                    rates.push(chosen);
-                    rates.sort_unstable();
-                }
-                if rates.is_empty() {
-                    ui.label(RichText::new("No headset has reported display modes.").color(p.text_dim));
-                } else {
-                    let mut options: Vec<(u32, String)> = vec![(0, "Auto".into())];
-                    options.extend(rates.iter().map(|r| (*r, format!("{r} Hz"))));
-                    let refs: Vec<(u32, &str)> = options.iter().map(|(v, s)| (*v, s.as_str())).collect();
-                    widgets::chips(ui, "refresh", &mut config.compositor.forced_refresh_hz, &refs);
-                    ui.add_space(6.0);
-                    if missing && config.compositor.forced_refresh_hz == chosen {
-                        let text = match hmd {
-                            Some(_) => format!("The headset that is connected now has no {chosen} Hz mode, so it uses its default."),
-                            None => "No headset has reported display modes.".to_owned(),
-                        };
-                        widgets::callout(ui, icons::WARNING, Tone::Warn, &text);
-                        ui.add_space(6.0);
-                    }
-                    ui.label(
-                        RichText::new("Auto uses the headset's default mode. Higher rates need more GPU headroom per frame.")
-                            .font(font::regular(12.5))
-                            .color(p.text_dim),
-                    );
-                }
+                refresh_rate(ui, model, &mut config.compositor.forced_refresh_hz);
             });
             widgets::card(ui, |ui| {
                 widgets::card_header(ui, icons::FRAME_CORNERS, "Render resolution", Some("Relative to what the headset recommends"), |_| {});
@@ -232,6 +201,29 @@ pub(super) fn refresh_hz(config: &RuntimeConfig, model: &Model) -> f32 {
         .map(|m| m.refresh_hz())
         .filter(usable)
         .unwrap_or(90.0)
+}
+
+/// A circle for each refresh rate that the headset has.
+fn refresh_rate(ui: &mut Ui, model: &Model, chosen: &mut u32) {
+    let hmd = model.devices.iter().find(|d| d.descriptor.class == DeviceClass::HeadMountedDisplay);
+    let rates = refresh_rate::offered(hmd.iter().flat_map(|h| &h.display_modes).map(|mode| mode.refresh_hz()));
+    if rates.is_empty() {
+        let text = if hmd.is_some() { "The headset doesn't say which refresh rates it has." } else { "Connect a headset to see its refresh rates." };
+        ui.label(RichText::new(text).color(palette().text_dim));
+        return;
+    }
+    let running = model.live.compositor.as_ref().map_or(0.0, |c| c.refresh_hz);
+    let names: Vec<String> = rates.iter().map(|hz| format!("{hz} Hz")).collect();
+    let options: Vec<(u32, &str)> = rates.iter().copied().zip(names.iter().map(String::as_str)).collect();
+    if let Some(rate) = widgets::circles(ui, "refresh", &options, refresh_rate::current(&rates, *chosen, running)) {
+        *chosen = rate;
+    }
+    ui.add_space(6.0);
+    let text = match rates[..] {
+        [only] => format!("This headset only runs at {only} Hz."),
+        _ => "A higher rate is smoother, but leaves games less time for each frame.".to_owned(),
+    };
+    ui.label(RichText::new(text).font(font::regular(12.5)).color(palette().text_dim));
 }
 
 /// The slider for a field-of-view fraction.

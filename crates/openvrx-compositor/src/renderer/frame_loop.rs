@@ -31,7 +31,7 @@ use super::reports::{try_lock, Journal, Note, Reports};
 use super::schedule::{Schedule, Turn, DEFAULT_REFRESH_NS};
 use super::sessions::Timing;
 use super::settings::Settings;
-use super::summary::Summary;
+use super::summary::{Start, Summary};
 use super::wait::{Precedence, Signal, Sleeper};
 use super::workshop::Job;
 use super::world::World;
@@ -261,7 +261,7 @@ impl FrameLoop {
             photons_ns,
             presenting: self.panel.is_some(),
         });
-        self.listen(refresh_ns);
+        self.listen(turn.vsync, refresh_ns);
         self.without += turn.skipped;
         if outcome.left_out {
             // Counted with the next picture, which has what this one had.
@@ -336,7 +336,7 @@ impl FrameLoop {
     }
 
     /// Follow what the display says about its refreshes.
-    fn listen(&mut self, refresh_ns: u64) {
+    fn listen(&mut self, vsync: Vsync, refresh_ns: u64) {
         let Some(feedback) = self.machine.as_mut().and_then(|m| m.feedback(refresh_ns)) else { return };
         if let Some(vsync_ns) = feedback.vsync_ns {
             self.schedule.observe(vsync_ns);
@@ -349,9 +349,13 @@ impl FrameLoop {
             *self.repeated.get_or_insert(0) += repeated;
         }
         self.mistimed += feedback.mistimed;
+        if let Some(given) = feedback.late_given {
+            self.schedule.budget().refused(given, refresh_ns);
+        }
         if feedback.late {
             self.schedule.budget().missed();
         }
+        self.summary.heard(&feedback, vsync.index);
     }
 
     /// Note what the refresh was like.
@@ -374,7 +378,8 @@ impl FrameLoop {
             pose_age_ms: outcome.head.map_or(0.0, |head| milliseconds(lights_up_ns.saturating_sub(head.read_ns))),
         };
         self.unseen = false;
-        if let Some(line) = self.summary.add(&timing, self.schedule.pictures_under_way() > 1) {
+        let start = Start { lead_ns: self.schedule.lead_ns(), refresh_ns: self.schedule.period_ns(), early: self.schedule.pictures_under_way() > 1, closes_ns: self.schedule.budget().closes_ns() };
+        if let Some(line) = self.summary.add(&timing, &start) {
             self.note(Note::Summary(line));
         }
         self.journal.write(outcome.work, timing);

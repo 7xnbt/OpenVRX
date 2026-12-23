@@ -395,6 +395,7 @@ impl Panel {
         self.taken.present(surface).map_err(|e| self.lost(e))?;
         let now_ns = shared_now_ns();
         self.showing_ns = now_ns - before_ns;
+        locked(&counter.queue).given(parcel.number, before_ns, self.showing_ns);
         if !filled {
             counter.way.note(now_ns.saturating_sub(parcel.handed_ns));
         }

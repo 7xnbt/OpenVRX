@@ -18,7 +18,7 @@ use crate::motion::{self, easing};
 use crate::styled::{self, Styled};
 use crate::theme::{font, mix, palette, with_alpha, Palette, Tone};
 
-pub use crate::choices::chips;
+pub use crate::choices::{chips, circles};
 pub use crate::inputs::{control_line, segmented, setting_row, slider, toggle, Slider, CONTROL_COLUMN};
 pub use charts::{meter, paint_meter, paint_ring, paint_series, plot, spinner, stat, trim_number, Series};
 

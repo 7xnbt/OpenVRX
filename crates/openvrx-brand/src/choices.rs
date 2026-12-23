@@ -72,11 +72,77 @@ fn chip(ui: &mut Ui, id: egui::Id, label: &str, selected: bool) -> Response {
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// A choice of one of `options`, each a circle with its label.  Returns the
+/// one that was clicked, also when it is `selected` already: that may only
+/// be what counts without a choice.
+pub fn circles<T: PartialEq + Copy>(ui: &mut Ui, id_salt: impl Hash, options: &[(T, &str)], selected: Option<T>) -> Option<T> {
+    let id = ui.make_persistent_id(id_salt);
+    let mut clicked = None;
+    // As for chips.
+    ui.horizontal_wrapped(|ui| {
+        let gap = styled::of(Element::Chips).spacing(6.0);
+        ui.spacing_mut().item_spacing = vec2(gap + 10.0, gap);
+        for (i, (option, label)) in options.iter().enumerate() {
+            if circle(ui, id.with(i), label, selected == Some(*option)).clicked() {
+                clicked = Some(*option);
+            }
+        }
+    });
+    clicked
+}
+
+fn circle(ui: &mut Ui, id: egui::Id, label: &str, selected: bool) -> Response {
+    const RADIUS: f32 = 8.0;
+    let p = palette();
+    let s = styled::of(Element::Chips);
+    let face = s.font(Weight::Regular, 13.5);
+    let text = ui.fonts(|f| f.layout_no_wrap(label.to_owned(), face.clone(), Color32::PLACEHOLDER).size().x);
+    let (rect, response) = ui.allocate_exact_size(vec2(2.0 * RADIUS + 8.0 + text + 4.0, s.height(29.0)), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, selected, label));
+    if ui.is_rect_visible(rect) {
+        let hover = s.animate_bool(ui.ctx(), id.with("hover"), response.hovered() && !selected, motion::FAST);
+        let on = s.animate_bool(ui.ctx(), id.with("on"), selected, motion::FAST);
+        let accent = s.accent(p.accent);
+        let painter = ui.painter_at(rect.expand(4.0));
+        let center = rect.left_center() + vec2(RADIUS + 1.0, 0.0);
+        let ring = mix(mix(s.border(p.stroke_hi), p.text_dim, hover), accent, on);
+        painter.circle(center, RADIUS, s.fill(p.surface_hi), Stroke::new(1.5, ring));
+        painter.circle_filled(center, (RADIUS - 3.5) * on, accent);
+        let color = s.text(mix(p.text, p.text_strong, hover.max(on)));
+        painter.text(center + vec2(RADIUS + 8.0, 0.0), Align2::LEFT_CENTER, label, face, color);
+        if response.has_focus() {
+            paint_focus(&painter, rect, s.corner(8).nw);
+        }
+    }
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
 #[cfg(test)]
 mod tests {
     use egui::{pos2, vec2, Event, Modifiers, PointerButton, Rect};
 
-    use super::chips;
+    use super::{chips, circles};
+
+    #[test]
+    fn a_circle_can_be_clicked_also_when_it_is_the_one() {
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let mut clicked = Vec::new();
+        let pos = pos2(16.0, 20.0);
+        let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        for selected in [None, Some(90)] {
+            for events in [vec![Event::PointerMoved(pos)], vec![button(true)], vec![button(false)], vec![]] {
+                let screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(260.0, 300.0)));
+                // Only what the closure reports is of interest.
+                let _ = ctx.run(egui::RawInput { screen_rect, events, ..Default::default() }, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        clicked.extend(circles(ui, "rates", &[(90, "90 Hz"), (120, "120 Hz")], selected));
+                    });
+                });
+            }
+        }
+        assert_eq!(clicked, [90, 90]);
+    }
 
     #[test]
     fn choices_wrap_and_can_be_picked() {

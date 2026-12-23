@@ -18,7 +18,7 @@ use openvrx_config::camera::{
     PANEL_WIDTH_RANGE, SATURATION_RANGE,
 };
 use openvrx_config::headset::{BRIGHTNESS_RANGE, DASHBOARD_DISTANCE_RANGE, DASHBOARD_HEIGHT_RANGE, DASHBOARD_SCALE_RANGE, LASER_LENGTH_RANGE};
-use openvrx_config::{CameraEyes, CameraView, DashboardColors, EnvironmentConfig, HexColor, OutputChoice, RuntimeConfig};
+use openvrx_config::{refresh_rate, CameraEyes, CameraView, DashboardColors, EnvironmentConfig, HexColor, OutputChoice, RuntimeConfig};
 use openvrx_ipc::status::RefreshTiming;
 
 use super::playing::{frame_cap, percent, pixels, RESOLUTION, VIEW, WORLD};
@@ -179,18 +179,14 @@ fn own_frame_caps(state: &State) -> Vec<String> {
     names
 }
 
-/// The refresh rates there is room for: the fastest, and the `chosen` one
-/// (0 when none is) in place of the slowest of them.
-fn offered_rates(rates: &[u32], chosen: u32) -> Vec<u32> {
-    let mut offered = rates[rates.len().saturating_sub(6)..].to_vec();
-    if !offered.is_empty() && chosen != 0 && !offered.contains(&chosen) {
-        if offered.len() == 6 {
-            offered.remove(0);
-        }
-        offered.push(chosen);
-        offered.sort_unstable();
+/// The refresh rates there is room for: the fastest of the headset's, and the
+/// `current` one in place of the slowest of them.
+fn shown_rates(rates: &[u32], current: Option<u32>) -> Vec<u32> {
+    let mut shown = rates[rates.len().saturating_sub(5)..].to_vec();
+    if let Some(slow) = current.filter(|hz| rates.contains(hz) && !shown.contains(hz)) {
+        shown[0] = slow;
     }
-    offered
+    shown
 }
 
 fn video(ui: &mut Ui, state: &State, act: &mut Vec<Action>) {
@@ -198,16 +194,18 @@ fn video(ui: &mut Ui, state: &State, act: &mut Vec<Action>) {
     let hz = if state.compositor.refresh_hz > 0.0 { state.compositor.refresh_hz } else { 90.0 };
     output(ui, state, act);
     group(ui, "For all applications", |ui, rows| {
-        let forced = config.forced_refresh_hz;
-        let rates = offered_rates(&state.refresh_rates, forced);
-        if rates.len() > 1 {
-            let names: Vec<String> = std::iter::once("Auto".to_owned()).chain(rates.iter().map(u32::to_string)).collect();
+        let current = refresh_rate::current(&state.refresh_rates, config.forced_refresh_hz, state.compositor.refresh_hz);
+        let rates = shown_rates(&state.refresh_rates, current);
+        if !rates.is_empty() {
+            let names: Vec<String> = rates.iter().map(u32::to_string).collect();
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
-            let selected = if forced == 0 { Some(0) } else { rates.iter().position(|r| *r == forced).map(|i| i + 1) };
-            let detail = format!("{:.0} Hz at the moment", state.compositor.refresh_hz);
-            if let Some(index) = rows.choice(ui, "refresh", "Refresh rate", &detail, &names, selected) {
-                let rate = if index == 0 { 0 } else { rates[index - 1] };
-                act.push(configure("refresh", rate, |c, v| c.compositor.forced_refresh_hz = v));
+            let selected = current.and_then(|hz| rates.iter().position(|rate| *rate == hz));
+            let detail = match rates[..] {
+                [_] => "In Hz. This headset has no other",
+                _ => "In Hz. Higher is smoother, but harder for games",
+            };
+            if let Some(index) = rows.circles(ui, "refresh", "Refresh rate", detail, &names, selected) {
+                act.push(configure("refresh", rates[index], |c, v| c.compositor.forced_refresh_hz = v));
             }
         }
         let size = pixels(state.compositor.render_size, config.render_scale);

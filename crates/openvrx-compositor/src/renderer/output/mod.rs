@@ -48,7 +48,7 @@ use openvrx_ipc::shared::Placement;
 
 use super::paint::{Canvas, Painter};
 use crate::gpu::{self, Card, Gpu, Rank, Vendor};
-use crate::timing::Vsync;
+use crate::timing::{Given, Vsync};
 
 pub use errands::Runners;
 
@@ -132,6 +132,12 @@ pub struct Feedback {
     /// others are ([`Self::behind`]): the head was somewhere else than they
     /// were drawn for.
     pub mistimed: u32,
+    /// The longest call since the last time that gave the display's driver a
+    /// picture; `None` when there was none or the output doesn't measure it.
+    pub call_ns: Option<u64>,
+    /// When the driver was given a picture that came too late for its refresh.
+    /// The newest since the last time, if there was one and the output knows.
+    pub late_given: Option<Given>,
 }
 
 /// What a picture was drawn for.

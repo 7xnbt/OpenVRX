@@ -9,7 +9,7 @@ use openvrx_brand::elements::{Element, Style};
 use openvrx_brand::icons;
 use openvrx_brand::look::Appearance;
 use openvrx_brand::theme::Tone;
-use openvrx_config::{DashboardColors, DashboardConfig};
+use openvrx_config::{refresh_rate, DashboardColors, DashboardConfig};
 use openvrx_core::properties::id as prop;
 use openvrx_ipc::events;
 use openvrx_ipc::session::{AppKind, AppRequest, AppResponse};
@@ -338,8 +338,10 @@ impl App {
     /// What the headset can do.
     pub(super) fn read_headset(&mut self) {
         let Some(headset) = self.link.device(0) else { return };
-        let rates = headset.properties.get(prop::DISPLAY_AVAILABLE_FRAME_RATES).and_then(|v| v.as_floats()).unwrap_or_default();
-        self.state.refresh_rates = whole_rates(&rates);
+        let named = headset.properties.get(prop::DISPLAY_AVAILABLE_FRAME_RATES).and_then(|v| v.as_floats()).filter(|rates| !rates.is_empty());
+        // Some drivers only name the one it runs at.
+        let rates = named.unwrap_or_else(|| headset.properties.float(prop::DISPLAY_FREQUENCY).into_iter().collect());
+        self.state.refresh_rates = refresh_rate::offered(rates);
         self.view.dirty = true;
     }
 
@@ -369,27 +371,12 @@ impl App {
     }
 }
 
-/// The refresh rates to choose from, in order.  The setting keeps whole
-/// hertz, so 119.88 and 120 Hz are one choice.
-fn whole_rates(rates: &[f32]) -> Vec<u32> {
-    let mut rates: Vec<u32> = rates.iter().filter(|r| r.is_finite() && **r > 1.0).map(|r| r.round() as u32).collect();
-    rates.sort_unstable();
-    rates.dedup();
-    rates
-}
-
 #[cfg(test)]
 mod tests {
     use openvrx_assets::tint::IconTint;
     use openvrx_brand::color::Mode;
 
     use super::*;
-
-    #[test]
-    fn every_refresh_rate_is_offered_once() {
-        assert_eq!(whole_rates(&[143.86, 120.0, 119.88, 144.0, 89.53, f32::NAN, 0.0]), [90, 120, 144]);
-        assert!(whole_rates(&[]).is_empty());
-    }
 
     #[test]
     fn windows_tells_the_time() {

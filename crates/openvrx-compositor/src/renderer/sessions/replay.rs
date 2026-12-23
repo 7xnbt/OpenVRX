@@ -53,6 +53,8 @@ struct Game {
 #[derive(Debug, Clone, Copy)]
 struct Shown {
     fresh: f64,
+    /// Of those, the ones that were in a picture that wasn't left out.
+    seen: f64,
     repeated: f64,
     /// At another refresh than the program was told.
     mistimed: f64,
@@ -72,11 +74,13 @@ fn steady(_: u64) -> u64 {
 }
 
 fn play(game: &Game, limit: f32, lead: impl Fn(u64) -> u64) -> Shown {
-    play_with(game, limit, lead, 1_000_000)
+    play_with(game, limit, lead, 1_000_000, 0)
 }
 
 /// `way_ns`: how long the compositor's own pictures are on the graphics card.
-fn play_with(game: &Game, limit: f32, lead: impl Fn(u64) -> u64, way_ns: u64) -> Shown {
+/// `late_every`: one in so many of them is late, so that the display has no
+/// room for the next one and it is left out; 0 for none.
+fn play_with(game: &Game, limit: f32, lead: impl Fn(u64) -> u64, way_ns: u64, late_every: u64) -> Shown {
     let gpu = Gpu::new(AdapterChoice::Software, false).expect("the software device");
     let fence = gpu.create_shared_fence().expect("a fence");
     let mut session = Session::new(setup(7, AppKind::Scene), fence);
@@ -97,6 +101,7 @@ fn play_with(game: &Game, limit: f32, lead: impl Fn(u64) -> u64, way_ns: u64) ->
     let (mut pictures, mut drawn): (Vec<u64>, u64) = (vec![0], 0);
     let mut waited = 0;
     let (mut watched_ns, mut refresh) = (0, 2u64);
+    let (mut last_seen, mut seen) = (0, 0);
     let (mut picked_up, mut fresh, mut repeated, mut mistimed, mut ages) = (false, 0, 0, 0, Vec::new());
     let mut now_ns = REFRESH;
     while refresh < FIRST + COUNTED {
@@ -146,6 +151,11 @@ fn play_with(game: &Game, limit: f32, lead: impl Fn(u64) -> u64, way_ns: u64) ->
             session.look(vsync.time_ns, REFRESH);
             let taken = session.take(now_ns, vsync.time_ns + PHOTONS, pictures.len() as u64 - 1, |_, _| {});
             pictures.push(now_ns + DRAWING + way_ns);
+            let left_out = late_every != 0 && refresh.is_multiple_of(late_every);
+            if !left_out && session.ledger.stats.shown > last_seen {
+                last_seen = session.ledger.stats.shown;
+                seen += u32::from(refresh >= FIRST);
+            }
             if refresh >= FIRST {
                 if taken {
                     let (ticket, began_ns, _) = frames[session.ledger.stats.shown as usize - 1];
@@ -172,7 +182,7 @@ fn play_with(game: &Game, limit: f32, lead: impl Fn(u64) -> u64, way_ns: u64) ->
     let per_second = |count: u32| f64::from(count) / (COUNTED * REFRESH) as f64 * 1e9;
     let age_ms = ages[ages.len() / 2] as f64 / 1e6;
     let waited_ms = waited as f64 / (COUNTED * REFRESH) as f64 * 1e3;
-    Shown { fresh: per_second(fresh), repeated: per_second(repeated), mistimed: per_second(mistimed), age_ms, waited_ms }
+    Shown { fresh: per_second(fresh), seen: per_second(seen), repeated: per_second(repeated), mistimed: per_second(mistimed), age_ms, waited_ms }
 }
 
 /// What the user's games needed, as the log of their test says it.
@@ -223,6 +233,20 @@ fn a_limit_shows_every_frame_as_long_as_the_others() {
     assert!((43.0..45.5).contains(&shown.fresh) && shown.mistimed < 1.5, "{shown:.1?}");
 }
 
+/// The refresh that shows the picture before again is the only one a game
+/// loses to a late picture: its rhythm goes on.
+#[test]
+fn a_late_picture_costs_a_game_one_refresh() {
+    let game = Game { processor: Spread(4.2, 6.1), card: Spread(1.0, 1.4), hitch_ms: 0 };
+    for late_every in [96, 30] {
+        let shown = play_with(&game, 0.0, |_| 4_100_000, 600_000, late_every);
+        println!("one in {late_every} late: {shown:.1?}");
+        let lost = 1e9 / REFRESH as f64 - shown.seen;
+        assert!(lost < 1e9 / REFRESH as f64 / late_every as f64 + 0.2, "one in {late_every}: {shown:.1?}");
+        assert!(shown.repeated < 0.2 && shown.mistimed < 0.2, "one in {late_every}: {shown:.1?}");
+    }
+}
+
 /// While the compositor has two pictures under way, a game's images come back
 /// later: as soon as the card is done with the compositor's picture, which can
 /// be nearly a refresh after the next frame was picked up.
@@ -235,8 +259,8 @@ fn a_game_does_not_wait_for_images_while_the_compositors_pictures_take_long() {
         ] {
             let way = (REFRESH as f64 * part) as u64;
             let lead = move |_| (way + DRAWING + 600_000).min(REFRESH / 10 * 19);
-            let quick = play_with(&game, 0.0, lead, 1_000_000);
-            let slow = play_with(&game, 0.0, lead, way);
+            let quick = play_with(&game, 0.0, lead, 1_000_000, 0);
+            let slow = play_with(&game, 0.0, lead, way, 0);
             println!("{what}, way {part}: {quick:.1?}\n    {slow:.1?}");
             assert!(slow.waited_ms < 60.0, "{what}, way {part}: {slow:.1?}");
             assert!((slow.age_ms - quick.age_ms).abs() < 0.5 && slow.fresh > quick.fresh - 0.5, "{what}, way {part}: {slow:.1?} instead of {quick:.1?}");

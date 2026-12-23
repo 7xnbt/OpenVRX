@@ -188,6 +188,13 @@ impl Rows {
         widgets::segments(ui, place, name, options, selected)
     }
 
+    /// One of a few short values, each with a circle.  Returns the one that
+    /// was clicked, also when it is the selected one.
+    pub fn circles(&mut self, ui: &mut Ui, name: &str, title: &str, detail: &str, options: &[&str], selected: Option<usize>) -> Option<usize> {
+        let place = self.describe(ui, title, detail, widgets::CIRCLE * options.len() as f32, 42.0);
+        widgets::circles(ui, place, name, options, selected)
+    }
+
     /// Something that is done when the button at its end is clicked.
     #[allow(clippy::too_many_arguments)]
     pub fn button(&mut self, ui: &mut Ui, name: &str, title: &str, detail: &str, weight: Weight, label: &str, enabled: bool) -> bool {

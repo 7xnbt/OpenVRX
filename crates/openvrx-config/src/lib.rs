@@ -19,6 +19,7 @@ pub mod games;
 pub mod headset;
 pub mod models;
 pub mod power;
+pub mod refresh_rate;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

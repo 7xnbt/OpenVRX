@@ -218,6 +218,35 @@ pub fn segments(ui: &Ui, rect: Rect, name: &str, options: &[&str], selected: Opt
     clicked
 }
 
+/// How wide one of the [`circles`] is with its label.
+pub const CIRCLE: f32 = 68.0;
+
+/// Circles in a row, each with a short label, of which one is filled.
+pub fn circles(ui: &Ui, rect: Rect, name: &str, options: &[&str], selected: Option<usize>) -> Option<usize> {
+    const RADIUS: f32 = 10.0;
+    let p = palette();
+    let s = styled::of(Element::DashControl);
+    let mut clicked = None;
+    for (index, option) in options.iter().enumerate() {
+        let place = Rect::from_min_size(pos2(rect.left() + index as f32 * CIRCLE, rect.top()), vec2(CIRCLE, rect.height()));
+        let touch = touch(ui, place, &format!("{name}:{index}"), true);
+        let on = selected == Some(index);
+        let on_part = motion::bool(ui.ctx(), Id::new((ui.ctx().viewport_id(), name, index, "on")), on, motion::FAST);
+        let accent = s.accent(p.accent);
+        let center = pos2(place.left() + RADIUS + 4.0, place.center().y);
+        let ring = mix(mix(p.stroke_hi, p.text, 0.4 + 0.6 * touch.hover), accent, on_part);
+        ui.painter().circle(center, RADIUS, s.fill(p.well), egui::Stroke::new(2.0, ring));
+        ui.painter().circle_filled(center, (RADIUS - 4.5) * on_part, accent);
+        let ink = mix(p.text, p.text_strong, touch.hover.max(on_part));
+        let left = center.x + RADIUS + 7.0;
+        line(ui, pos2(left, center.y), Align2::LEFT_CENTER, option, font::semibold(15.0), ink, place.right() - left);
+        if touch.clicked {
+            clicked = Some(index);
+        }
+    }
+    clicked
+}
+
 /// A switch.
 pub fn switch(ui: &Ui, center: Pos2, name: &str, on: bool, hover: f32) {
     let p = palette();
