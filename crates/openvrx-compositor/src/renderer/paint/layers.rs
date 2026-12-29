@@ -4,6 +4,7 @@ use std::f32::consts::TAU;
 
 use glam::Mat4;
 use windows::core::Result;
+use windows::Win32::Graphics::Direct3D11::ID3D11ShaderResourceView;
 
 use super::shaders::Program;
 use super::tools::{Depth, Mix, Tools};
@@ -14,6 +15,7 @@ const HOW_OPAQUE: u32 = 1;
 const HOW_STRAIGHT: u32 = 2;
 const HOW_ENCODED: u32 = 4;
 const HOW_HARD: u32 = 8;
+const HOW_MOVED: u32 = 16;
 
 /// Angle of a bent panel that one flat strip stands for.  On a panel one
 /// metre away that is off by a third of a millimetre at most.
@@ -41,8 +43,9 @@ fn strips(width: f32, bend: f32) -> u32 {
     ((width * bend).min(TAU) / STRIP_ANGLE).ceil().max(1.0) as u32
 }
 
-/// Draw an image as `view` sees it.
-pub fn draw(tools: &Tools, view: &EyeView, layer: &Drawn, depth: Depth) -> Result<()> {
+/// Draw an image as `view` sees it.  `shift` says where the places of a whole
+/// view have moved from since it was drawn ([`super::motion`]).
+pub fn draw(tools: &Tools, view: &EyeView, layer: &Drawn, shift: Option<&ID3D11ShaderResourceView>, depth: Depth) -> Result<()> {
     let look = &layer.look;
     let flag = |set: bool, flag: u32| if set { flag } else { 0 };
     let mut constants = Constants {
@@ -54,7 +57,11 @@ pub fn draw(tools: &Tools, view: &EyeView, layer: &Drawn, depth: Depth) -> Resul
         bias: look.bias,
         texels: [layer.image.size[0] as f32, layer.image.size[1] as f32, look.opacity.clamp(0.0, 1.0), layer.image.mips as f32],
         how: [
-            flag(look.opaque, HOW_OPAQUE) | flag(look.straight, HOW_STRAIGHT) | flag(layer.image.encoded, HOW_ENCODED) | flag(look.hard, HOW_HARD),
+            flag(look.opaque, HOW_OPAQUE)
+                | flag(look.straight, HOW_STRAIGHT)
+                | flag(layer.image.encoded, HOW_ENCODED)
+                | flag(look.hard, HOW_HARD)
+                | flag(shift.is_some(), HOW_MOVED),
             0,
             0,
             0,
@@ -82,7 +89,13 @@ pub fn draw(tools: &Tools, view: &EyeView, layer: &Drawn, depth: Depth) -> Resul
     tools.constants(&constants)?;
     tools.programs(vertex, pixel, Mix::Over, depth);
     tools.image(&layer.image.view);
+    if shift.is_some() {
+        tools.shift(shift);
+    }
     tools.draw(count);
+    if shift.is_some() {
+        tools.shift(None);
+    }
     Ok(())
 }
 

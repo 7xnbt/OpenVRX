@@ -253,6 +253,36 @@ fn a_picture_without_models_needs_no_smoothing_and_looks_the_same() {
 }
 
 #[test]
+fn devices_reflect_as_much_light_as_wanted() {
+    // A Vive controller's materials have no shine at all, others only that.
+    for (specular, diffuse) in [(0.0, 0.5), (1.0, 0.05)] {
+        reflects_as_much_as_wanted(specular, diffuse);
+    }
+}
+
+fn reflects_as_much_as_wanted(specular: f32, diffuse: f32) {
+    let mut bench = Bench::new();
+    let mut model = fallback::build(FallbackModel::Tracker, &FallbackColors::default());
+    model.meshes.iter_mut().for_each(|m| m.colors.clear());
+    model.materials.iter_mut().for_each(|m| (m.specular, m.shininess, m.diffuse) = (specular, 2.0, [diffuse; 3]));
+    let model = Arc::new(GpuModel::new(&bench.gpu, &model).expect("a model"));
+    let placement = Placement::new(Vec3::new(0.0, 0.0, -0.4), Quat::from_rotation_x(0.6));
+    bench.picture.models = vec![ModelInstance { model, placement }];
+    let pictures = [0.0, 0.5, 1.0].map(|reflections| {
+        bench.picture.model_look = ModelLook { reflections, ..ModelLook::default() };
+        let [eye, _] = bench.draw();
+        (60..140).flat_map(|y| (60..140).map(move |x| (x, y))).map(|(x, y)| light(eye.at(x, y)[1])).collect::<Vec<_>>()
+    });
+    // Only where the light falls on the model.
+    let lit: Vec<usize> = (0..pictures[0].len()).filter(|i| pictures[2][*i] > pictures[0][*i] + 0.01).collect();
+    assert!(lit.len() > 200, "shine {specular}: light on {} pixels", lit.len());
+    let [none, half, all] = pictures.map(|p| lit.iter().map(|i| p[*i]).sum::<f32>());
+    assert!(all > none * 1.5, "shine {specular}: {none} {half} {all}");
+    let part = (half - none) / (all - none);
+    assert!((0.45..0.6).contains(&part), "shine {specular}, half of the light: {part}");
+}
+
+#[test]
 fn device_models_can_be_tinted_and_seen_through() {
     let mut bench = Bench::new();
     let model = fallback::build(FallbackModel::Tracker, &FallbackColors::default());
@@ -269,10 +299,10 @@ fn device_models_can_be_tinted_and_seen_through() {
     // Where the model is, and not only at its edges.
     let covered: Vec<usize> = (0..stock.len()).filter(|i| stock[*i][1] < 128).collect();
     assert!(covered.len() > 200, "the model covers {} pixels", covered.len());
-    let red = draw(&mut bench, ModelLook { tint: [1.0, 0.0, 0.0], opacity: 1.0 });
+    let red = draw(&mut bench, ModelLook { tint: [1.0, 0.0, 0.0], ..ModelLook::default() });
     let reddish = covered.iter().filter(|i| red[**i][1] < 8 && red[**i][2] < 8).count();
     assert!(reddish * 10 > covered.len() * 9, "{reddish} of {} are tinted", covered.len());
-    let faint = draw(&mut bench, ModelLook { tint: [1.0; 3], opacity: 0.3 });
+    let faint = draw(&mut bench, ModelLook { opacity: 0.3, ..ModelLook::default() });
     // The green panel behind shows through.
     let through = covered.iter().filter(|i| faint[**i][1] > stock[**i][1] + 60).count();
     assert!(through * 10 > covered.len() * 9, "{through} of {} let the panel through", covered.len());

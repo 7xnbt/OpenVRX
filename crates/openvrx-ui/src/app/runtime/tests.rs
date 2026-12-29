@@ -6,6 +6,7 @@ use egui::{Context, RawInput, ViewportEvent, ViewportId};
 use openvrx_ipc::Endpoint;
 
 use super::*;
+use crate::app::crashes::Crashes;
 use crate::app::{AppAction, Args};
 use crate::backend::Update;
 use crate::prefs::{Loaded, Prefs};
@@ -21,7 +22,10 @@ fn app(program: Program) -> (App, Context) {
     let programs = Programs { runtime: Some(program), ..Programs::default() };
     let loaded = Loaded { prefs: Prefs::default(), notice: None, save: false };
     let ctx = Context::default();
-    (App::talking_to(endpoint, ctx.clone(), args, programs, loaded, None, false), ctx)
+    let mut app = App::talking_to(endpoint, ctx.clone(), args, programs, loaded, None, false);
+    // Never the user's: a crash moves the log.
+    app.crashes = Crashes::new(std::env::temp_dir().join(format!("openvrx-ui-test-no-logs-{}", std::process::id())));
+    (app, ctx)
 }
 
 /// An app that says so when it tries to start its runtime: there is none.
@@ -263,4 +267,184 @@ fn a_runtime_that_never_listened_is_not_waited_for_as_long() {
     assert!(app.daemon.running());
     app.supervise(7.5);
     assert!(!app.daemon.running());
+}
+
+#[test]
+fn acting_as_steamvr_changes_only_that_setting() {
+    let (mut app, ctx) = app_without_runtime();
+    let config = openvrx_config::RuntimeConfig::default();
+    app.model.config = Some(config.clone());
+    app.handle(&ctx, vec![AppAction::ActAsSteamVr(true)], 1.0);
+    assert_eq!(app.state.config.current(&app.model), Some(config.clone()), "there is no runtime that could take it");
+
+    connect(&mut app, Conn::Connected);
+    app.model.config = Some(config.clone());
+    app.handle(&ctx, vec![AppAction::ActAsSteamVr(true)], 2.0);
+    let changed = app.state.config.current(&app.model).unwrap();
+    assert_eq!(crate::config_edit::diff(Some(&config), &changed), ["compat.act_as_steamvr"]);
+}
+
+#[test]
+fn a_report_without_a_runtime_says_nothing_about_the_last_one() {
+    let (mut app, ctx) = app_without_runtime();
+    app.model.report = Some(Err("the disk was full".into()));
+    // Only begun: the file would go into the user's folder.
+    app.handle(&ctx, vec![AppAction::Report { reveal: false }], 1.0);
+    assert_eq!(app.model.report, None);
+}
+
+/// An app whose runtime ends at once with this exit code, and that knows that
+/// nobody is at its endpoint.  Its logs are in a folder of their own.
+#[cfg(windows)]
+fn app_with_runtime_that_ends(name: &str, code: u32) -> App {
+    let arguments = ["-NoProfile", "-Command", &format!("exit {} #", code as i32)].map(String::from).to_vec();
+    let (mut app, _) = app(Program { file: "powershell.exe".into(), arguments });
+    let logs = std::env::temp_dir().join(format!("openvrx-ui-test-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&logs);
+    std::fs::create_dir_all(&logs).unwrap();
+    app.crashes = Crashes::new(logs);
+    connect(&mut app, Conn::Down("nobody is there".into()));
+    app
+}
+
+/// Let the app watch its runtime until that process has ended.
+#[cfg(windows)]
+fn watch_until_it_ends(app: &mut App, now: f64) {
+    let pid = app.daemon.pid().expect("it runs");
+    let start = std::time::Instant::now();
+    while app.daemon.pid() == Some(pid) {
+        assert!(start.elapsed().as_secs() < 20, "it never ended");
+        app.supervise(now);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// What the runtime writes down when it crashes.
+#[cfg(windows)]
+fn write_report(app: &App, ending: &str, place: &str) {
+    let pid = app.daemon.pid().expect("it runs");
+    let text = format!("OpenVRX test crashed\nprocess {pid}\nending {ending}\ncode 0xc0000005\nin {place}\n");
+    std::fs::write(app.crashes.logs.join("openvrxd.crash.txt"), text).unwrap();
+}
+
+#[cfg(windows)]
+const ACCESS_VIOLATION: u32 = 0xC000_0005;
+#[cfg(windows)]
+const STARTS_AGAIN: &str = "The runtime crashed and starts again";
+#[cfg(windows)]
+const STAYS_OFF: &str = "The runtime crashed again and stays off";
+
+#[cfg(windows)]
+#[test]
+fn a_runtime_that_crashes_is_started_again_but_not_forever() {
+    let mut app = app_with_runtime_that_ends("forever", ACCESS_VIOLATION);
+    std::fs::write(app.crashes.log(), "the last words").unwrap();
+    app.start_runtime(0.0);
+    watch_until_it_ends(&mut app, 0.5);
+    assert!(app.daemon.running(), "the next one runs");
+    assert_eq!((app.view(), app.toasts.titles()), (RuntimeView::Starting, vec![STARTS_AGAIN]));
+    assert_eq!(std::fs::read_to_string(app.crashes.logs.join("openvrxd.crashed.log")).unwrap(), "the last words");
+    watch_until_it_ends(&mut app, 10.0);
+    assert!(app.daemon.running(), "once more");
+    watch_until_it_ends(&mut app, 20.0);
+    assert!(!app.daemon.running(), "that is enough");
+    assert_eq!((app.view(), app.last_failure.as_deref()), (RuntimeView::Stopped, Some(STAYS_OFF)));
+    app.supervise(40.0);
+    assert!(!app.daemon.running());
+
+    // The user may still start it, and a crash much later is a new one.
+    app.start_runtime(1000.0);
+    watch_until_it_ends(&mut app, 1000.5);
+    assert!(app.daemon.running());
+    app.daemon.wait_or_kill(Duration::ZERO);
+    let _ = std::fs::remove_dir_all(&app.crashes.logs);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_driver_that_crashes_again_keeps_the_runtime_off() {
+    let mut app = app_with_runtime_that_ends("driver", ACCESS_VIOLATION);
+    app.start_runtime(0.0);
+    write_report(&app, "no", "driver_example.dll+0x10");
+    watch_until_it_ends(&mut app, 0.5);
+    assert!(app.daemon.running());
+    write_report(&app, "no", "driver_example.dll+0x20");
+    watch_until_it_ends(&mut app, 10.0);
+    assert!(!app.daemon.running());
+    assert_eq!(app.last_failure.as_deref(), Some(STAYS_OFF));
+    let _ = std::fs::remove_dir_all(&app.crashes.logs);
+}
+
+/// As crash reporters in drivers do.
+#[cfg(windows)]
+#[test]
+fn a_crash_is_known_as_one_also_when_a_driver_ends_the_process() {
+    for code in [1, 3, 77] {
+        let mut app = app_with_runtime_that_ends("own-code", code);
+        app.start_runtime(0.0);
+        write_report(&app, "no", "driver_example.dll+0x10");
+        watch_until_it_ends(&mut app, 0.5);
+        assert_eq!(app.toasts.titles(), [STARTS_AGAIN], "exit code {code}");
+        assert!(app.daemon.running());
+        app.daemon.wait_or_kill(Duration::ZERO);
+        let _ = std::fs::remove_dir_all(&app.crashes.logs);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_runtime_that_was_to_end_isnt_started_again() {
+    type Wish = fn(&mut App);
+    let wishes: [(&str, Wish); 4] = [
+        ("Stop was pressed", |app| app.stop_runtime(0.2, false)),
+        ("OpenVRX was closed in the headset", |app| app.runtime_leaves = true),
+        ("it said that it stops", |app| app.model.state = Some(RuntimeState::Stopping)),
+        ("only its report says so", |app| write_report(app, "yes", "driver_example.dll+0x10")),
+    ];
+    for (wish, tell) in wishes {
+        let mut app = app_with_runtime_that_ends("wishes", ACCESS_VIOLATION);
+        app.start_runtime(0.0);
+        tell(&mut app);
+        app.supervise(0.3);
+        // The connection ends before the process does.
+        (app.model.state, app.runtime_leaves) = (None, false);
+        watch_until_it_ends(&mut app, 0.5);
+        app.supervise(3.0);
+        assert!(!app.daemon.running(), "{wish}");
+        assert_eq!(app.toasts.titles(), ["The runtime didn't stop cleanly"], "{wish}");
+        let _ = std::fs::remove_dir_all(&app.crashes.logs);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_runtime_that_gave_up_or_was_ended_isnt_started_again() {
+    for code in [1, 0xFFFF_FFFF] {
+        let mut app = app_with_runtime_that_ends("gave-up", code);
+        app.start_runtime(0.0);
+        watch_until_it_ends(&mut app, 0.5);
+        app.supervise(3.0);
+        assert!(!app.daemon.running(), "exit code {code:#x}");
+        assert_eq!(app.toasts.titles(), ["The runtime stopped unexpectedly"]);
+        let _ = std::fs::remove_dir_all(&app.crashes.logs);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn stop_also_keeps_a_crashed_runtime_from_starting_again() {
+    let mut app = app_with_runtime_that_ends("stop", ACCESS_VIOLATION);
+    app.start_runtime(0.0);
+    // The app doesn't know yet that the connection is gone.
+    connect(&mut app, Conn::Connected);
+    watch_until_it_ends(&mut app, 0.5);
+    app.supervise(0.6);
+    assert!(!app.daemon.running() && app.autostart_pending, "it waits for that");
+    app.stop_runtime(0.7, false);
+    connect(&mut app, Conn::Down("it is gone".into()));
+    app.supervise(0.8);
+    app.supervise(5.0);
+    assert!(!app.daemon.running());
+    assert_eq!(app.view(), RuntimeView::Stopped);
+    let _ = std::fs::remove_dir_all(&app.crashes.logs);
 }

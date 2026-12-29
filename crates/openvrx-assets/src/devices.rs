@@ -65,5 +65,6 @@ pub fn request_for(dev: &DeviceSnapshot) -> IconRequest {
         kind: kind_of(dev),
         state,
         named: named_icons(state, &a.status_icons),
+        own: None,
     }
 }

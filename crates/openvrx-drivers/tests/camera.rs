@@ -289,7 +289,7 @@ fn what_was_learned_about_a_camera_counts_more_than_its_drivers_settings() {
     }
     started.set("mine", "cameraFrameCaptureOffsetTime", -0.06f32);
     // As the last run left it.
-    started.host.set_setting("openvrx_camera", "mine Test Headset delay_ms", 90.0f32.into()).unwrap();
+    started.host.set_setting("openvrx_camera", "mine Test Headset delay_ms 2", 90.0f32.into()).unwrap();
     started.run("mine");
     let headset = started.device("mine-headset");
     assert_eq!(headset.descriptor().model, "Test Headset");

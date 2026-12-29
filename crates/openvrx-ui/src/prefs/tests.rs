@@ -4,6 +4,7 @@
 use openvrx_brand::color::{Rgb, Swatches};
 use openvrx_brand::elements::{Element, Elements, Paint, Role};
 use openvrx_brand::look::{Corners, Density, FontChoice, RoleColors, StatusColors};
+use openvrx_brand::own_icon::{IconPlace, OwnIcon, OwnIcons, Shape};
 
 use super::*;
 
@@ -21,6 +22,7 @@ fn changed() -> Prefs {
             status_colors: StatusColors::COLOR_BLIND_SAFE,
             role_colors: RoleColors { left: Some(Rgb(4, 5, 6)), ..RoleColors::default() },
             elements: elements(),
+            icons: own_icons(),
             // Never saved: only the headset's dashboard has it.
             night: false,
             hued: false,
@@ -229,6 +231,22 @@ fn elements() -> Elements {
     elements.edit(Element::ButtonPrimary, |s| s.fill = Some(Paint::role(Role::Ok).with_opacity(0.5)));
     elements.edit(Element::DashBeam, |s| s.size = Some(1.5));
     elements
+}
+
+/// One of OpenVRX's own icons with everything changed.
+fn own_icons() -> OwnIcons {
+    let mut icons = OwnIcons::default();
+    let picture = Some("C:/pictures/room.png".into());
+    icons.set(IconPlace::DashRoom, OwnIcon { picture, shape: Shape::Circle, recolor: true, color: Some(Rgb(7, 8, 9)), scale: 1.25 });
+    icons
+}
+
+#[test]
+fn icons_of_buttons_are_brought_into_their_limits_one_by_one() {
+    let (prefs, problems) = Prefs::parse("[icons.dash_room]\nscale = 90.0\n[icons.page_about]\nscale = 1.2\nshape = \"star\"\n");
+    assert_eq!(prefs.look.icons.get(IconPlace::DashRoom).unwrap().scale, 1.5);
+    assert_eq!(prefs.look.icons.get(IconPlace::PageAbout), Some(&OwnIcon { scale: 1.2, ..OwnIcon::default() }));
+    assert!(problems.len() == 1 && problems[0].contains("icons.page_about.shape"), "{problems:?}");
 }
 
 #[test]

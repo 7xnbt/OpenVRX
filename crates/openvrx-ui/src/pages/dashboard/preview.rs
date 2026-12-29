@@ -7,9 +7,10 @@ use egui::{vec2, Align2, Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind,
 use openvrx_brand::elements::Element;
 use openvrx_brand::logo::LogoPose;
 use openvrx_brand::look::Look;
+use openvrx_brand::own_icon::IconPlace;
 use openvrx_brand::theme::{self, font, mix, palette, with_alpha, Palette};
 use openvrx_brand::styled::{self, Styled};
-use openvrx_brand::{icons, mark, metrics};
+use openvrx_brand::{icon_paint, icons, mark, metrics};
 use openvrx_config::{Covers, DashboardConfig, RailButton, RailSide};
 
 /// Sizes in the dashboard's own points: those its panels have in the headset,
@@ -29,23 +30,12 @@ const WHOLE: Vec2 = vec2(PANEL.x + 2.0 * (APART + RAIL), PANEL.y + 2.0 * APART +
 /// It isn't drawn higher than this.
 const HIGHEST: f32 = 300.0;
 
-fn rail_icon(button: RailButton) -> &'static str {
-    match button {
-        RailButton::Library => icons::HOUSE,
-        RailButton::Room => icons::BOUNDING_BOX,
-        RailButton::Devices => icons::VIRTUAL_REALITY,
-        RailButton::Surroundings => icons::MOUNTAINS,
-        RailButton::Status => icons::PULSE,
-        RailButton::Settings => icons::GEAR_SIX,
-    }
-}
-
 /// A thing on the bar.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Item {
     /// A button with its icon.
-    Icon(&'static str),
-    /// The game with its frame rate.
+    Icon(IconPlace),
+    /// The game.
     Game,
     /// The time above, the small icons below it.
     Info,
@@ -69,12 +59,16 @@ fn bar_items(config: &DashboardConfig) -> (Vec<Item>, Vec<Item>) {
     let layout = &config.layout;
     let some = |list: &[(bool, Item)]| list.iter().filter(|(on, _)| *on).map(|(_, item)| *item).collect::<Vec<_>>();
     let tabs = some(&[
-        (layout.monitors, Item::Icon(icons::MONITOR)),
+        (layout.monitors, Item::Icon(IconPlace::DashMonitors)),
         (layout.game, Item::Game),
-        (layout.programs, Item::Icon(icons::APP_WINDOW)),
-        (layout.monitors || layout.programs || !layout.game, Item::Icon(icons::PLUS)),
+        (layout.programs, Item::Icon(IconPlace::DashPrograms)),
+        (layout.monitors || layout.programs || !layout.game, Item::Icon(IconPlace::DashMore)),
     ]);
-    let tools = some(&[(layout.recenter, Item::Icon(icons::PERSON_ARMS_SPREAD)), (layout.camera, Item::Icon(icons::EYE)), (true, Item::Info)]);
+    let tools = some(&[
+        (layout.recenter, Item::Icon(IconPlace::DashRecenter)),
+        (layout.camera, Item::Icon(IconPlace::DashCamera)),
+        (true, Item::Info),
+    ]);
     (tabs, tools)
 }
 
@@ -127,6 +121,16 @@ impl Drawing<'_> {
 
     fn icon(&self, at: egui::Pos2, icon: &str, size: f32, color: Color32) {
         self.painter.text(at, Align2::CENTER_CENTER, icon, font::icon(size * self.scale), color);
+    }
+
+    /// The icon of a button, as the user has it.  `shade` is what is over the
+    /// plate below it.
+    fn button(&self, at: egui::Pos2, place: IconPlace, shade: Color32, on: bool) {
+        let ink = if on { self.p.text_strong } else { self.style(Element::DashBarButton).text(self.p.text_dim) };
+        let back = self.p.bg0.blend(self.bar.fill(self.p.bg0)).blend(shade);
+        let button = icon_paint::Button { ink, back, lit: if on { 1.0 } else { 0.0 } };
+        let own = self.look.icons.get(place).cloned().unwrap_or_default();
+        icon_paint::paint_as(self.painter, &own, at, icon_paint::glyph(place), 26.0 * self.scale, button);
     }
 
     /// A line that stands for words.
@@ -224,19 +228,18 @@ fn rail(d: &Drawing<'_>, config: &DashboardConfig) {
     for (index, one) in buttons.iter().enumerate() {
         let y = top + 6.0 + (index as f32 + 0.5) * STEP;
         let on = *one == RailButton::Library;
-        d.icon(d.place(left + RAIL / 2.0, y, 0.0, 0.0).min, rail_icon(*one), 26.0, if on { p.text_strong } else { button.text(p.text_dim) });
+        d.button(d.place(left + RAIL / 2.0, y, 0.0, 0.0).min, one.icon_place(), Color32::TRANSPARENT, on);
         if on {
             d.painter.rect_filled(d.place(left + mark, y - 12.0, 5.0, 24.0), 0, button.accent(p.accent));
         }
     }
     let power = d.place(left, top + height + 6.0, RAIL, STEP);
     d.plate(power);
-    d.icon(power.center(), icons::POWER, 26.0, button.text(p.text_dim));
+    d.button(power.center(), IconPlace::DashPower, Color32::TRANSPARENT, false);
 }
 
 fn bar(d: &Drawing<'_>, config: &DashboardConfig) {
     let p = &d.p;
-    let text = d.style(Element::DashBarButton).text(p.text_dim);
     let (tabs, tools) = bar_items(config);
     let width = |items: &[Item]| items.iter().map(|item| item.width()).sum::<f32>();
     let long = width(&tabs) + width(&tools);
@@ -253,16 +256,16 @@ fn bar(d: &Drawing<'_>, config: &DashboardConfig) {
     let darker = main.with_min_x(main.left() + width(&tabs) * d.scale);
     let corner = d.corner(d.bar.corner_points(6));
     let corner = if tabs.is_empty() { corner } else { CornerRadius { nw: 0, sw: 0, ..corner } };
-    d.painter.rect_filled(darker, corner, with_alpha(p.well, 0.55));
-    for item in tabs.into_iter().chain(tools) {
+    let shade = with_alpha(p.well, 0.55);
+    d.painter.rect_filled(darker, corner, shade);
+    let tabs = tabs.into_iter().map(|item| (item, Color32::TRANSPARENT));
+    for (item, shade) in tabs.chain(tools.into_iter().map(|item| (item, shade))) {
         let place = d.place(x, y, item.width(), BAR);
         match item {
-            Item::Icon(icon) => d.icon(place.center(), icon, 26.0, text),
+            Item::Icon(icon) => d.button(place.center(), icon, shade, false),
             Item::Game => {
-                // Its picture, and its frame rate below it.
-                d.painter.rect_filled(d.place(x + 13.0, y + 7.0, 96.0, 37.0), d.corner(4), mix(p.surface_top, p.accent, 0.55));
-                d.painter.circle_filled(d.place(x + 40.0, y + 54.0, 0.0, 0.0).min, 3.5 * d.scale, p.ok);
-                d.words(d.place(x + 49.0, y + 50.5, 34.0, 7.0), p.text);
+                let picture = d.place(x + 13.0, y + (BAR - 45.0) / 2.0, 96.0, 45.0);
+                d.painter.rect_filled(picture, d.corner(4), mix(p.surface_top, p.accent, 0.55));
             }
             Item::Info => {
                 let small = small_icons(config);
@@ -293,14 +296,6 @@ mod tests {
         assert_eq!(PANEL, openvrx_dashboard::placement::PANEL);
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn the_buttons_have_the_icons_of_the_real_ones() {
-        for button in RailButton::ALL {
-            assert_eq!(rail_icon(button), openvrx_dashboard::ui::rail_icon(button), "{button:?}");
-        }
-    }
-
     #[test]
     fn the_preview_has_what_the_dashboard_has() {
         let mut config = DashboardConfig::default();
@@ -310,12 +305,12 @@ mod tests {
         let widest: f32 = tabs.iter().chain(&tools).map(|item| item.width()).sum();
         assert!(widest + BAR + 6.0 <= WHOLE.x, "the bar fits");
         config.layout.monitors = false;
-        assert!(bar_items(&config).0.contains(&Item::Icon(icons::PLUS)), "there are programs behind it");
+        assert!(bar_items(&config).0.contains(&Item::Icon(IconPlace::DashMore)), "there are programs behind it");
         (config.layout.programs, config.layout.recenter, config.layout.camera) = (false, false, false);
         (config.clock, config.batteries, config.layout.sound) = (false, false, false);
         assert_eq!(bar_items(&config), (vec![Item::Game], vec![Item::Info]), "the quick settings stay");
         config.layout.game = false;
-        assert_eq!(bar_items(&config).0, [Item::Icon(icons::PLUS)], "the game is behind it");
+        assert_eq!(bar_items(&config).0, [Item::Icon(IconPlace::DashMore)], "the game is behind it");
         assert_eq!(small_icons(&config), [icons::SLIDERS_HORIZONTAL]);
         let rail = RailButton::ALL.len() as f32 * STEP + 12.0;
         assert!((PANEL.y - rail) / 2.0 >= 6.0 + STEP, "the power button of the longest rail is beside the panel");

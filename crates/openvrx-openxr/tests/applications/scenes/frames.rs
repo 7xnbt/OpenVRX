@@ -60,6 +60,46 @@ fn frames_come_at_the_rate_of_the_display() {
     });
 }
 
+/// It loads a little with every frame.  It hears the display's own period all the
+/// time, and a compositor that is late or stuck doesn't hold it up.
+#[test]
+fn a_program_that_loads_never_waits_longer_than_a_refresh() {
+    play(Setup::default(), |world| {
+        let app = App::focused(&Wants::default(), Drawing::Direct3D11);
+        let mut last = 0;
+        let mut draw = |frames: usize| -> Vec<Duration> {
+            let turn = |_| {
+                let began = Instant::now();
+                let frame = app.begin_frame();
+                let took = began.elapsed();
+                assert!((frame.predicted_display_period - 1_000_000_000 / 90).abs() < 1000, "{} ns", frame.predicted_display_period);
+                assert!(frame.predicted_display_time > last, "time goes backwards");
+                last = frame.predicted_display_time;
+                app.end_frame(&frame, &[]);
+                took
+            };
+            let mut times: Vec<Duration> = (0..frames).map(turn).collect();
+            times.sort();
+            times
+        };
+        world.set_tickets("hurried");
+        draw(10);
+        world.set_tickets("missing");
+        let times = draw(40);
+        // Not at once either: the program would only spin.
+        assert!((Duration::from_millis(8)..Duration::from_millis(14)).contains(&times[20]), "{times:?}");
+        // One that has started waits longer for a compositor that is stuck.
+        world.set_tickets("steady");
+        draw(10);
+        world.set_tickets("missing");
+        let times = draw(3);
+        assert!(times[2] > Duration::from_millis(200), "{times:?}");
+        world.set_tickets("steady");
+        draw(10);
+        app.leave();
+    });
+}
+
 /// Frames of a program that begins them without ending them, in the wrong
 /// order, or with layers that can't be shown.
 #[test]

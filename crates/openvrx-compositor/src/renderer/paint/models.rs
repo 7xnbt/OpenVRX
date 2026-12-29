@@ -13,7 +13,7 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DX
 use super::shaders::Program;
 use super::tools::{missing, plain_view, slice_view, Depth, Edges, Mesh, Mix, Tools};
 use crate::gpu::Gpu;
-use crate::renderer::picture::{ModelInstance, Sampled};
+use crate::renderer::picture::{ModelInstance, ModelLook, Sampled};
 
 /// Corner of a render model.
 #[repr(C)]
@@ -214,21 +214,24 @@ impl Light {
 }
 
 /// Draw devices for an eye at `eye`, `opacity` times as opaque as their
-/// drivers made them.
-pub fn draw(tools: &Tools, eye: Vec3, light: &Light, opacity: f32, instances: &[ModelInstance]) -> Result<()> {
+/// drivers made them, and with their other changes.
+pub fn draw(tools: &Tools, eye: Vec3, light: &Light, look: &ModelLook, instances: &[ModelInstance]) -> Result<()> {
     let four = |c: [f32; 3]| [c[0], c[1], c[2], 0.0];
     let flag = |set: bool| f32::from(u8::from(set));
+    let around = openvrx_config::light_around(look.reflections);
     tools.beyond(Edges::Repeat);
     for instance in instances {
         for part in &instance.model.parts {
             tools.constants(&Constants {
                 room_from_model: instance.placement.matrix().to_cols_array(),
-                diffuse: [part.diffuse[0], part.diffuse[1], part.diffuse[2], part.diffuse[3] * opacity],
+                diffuse: [part.diffuse[0], part.diffuse[1], part.diffuse[2], part.diffuse[3] * look.opacity],
                 shine: [part.shine[0], part.shine[1], flag(part.skin.is_some()), flag(part.vertex_colors)],
                 light_direction: light.direction.extend(0.0).to_array(),
-                light_color: four(light.color),
-                from_above: four(light.above),
-                from_below: four(light.below),
+                // Many models, the Vive's controllers among them, have no
+                // shiny parts at all: what they reflect is this light.
+                light_color: four(light.color.map(|c| c * look.reflections)),
+                from_above: four(light.above.map(|c| c * around)),
+                from_below: four(light.below.map(|c| c * around)),
                 eye: eye.extend(1.0).to_array(),
             })?;
             tools.programs(Program::ModelVs, Program::ModelPs, Mix::Over, Depth::Solid);

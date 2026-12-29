@@ -661,6 +661,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "color_quant"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
+
+[[package]]
 name = "combine"
 version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -810,6 +816,12 @@ name = "dasp_sample"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c87e182de0887fd5361989c677c4e8f5000cd9491d6d563161a8f3a5519fc7f"
+
+[[package]]
+name = "data-url"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
 name = "digest"
@@ -1090,6 +1102,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b5343afd4a8365a643ac588dab4cf234a190c7f6c88c9f6dd6ffe00837661b7"
 
 [[package]]
+name = "euclid"
+version = "0.22.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f1a05365e3b1c6d1650318537c7460c6923f1abdd272ad6842baa2b509957a06"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
 name = "event-listener"
 version = "5.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1146,6 +1167,12 @@ dependencies = [
  "miniz_oxide 0.9.1",
  "zlib-rs",
 ]
+
+[[package]]
+name = "float-cmp"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "98de4bbd547a563b716d8dfa9aad1cb19bfab00f4fa09a6a4ed21dbcf44ce9c4"
 
 [[package]]
 name = "foldhash"
@@ -1295,6 +1322,16 @@ dependencies = [
  "libc",
  "r-efi",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "gif"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee8cfcc411d9adbbaba82fb72661cc1bcca13e8bba98b364e62b2dba8f960159"
+dependencies = [
+ "color_quant",
+ "weezl",
 ]
 
 [[package]]
@@ -1596,6 +1633,9 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
+ "color_quant",
+ "gif",
+ "image-webp",
  "moxcms",
  "num-traits",
  "png",
@@ -1603,6 +1643,22 @@ dependencies = [
  "zune-core",
  "zune-jpeg",
 ]
+
+[[package]]
+name = "image-webp"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "525e9ff3e1a4be2fbea1fdf0e98686a6d98b4d8f937e1bf7402245af1909e8c3"
+dependencies = [
+ "byteorder-lite",
+ "quick-error",
+]
+
+[[package]]
+name = "imagesize"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "65b27460c2c92b037f3f94c538ed9a3342f3fdf923606781629ccb35f82d042a"
 
 [[package]]
 name = "immutable-chunkmap"
@@ -1742,6 +1798,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
+name = "kurbo"
+version = "0.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4b60dfc32f652b926df6192e55525b16d186c69d47876c3ead4da5cc9f8450e2"
+dependencies = [
+ "arrayvec",
+ "euclid",
+ "polycool",
+ "smallvec",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1849,9 +1917,9 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "memmap2"
-version = "0.9.12"
+version = "0.9.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b0ca1155a9ecc25aa12e8313a119f32edf0255fea2f44839c4ac0a12b2ac157"
+checksum = "d1219ed1b7f229ee7104d281dd01d6802fe28bb6e95d292942c4daacdeb798c0"
 dependencies = [
  "libc",
 ]
@@ -2377,7 +2445,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "openvrx"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "openvrx-brand",
  "openvrx-compat",
@@ -2394,7 +2462,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-apps"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "openvrx-client",
  "openvrx-core",
@@ -2408,22 +2476,25 @@ dependencies = [
 
 [[package]]
 name = "openvrx-assets"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "egui",
  "flate2",
  "image",
  "openvrx-brand",
  "openvrx-core",
+ "resvg",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "toml",
  "tracing",
+ "windows 0.58.0",
 ]
 
 [[package]]
 name = "openvrx-audio"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "cpal",
  "glam",
@@ -2438,7 +2509,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-base-stations"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -2448,7 +2519,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-brand"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "ab_glyph",
  "egui",
@@ -2456,12 +2527,13 @@ dependencies = [
  "png",
  "serde",
  "toml",
+ "tracing",
  "windows 0.58.0",
 ]
 
 [[package]]
 name = "openvrx-client"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "ash",
  "glam",
@@ -2480,7 +2552,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-compat"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "libloading",
  "openvrx-apps",
@@ -2495,7 +2567,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-compositor"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "glam",
  "image",
@@ -2515,7 +2587,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-config"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "glam",
  "openvrx-brand",
@@ -2530,7 +2602,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "glam",
  "serde",
@@ -2543,7 +2615,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-dashboard"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "egui",
  "glam",
@@ -2567,7 +2639,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-diagnostics"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "openvrx-core",
  "openvrx-tracking",
@@ -2579,7 +2651,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-drivers"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "glam",
  "image",
@@ -2600,7 +2672,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-hardware"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "openvrx-assets",
  "openvrx-core",
@@ -2612,7 +2684,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-input"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "glam",
  "openvrx-core",
@@ -2623,7 +2695,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-ipc"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "glam",
@@ -2638,7 +2710,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-lighthouse"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "glam",
  "openvrx-core",
@@ -2650,7 +2722,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-openvr"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "ash",
  "glam",
@@ -2674,7 +2746,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-openxr"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "ash",
  "glam",
@@ -2692,7 +2764,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-room-setup"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "egui",
  "glam",
@@ -2706,7 +2778,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-sessions"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "glam",
  "openvrx-client",
@@ -2726,7 +2798,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-setup"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "eframe",
  "egui",
@@ -2738,7 +2810,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-sim"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "glam",
  "openvrx-core",
@@ -2751,7 +2823,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-tracking"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "glam",
  "openvrx-core",
@@ -2763,7 +2835,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-ui"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "eframe",
  "egui",
@@ -2776,6 +2848,7 @@ dependencies = [
  "openvrx-config",
  "openvrx-core",
  "openvrx-dashboard",
+ "openvrx-diagnostics",
  "openvrx-input",
  "openvrx-ipc",
  "openvrx-room-setup",
@@ -2793,7 +2866,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-vrpathreg"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -2801,7 +2874,7 @@ dependencies = [
 
 [[package]]
 name = "openvrxctl"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "openvrx-assets",
  "openvrx-config",
@@ -2814,7 +2887,7 @@ dependencies = [
 
 [[package]]
 name = "openvrxd"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "glam",
  "libloading",
@@ -2923,6 +2996,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
+name = "pico-args"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5be167a7af36ee22fe3115051bc51f6e6c7054c9348e28deb4f49bd6f705a315"
+
+[[package]]
 name = "pin-project"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2996,6 +3075,15 @@ dependencies = [
  "pin-project-lite",
  "rustix 1.1.6",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "polycool"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "50596ddc09eb5ad5f75cacd40209568e66df71baf86e1499a0e99c4cff12a5a6"
+dependencies = [
+ "arrayvec",
 ]
 
 [[package]]
@@ -3173,6 +3261,39 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
+name = "resvg"
+version = "0.50.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77bb4b284cf8a5c8ae721594af53387fb755d2196fddb32b2acfb4fa9251fa0c"
+dependencies = [
+ "bytemuck",
+ "log",
+ "pico-args",
+ "rgb",
+ "svgtypes",
+ "tiny-skia 0.12.0",
+ "usvg",
+]
+
+[[package]]
+name = "rgb"
+version = "0.8.53"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47b34b781b31e5d73e9fbc8689c70551fd1ade9a19e3e28cfec8580a79290cc4"
+dependencies = [
+ "bytemuck",
+]
+
+[[package]]
+name = "roxmltree"
+version = "0.21.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f1964b10c76125c36f8afe190065a4bf9a87bf324842c05701330bba9f1cacbb"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "rustc-hash"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3256,7 +3377,7 @@ dependencies = [
  "log",
  "memmap2",
  "smithay-client-toolkit 0.19.2",
- "tiny-skia",
+ "tiny-skia 0.11.4",
 ]
 
 [[package]]
@@ -3384,6 +3505,21 @@ name = "simdutf8"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
+
+[[package]]
+name = "simplecss"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a9c6883ca9c3c7c90e888de77b7a5c849c779d25d74a1269b0218b14e8b136c"
+dependencies = [
+ "log",
+]
+
+[[package]]
+name = "siphasher"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8ee5873ec9cce0195efcb7a4e9507a04cd49aec9c83d0389df45b1ef7ba2e649"
 
 [[package]]
 name = "slab"
@@ -3514,6 +3650,9 @@ name = "strict-num"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6637bab7722d379c8b41ba849228d680cc12d0a45ba1fa2b48f2a30577a06731"
+dependencies = [
+ "float-cmp",
+]
 
 [[package]]
 name = "strum"
@@ -3535,6 +3674,16 @@ dependencies = [
  "quote",
  "rustversion",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "svgtypes"
+version = "0.16.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9f12b12995e3638c70618c1facb1ce65302f6a6f706b675f07c58a5d7391120e"
+dependencies = [
+ "kurbo",
+ "siphasher",
 ]
 
 [[package]]
@@ -3666,7 +3815,22 @@ dependencies = [
  "bytemuck",
  "cfg-if",
  "log",
- "tiny-skia-path",
+ "tiny-skia-path 0.11.4",
+]
+
+[[package]]
+name = "tiny-skia"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47ffee5eaaf5527f630fb0e356b90ebdec84d5d18d937c5e440350f88c5a91ea"
+dependencies = [
+ "arrayref",
+ "arrayvec",
+ "bytemuck",
+ "cfg-if",
+ "log",
+ "png",
+ "tiny-skia-path 0.12.0",
 ]
 
 [[package]]
@@ -3674,6 +3838,17 @@ name = "tiny-skia-path"
 version = "0.11.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9c9e7fc0c2e86a30b117d0462aa261b72b7a99b7ebd7deb3a14ceda95c5bdc93"
+dependencies = [
+ "arrayref",
+ "bytemuck",
+ "strict-num",
+]
+
+[[package]]
+name = "tiny-skia-path"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "edca365c3faccca67d06593c5980fa6c57687de727a03131735bb85f01fdeeb9"
 dependencies = [
  "arrayref",
  "bytemuck",
@@ -3928,6 +4103,25 @@ dependencies = [
  "idna",
  "percent-encoding",
  "serde",
+]
+
+[[package]]
+name = "usvg"
+version = "0.50.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bdb896f04730b97805bbc3191fc57e4bf03face0f14577dd42e783c4d8c98802"
+dependencies = [
+ "data-url",
+ "imagesize",
+ "kurbo",
+ "log",
+ "pico-args",
+ "roxmltree",
+ "simplecss",
+ "siphasher",
+ "strict-num",
+ "svgtypes",
+ "tiny-skia-path 0.12.0",
 ]
 
 [[package]]
@@ -4761,7 +4955,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "yoke"

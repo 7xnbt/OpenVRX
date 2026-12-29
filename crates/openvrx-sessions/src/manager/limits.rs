@@ -4,7 +4,7 @@ use openvrx_config::RuntimeConfig;
 use openvrx_core::camera::StreamRequest;
 use openvrx_ipc::server::ClientIdentity;
 use openvrx_ipc::session::AppLimits;
-use openvrx_ipc::shared::SharedLimits;
+use openvrx_ipc::shared::{SharedLimits, LIMIT_MOTION_SMOOTHING};
 
 use super::{Host, Inner, SessionManager};
 use crate::lock;
@@ -18,6 +18,7 @@ pub fn limits_for(config: &RuntimeConfig, app_key: &str) -> AppLimits {
         field_of_view: effective.field_of_view,
         frame_rate_cap: effective.frame_rate_cap,
         motion_smoothing: effective.motion_smoothing,
+        smoothing_half_rate: effective.motion_smoothing_half_rate,
         asynchronous_reprojection: effective.asynchronous_reprojection,
         fixed_foveated: effective.fixed_foveated,
     }
@@ -35,7 +36,9 @@ pub(super) fn shared_limits(limits: &AppLimits, generation: u32) -> SharedLimits
         world_scale: limits.world_scale,
         field_of_view: limits.field_of_view,
         frame_rate_cap: limits.frame_rate_cap,
-        flags: u32::from(limits.motion_smoothing) | u32::from(limits.asynchronous_reprojection) << 1,
+        flags: u32::from(limits.motion_smoothing) * LIMIT_MOTION_SMOOTHING
+            | u32::from(limits.asynchronous_reprojection) << 1
+            | u32::from(limits.motion_smoothing && limits.smoothing_half_rate) << 2,
         fixed_foveated: limits.fixed_foveated,
     }
 }

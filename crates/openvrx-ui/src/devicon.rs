@@ -5,8 +5,10 @@
 //! chosen in Personalize.  Icons can be recolored: to the palette, to the
 //! color of the device's role, to one color, or to a gradient that can move
 //! ([`openvrx_assets::tint`]).  The Devices page shows them in the same
-//! colors.  A device whose driver has no icon gets SteamVR's generic one for
-//! its kind, as in SteamVR; OpenVRX draws none of its own.
+//! colors.  Single icons can have a color, a size and a movement of their
+//! own, or be a picture of the user's ([`IconSkin::own`]).  A device whose
+//! driver has no icon gets SteamVR's generic one for its kind, as in SteamVR;
+//! OpenVRX draws none of its own.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -15,8 +17,9 @@ use std::time::Duration;
 use egui::{vec2, Color32, TextureHandle, TextureOptions, Ui, Vec2};
 use openvrx_assets::devices::request_for;
 pub use openvrx_assets::devices::{kind_of, state_of};
-use openvrx_assets::tint::{IconArt, IconColors, IconMotion, IconSkin};
+use openvrx_assets::tint::{DeviceIcon, IconArt, IconColors, IconMotion, IconSkin};
 use openvrx_assets::{AssetLibrary, IconRequest, IconState, Slot};
+use openvrx_brand::gradient::Rgba8;
 use openvrx_brand::motion;
 use openvrx_core::DeviceSnapshot;
 
@@ -29,8 +32,8 @@ const FRAME: Duration = Duration::from_millis(33);
 struct Icon {
     art: IconArt,
     texture: TextureHandle,
-    /// What the texture is recolored to ([`openvrx_assets::tint::Tint::key`]).
-    painted: Option<u64>,
+    /// How the texture is painted ([`openvrx_assets::tint::Coat::key`]).
+    painted: u64,
 }
 
 /// A device icon ready to paint.
@@ -57,6 +60,11 @@ pub fn time(now: f64) -> Option<f64> {
     (!motion::reduce_motion()).then_some(now)
 }
 
+/// What a device's icon has for itself.
+pub fn own(skin: &IconSkin, dev: &DeviceSnapshot) -> DeviceIcon {
+    skin.own(kind_of(dev), &dev.descriptor.serial)
+}
+
 /// Where a device's icon is in its movement at the time `now` (see
 /// [`time`]), and another frame when there is one: icons blink while their
 /// device searches, and those of connected devices move the way the user
@@ -65,11 +73,13 @@ pub fn movement(ui: &Ui, dev: &DeviceSnapshot, skin: &IconSkin, slot: f32, now: 
     let Some(now) = now else { return IconMotion::STILL };
     let searching = matches!(state_of(dev), IconState::Searching | IconState::SearchingAlert);
     // Only devices that are there move; a searching one blinks instead.
+    let own = own(skin, dev);
+    let animation = own.animation.unwrap_or(skin.animation);
     let moved = if searching && skin.blink {
         let phase = (now * 1.6).fract() as f32 * std::f32::consts::TAU;
         IconMotion { alpha: 0.35 + 0.65 * (0.5 + 0.5 * phase.cos()), ..IconMotion::STILL }
-    } else if skin.moves() && dev.connected && !searching {
-        skin.motion(now, slot)
+    } else if skin.moves(animation) && dev.connected && !searching {
+        skin.motion_of(animation, now, slot)
     } else {
         return IconMotion::STILL;
     };
@@ -107,10 +117,25 @@ impl DevicePicture {
     }
 }
 
+/// How [`DeviceIcons::paint`] shows an icon.
+pub struct Shown<'a> {
+    /// The height its texture is made for, in points: the largest at which it
+    /// is shown, so that one texture serves for all.
+    pub height: f32,
+    /// Its place among the others, for what moves one after another.
+    pub slot: f32,
+    /// The time for what moves ([`time`]).
+    pub now: Option<f64>,
+    /// What stands in where there is no icon, and its size.
+    pub glyph: &'a str,
+    pub glyph_size: f32,
+}
+
 /// The device icons and their textures.
 pub struct DeviceIcons {
     library: Arc<AssetLibrary>,
-    icons: HashMap<(IconRequest, u32), Icon>,
+    /// By what is shown, its height in pixels, and its own colors.
+    icons: HashMap<(IconRequest, u32, (Option<Rgba8>, bool)), Icon>,
     generation: u64,
 }
 
@@ -119,13 +144,29 @@ impl DeviceIcons {
         DeviceIcons { generation: library.generation(), library, icons: HashMap::new() }
     }
 
-    /// The icon of a device at `height` points in these colors.  `role` is
-    /// the color of the device's role.  SteamVR's generic icon for its kind
-    /// stands in for a driver that has none, as in SteamVR.
+    /// Paint a device's icon into `place`, as large as fits, with what it has
+    /// for itself and as it moves.  `role` is the color of the device's role.
+    pub fn paint(&mut self, ui: &Ui, dev: &DeviceSnapshot, place: egui::Rect, colors: &IconColors<'_>, role: Color32, shown: Shown<'_>) {
+        let skin = colors.skin();
+        let own = own(skin, dev);
+        let picture = self.get(ui.ctx(), dev, shown.height, colors, role, &own);
+        let state = state_of(dev);
+        let moving = matches!(picture, DevicePicture::Icon(_)) && colors.coat(state, role, &own, own.picture.is_some()).is_moving();
+        if let Some(wait) = colors.repaint_after().filter(|_| moving) {
+            ui.ctx().request_repaint_after(wait);
+        }
+        let shift = movement(ui, dev, skin, shown.slot, shown.now);
+        picture.paint(ui, place, shown.glyph, shown.glyph_size, colors.glyph(state, role, &own), shift);
+    }
+
+    /// The icon of a device at `height` points in these colors, with what it
+    /// has for itself in `own`.  `role` is the color of the device's role.
+    /// SteamVR's generic icon for its kind stands in for a driver that has
+    /// none, as in SteamVR.
     ///
     /// The colors of an icon depend on nothing but its request, or devices
     /// that share a texture would paint it over again and again.
-    pub fn get(&mut self, ctx: &egui::Context, dev: &DeviceSnapshot, height: f32, colors: &IconColors<'_>, role: Color32) -> DevicePicture {
+    pub fn get(&mut self, ctx: &egui::Context, dev: &DeviceSnapshot, height: f32, colors: &IconColors<'_>, role: Color32, own: &DeviceIcon) -> DevicePicture {
         if self.library.generation() != self.generation {
             self.generation = self.library.generation();
             self.icons.clear();
@@ -133,8 +174,7 @@ impl DeviceIcons {
         let ppp = ctx.pixels_per_point();
         let height_px = (height * ppp).round().clamp(8.0, 512.0) as u32;
 
-        let request = request_for(dev);
-        let tint = colors.tint(request.state, role);
+        let request = own.request(request_for(dev));
         let image = match self.library.icon(&request, height_px) {
             Slot::Loading => return DevicePicture::Loading,
             Slot::Missing(why) => {
@@ -144,19 +184,22 @@ impl DeviceIcons {
             Slot::Ready(icon) => icon,
         };
 
+        let coat = colors.coat(request.state, role, own, image.own);
+
         // Keep the cache bounded: state changes and new sizes add icons.
-        let key = (request, height_px);
+        // Two devices can have the same picture and colors of their own.
+        let key = (request, height_px, own.paint_key());
         if self.icons.len() > 128 && !self.icons.contains_key(&key) {
             self.icons.clear();
         }
-        let wanted = tint.as_ref().map(|tint| tint.key());
+        let wanted = coat.key();
         let icon = self.icons.entry(key).or_insert_with(|| {
             let art = IconArt::new(&image.image);
-            let texture = ctx.load_texture("device-icon", art.painted(tint.as_ref()), TextureOptions::LINEAR);
+            let texture = ctx.load_texture("device-icon", art.coated(&coat), TextureOptions::LINEAR);
             Icon { art, texture, painted: wanted }
         });
         if icon.painted != wanted {
-            icon.texture.set(icon.art.painted(tint.as_ref()), TextureOptions::LINEAR);
+            icon.texture.set(icon.art.coated(&coat), TextureOptions::LINEAR);
             icon.painted = wanted;
         }
         let [width, height] = icon.art.size().map(|side| side as f32);
@@ -180,7 +223,7 @@ mod tests {
         let colors = IconColors::new(&palette, &skin, Ground::of(Color32::WHITE), None);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
-            match icons.get(ctx, dev, 32.0, &colors, palette.hmd) {
+            match icons.get(ctx, dev, 32.0, &colors, palette.hmd, &own(&skin, dev)) {
                 DevicePicture::Loading if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(5)),
                 other => return other,
             }

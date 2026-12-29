@@ -6,8 +6,9 @@ use egui::epaint::StrokeKind;
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{pos2, vec2, Align, Align2, Color32, FontId, Galley, Id, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use openvrx_brand::elements::Element;
+use openvrx_brand::own_icon::IconPlace;
 use openvrx_brand::theme::{font, mix, palette, with_alpha, Tone};
-use openvrx_brand::{icons, metrics, motion, styled};
+use openvrx_brand::{icon_paint, icons, metrics, motion, styled};
 
 use super::mark;
 use crate::state::Picture;
@@ -79,6 +80,17 @@ pub fn line(ui: &Ui, at: Pos2, align: Align2, text: &str, font: FontId, color: C
 /// Draw an icon in the middle of something.
 pub fn icon(ui: &Ui, center: Pos2, icon: &str, size: f32, color: Color32) {
     ui.painter().text(center, Align2::CENTER_CENTER, icon, font::icon(size), color);
+}
+
+/// Draw an icon the user can change, on the plate of the rail or the bar.
+/// `ink` is its color in the look and `lit` how much its button stands out.
+/// `fills` are what is painted between the plate and the icon, the lowest
+/// first.
+pub fn own_icon(ui: &Ui, center: Pos2, (place, glyph): (IconPlace, &str), size: f32, ink: Color32, lit: f32, fills: &[Color32]) {
+    let p = palette();
+    let plate = p.bg0.blend(styled::of(Element::DashBar).fill(p.bg0));
+    let back = fills.iter().fold(plate, |back, fill| back.blend(*fill));
+    icon_paint::paint(ui.painter(), place, center, glyph, size, icon_paint::Button { ink, back, lit });
 }
 
 /// How much a button stands out.

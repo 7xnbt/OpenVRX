@@ -19,6 +19,7 @@ const DIVIDER: f32 = 96.0;
 pub fn title(state: &State) -> (String, &'static str) {
     match state.page {
         Page::Library => ("Library".into(), icons::HOUSE),
+        Page::Playing if state.leaving().is_some() => ("Closing".into(), icons::HOURGLASS),
         Page::Playing => ("Now playing".into(), icons::PLAY_CIRCLE),
         Page::Desktop => ("Desktop".into(), icons::MONITOR),
         Page::Room => ("Room".into(), icons::BOUNDING_BOX),

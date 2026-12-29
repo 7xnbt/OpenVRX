@@ -3,9 +3,10 @@
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use crate::checks::{self, Checks};
+use crate::motion::Motion;
 use crate::sdk::{Event, Functions, Host, Object, Pose, TrackedPose, Vibration};
 use crate::{camera, display, driver, headset_camera, lock, note, Driver};
 
@@ -24,6 +25,8 @@ pub enum Kind {
     /// A controller for either hand, like the Vive's.
     Wand,
     Tracker,
+    /// A base station.
+    Station,
     Redirect,
 }
 
@@ -36,6 +39,7 @@ impl Kind {
             "right" => Self::RightHand,
             "wand" => Self::Wand,
             "tracker" => Self::Tracker,
+            "station" => Self::Station,
             "redirect" => Self::Redirect,
             _ => return None,
         })
@@ -47,6 +51,7 @@ impl Kind {
             Self::Headset | Self::PlainHeadset => 1,
             Self::LeftHand | Self::RightHand | Self::Wand => 2,
             Self::Tracker => 3,
+            Self::Station => 4,
             Self::Redirect => 5,
         }
     }
@@ -74,6 +79,8 @@ pub struct Device {
     connected: AtomicBool,
     /// It rests, and sends no poses.
     silent: AtomicBool,
+    /// How a test has it move, in place of the pose of its kind.
+    motion: Mutex<Option<Motion>>,
     pub components: OnceLock<Components>,
 }
 
@@ -96,6 +103,7 @@ pub fn add(driver: &Driver, kind: Kind, serial: &str) -> bool {
         index: AtomicU32::new(NOWHERE),
         connected: AtomicBool::new(true),
         silent: AtomicBool::new(false),
+        motion: Mutex::new(None),
         components: OnceLock::new(),
     }));
     let accepted = driver.host.add_device(&device.serial, kind.class(), std::ptr::from_ref(device).cast_mut().cast());
@@ -143,6 +151,9 @@ impl Device {
             head_model: false,
             connected: self.connected.load(Ordering::SeqCst),
         };
+        if let Some(motion) = &*lock(&self.motion) {
+            return motion.pose(still);
+        }
         match self.kind {
             Kind::LeftHand | Kind::RightHand => Pose {
                 // A quarter turn about y, in the order w, x, y, z.
@@ -161,7 +172,7 @@ impl Device {
             // Half a metre to the right of the headset, which looks down -z.
             Kind::Wand => Pose { position: [0.5, 1.2, -0.3], ..still },
             Kind::Tracker => Pose { result: 201, valid: false, ..still },
-            Kind::Headset | Kind::PlainHeadset | Kind::Redirect => still,
+            Kind::Headset | Kind::PlainHeadset | Kind::Station | Kind::Redirect => still,
         }
     }
 }
@@ -211,7 +222,7 @@ unsafe extern "system" fn activate(this: Object, index: u32) -> i32 {
         Kind::RightHand => activate_hand(host, container, device, 2),
         // `TrackedControllerRole_Invalid`: it fits both.
         Kind::Wand => activate_hand(host, container, device, 0),
-        Kind::Tracker | Kind::Redirect => {}
+        Kind::Tracker | Kind::Station | Kind::Redirect => {}
     }
     note(host, &format!("Activate {}", device.serial()));
     0
@@ -352,6 +363,13 @@ pub fn obey(driver: &Driver, device: &Device, request: &str) -> String {
         "silent" => {
             device.silent.store(number() != 0.0, Ordering::SeqCst);
             0
+        }
+        // See the module `motion`; without anything the pose of its kind again.
+        "motion" => {
+            let motion = Motion::by_words(rest);
+            let code = i32::from(motion.is_none() && !rest.is_empty());
+            *lock(&device.motion) = motion;
+            code
         }
         "press" => host.update_boolean(components.button, number() != 0.0, 0.0),
         "pull" => host.update_scalar(components.trigger, number(), 0.0),

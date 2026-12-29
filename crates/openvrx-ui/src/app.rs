@@ -1,6 +1,7 @@
 //! The OpenVRX application: the status window (the main window), its menus,
 //! the secondary windows, notifications and supervision of the runtime.
 
+mod crashes;
 mod ending;
 mod first_room;
 mod runtime;
@@ -91,7 +92,11 @@ pub enum AppAction {
     /// file while no runtime ran.
     #[cfg(windows)]
     CompatStored(openvrx_config::compat::CompatConfig),
-    /// Write a system report (and show it in Explorer).
+    /// Stand in for SteamVR while OpenVRX is open, or no longer.  Changes the
+    /// running runtime's settings.
+    ActAsSteamVr(bool),
+    /// Write a problem report, also without a runtime.  The window with it
+    /// opens, and with `reveal` its folder does, too.
     Report {
         reveal: bool,
     },
@@ -192,6 +197,9 @@ pub struct App {
     found: Option<f64>,
     /// The runtime has said that it ends.
     runtime_leaves: bool,
+    /// It was to end, whoever wanted that, since this app started it.
+    told_to_end: bool,
+    crashes: crashes::Crashes,
     rate: Option<PollRate>,
     watch: Watch,
     /// The look the windows have, and what was wrong with its font.
@@ -209,7 +217,6 @@ pub struct App {
     minimize_pending: bool,
     /// What the remembered VR View waits for before it opens.
     vr_view_waits: Option<secondary::VrViewWait>,
-    reveal_report: bool,
     last_failure: Option<String>,
     window_icon: Arc<egui::IconData>,
     pixels_per_point: f32,
@@ -311,6 +318,8 @@ impl App {
             autostart_again: prefs.start_runtime_on_launch && !args.no_runtime,
             found: None,
             runtime_leaves: false,
+            told_to_end: false,
+            crashes: crashes::Crashes::new(openvrx_core::logging::log_dir()),
             rate: None,
             watch: Watch::default(),
             applied: appearance,
@@ -323,7 +332,6 @@ impl App {
             tour,
             minimize_pending: minimized,
             vr_view_waits: None,
-            reveal_report: false,
             last_failure: None,
             window_icon,
             pixels_per_point: ctx.pixels_per_point(),
@@ -464,9 +472,29 @@ impl App {
                         config.compat = compat;
                     }
                 }
+                AppAction::ActAsSteamVr(on) => {
+                    let config = self.state.config.current(&self.model).filter(|_| self.model.connected());
+                    let done = match config {
+                        Some(mut config) => {
+                            config.compat.act_as_steamvr = on;
+                            self.state.config.set(config, now)
+                        }
+                        None => Err(Notice::new(Tone::Warn, "This can't be changed now", "The runtime that has this setting isn't running.")),
+                    };
+                    if let Err(notice) = done {
+                        self.notify(notice, now);
+                    }
+                }
                 AppAction::Report { reveal } => {
-                    self.reveal_report = reveal;
-                    self.backend.send(Command::Report);
+                    self.open_window(WindowKind::Report);
+                    let connected = self.model.connected();
+                    if self.report.begin(reveal, connected, now) {
+                        // What came of the last one says nothing about this.
+                        self.model.report = None;
+                        if connected {
+                            self.backend.send(Command::Report);
+                        }
+                    }
                 }
                 AppAction::ShowFile(path) => self.show_file(&path, now),
                 AppAction::OpenFolder(path) => {
@@ -623,12 +651,10 @@ impl eframe::App for App {
         for notice in self.announcements.take() {
             self.notify(notice, now);
         }
-        if self.reveal_report && !self.model.report_running {
-            if let Some(Ok(path)) = &self.model.report {
-                let path = PathBuf::from(path);
-                self.reveal_report = false;
-                self.show_file(&path, now);
-            }
+        match self.report.step(ctx, &self.model, self.last_failure.as_deref(), now) {
+            Some(Ok(path)) => self.show_file(&path, now),
+            Some(Err(e)) => self.notify(Notice::new(Tone::Bad, "Couldn't write the report", e), now),
+            None => {}
         }
         self.supervise(now);
         self.leave_with_the_runtime(ctx);

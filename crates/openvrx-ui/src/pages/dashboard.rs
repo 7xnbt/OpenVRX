@@ -101,7 +101,7 @@ fn bar_card(ui: &mut Ui, dashboard: &mut DashboardConfig) {
         let DashboardConfig { layout, clock, batteries, .. } = dashboard;
         for (title, detail, on) in [
             ("Monitors", "", &mut layout.monitors),
-            ("Running game", "With its frame rate", &mut layout.game),
+            ("Running game", "Its picture", &mut layout.game),
             ("Other programs", "Their pages for the dashboard", &mut layout.programs),
             ("Recenter", "", &mut layout.recenter),
             ("Camera", "Where the headset has one", &mut layout.camera),

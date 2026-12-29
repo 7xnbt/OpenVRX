@@ -3,8 +3,9 @@
 
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, Rect, Stroke, Ui};
 use openvrx_brand::elements::Element;
+use openvrx_brand::own_icon::IconPlace;
 use openvrx_brand::theme::{font, mix, palette, with_alpha};
-use openvrx_brand::{icons, metrics, styled};
+use openvrx_brand::{icon_paint, metrics, styled};
 use openvrx_config::{RailButton, RailSide};
 
 use super::widgets::{self, touch, SMALL};
@@ -21,21 +22,16 @@ const PAD: f32 = 6.0;
 /// Space between the pages and the power button.
 const APART: f32 = 6.0;
 
-/// The page a button shows, its name and its icon.
-pub(super) fn about(button: RailButton) -> (Page, &'static str, &'static str) {
+/// The page a button shows, and its name.
+pub(super) fn about(button: RailButton) -> (Page, &'static str) {
     match button {
-        RailButton::Library => (Page::Library, "library", icons::HOUSE),
-        RailButton::Room => (Page::Room, "room", icons::BOUNDING_BOX),
-        RailButton::Devices => (Page::Settings(Section::Devices), "devices", icons::VIRTUAL_REALITY),
-        RailButton::Surroundings => (Page::Settings(Section::Surroundings), "surroundings", icons::MOUNTAINS),
-        RailButton::Status => (Page::Settings(Section::Status), "status", icons::PULSE),
-        RailButton::Settings => (Page::Settings(Section::Video), "settings", icons::GEAR_SIX),
+        RailButton::Library => (Page::Library, "library"),
+        RailButton::Room => (Page::Room, "room"),
+        RailButton::Devices => (Page::Settings(Section::Devices), "devices"),
+        RailButton::Surroundings => (Page::Settings(Section::Surroundings), "surroundings"),
+        RailButton::Status => (Page::Settings(Section::Status), "status"),
+        RailButton::Settings => (Page::Settings(Section::Video), "settings"),
     }
-}
-
-/// The icon of a button, for drawings of the dashboard elsewhere.
-pub fn rail_icon(button: RailButton) -> &'static str {
-    about(button).2
 }
 
 /// Which of the buttons on the rail stands for what is shown.  The settings
@@ -54,16 +50,18 @@ fn plate(ui: &Ui, rect: Rect) {
 
 /// A button with its name on the side away from the panel while the pointer
 /// is on it.  Returns whether it was clicked.
-fn button(ui: &Ui, rect: Rect, side: RailSide, name: &str, label: &str, glyph: &str, on: bool) -> bool {
+fn button(ui: &Ui, rect: Rect, side: RailSide, name: &str, label: &str, icon: IconPlace, on: bool) -> bool {
     let p = palette();
     let b = styled::of(Element::DashBarButton);
     let touch = touch(ui, rect, name, true);
+    let light = with_alpha(widgets::control(), touch.hover);
     if touch.hover > 0.0 {
-        ui.painter().rect_filled(rect.shrink2(vec2(5.0, 3.0)), metrics::corner(4), with_alpha(widgets::control(), touch.hover));
+        ui.painter().rect_filled(rect.shrink2(vec2(5.0, 3.0)), metrics::corner(4), light);
         hint(ui, rect, side, label, touch.hover);
     }
-    let ink = if on { p.text_strong } else { mix(b.text(p.text_dim), p.text_strong, touch.hover) };
-    widgets::icon(ui, touch.rect.center(), glyph, 23.0, ink);
+    let lit = if on { 1.0 } else { touch.hover };
+    let ink = mix(b.text(p.text_dim), p.text_strong, lit);
+    widgets::own_icon(ui, touch.rect.center(), (icon, icon_paint::glyph(icon)), 23.0, ink, lit, &[light]);
     if on {
         // At the edge away from the panel, which cuts off half of its round
         // end.
@@ -109,16 +107,16 @@ pub fn rail(ctx: &egui::Context, state: &State, act: &mut Vec<Action>) {
         mark(ctx, RAIL_PLACE, pages, false);
         let on = shown(state.page, buttons);
         for (index, one) in buttons.iter().copied().enumerate() {
-            let (page, name, glyph) = about(one);
+            let (page, name) = about(one);
             let rect = Rect::from_min_size(pages.min + vec2(0.0, PAD + index as f32 * STEP), vec2(WIDTH, STEP));
-            if button(ui, rect, side, name, one.label(), glyph, on == Some(one)) {
+            if button(ui, rect, side, name, one.label(), one.icon_place(), on == Some(one)) {
                 act.push(Action::Show(page));
             }
         }
         let power = Rect::from_min_size(pos2(left, pages.bottom() + APART), vec2(WIDTH, STEP));
         plate(ui, power);
         let open = state.popover.filter(|open| matches!(open, Popover::Menu | Popover::Sure));
-        if button(ui, power, side, "menu", "Leave", icons::POWER, open.is_some()) {
+        if button(ui, power, side, "menu", "Leave", IconPlace::DashPower, open.is_some()) {
             act.push(Action::Toggle(open.unwrap_or(Popover::Menu), power.center()));
         }
     });

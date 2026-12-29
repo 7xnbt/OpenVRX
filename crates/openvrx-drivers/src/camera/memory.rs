@@ -3,6 +3,10 @@
 //! It holds for a kind of headset, so it is kept by driver and model, in a
 //! section of OpenVRX's own in the settings for drivers.  Serial numbers are
 //! left out.
+//!
+//! The names of the values end with a number that goes up when what was kept
+//! before can't be used on: the first ones were learned with lenses whose
+//! correction was ignored, and from too few pictures.
 
 use std::sync::Arc;
 
@@ -13,15 +17,19 @@ const SECTION: &str = "openvrx_camera";
 /// Nothing longer is believed, in milliseconds.
 const LONGEST: f64 = 110.0;
 
+/// By how much a delay from the last time may be off now, in milliseconds:
+/// another USB port or rate changes it a little.
+const REMEMBERED_OFF: f64 = 2.0;
+
 /// The settings with the delay and the readout of a kind of headset.
 fn keys(headset: &str) -> [String; 2] {
-    ["delay_ms", "readout_ms"].map(|what| format!("{headset} {what}"))
+    ["delay_ms 2", "readout_ms 2"].map(|what| format!("{headset} {what}"))
 }
 
 /// What was learned about the camera of this kind of headset, if anything.
 pub(crate) fn recall(settings: &Settings, headset: &str) -> Option<Learned> {
     let [delay, readout] = keys(headset).map(|key| settings.float(SECTION, &key).map(f64::from));
-    let learned = Learned { delay: delay?, readout: readout.unwrap_or(0.0) };
+    let learned = Learned { delay: delay?, readout: readout.unwrap_or(0.0), off: REMEMBERED_OFF };
     ((1.0..LONGEST).contains(&learned.delay) && learned.readout.abs() < LONGEST).then_some(learned)
 }
 
@@ -49,14 +57,23 @@ mod tests {
         // Nothing is written until somebody saves it.
         let file = std::env::temp_dir().join("openvrx-there-is-no-such-file.vrsettings");
         let settings = Arc::new(Settings::load(&DriverPlaces::default(), &[], &file));
+        let learned = |delay, readout| Learned { delay, readout, off: REMEMBERED_OFF };
         assert_eq!(recall(&settings, "mine Headset One"), None);
         let keep = keeper(Arc::clone(&settings), "mine Headset One".into());
-        keep(Learned { delay: 47.5, readout: 0.0 });
-        assert_eq!(recall(&settings, "mine Headset One"), Some(Learned { delay: 47.5, readout: 0.0 }));
-        keep(Learned { delay: 48.5, readout: -12.0 });
-        assert_eq!(recall(&settings, "mine Headset One"), Some(Learned { delay: 48.5, readout: -12.0 }));
+        keep(learned(47.5, 0.0));
+        assert_eq!(recall(&settings, "mine Headset One"), Some(learned(47.5, 0.0)));
+        keep(learned(48.5, -12.0));
+        assert_eq!(recall(&settings, "mine Headset One"), Some(learned(48.5, -12.0)));
         assert_eq!(recall(&settings, "mine Headset Two"), None, "another kind has another camera");
-        keep(Learned { delay: 0.0, readout: 0.0 });
+        keep(learned(0.0, 0.0));
         assert_eq!(recall(&settings, "mine Headset One"), None, "nobody believes that");
+    }
+
+    #[test]
+    fn what_was_learned_with_a_wrong_lens_is_not_used_on() {
+        let file = std::env::temp_dir().join("openvrx-there-is-no-such-file.vrsettings");
+        let settings = Settings::load(&DriverPlaces::default(), &[], &file);
+        settings.set(SECTION, "mine Headset One delay_ms", &13.6f32.into()).unwrap();
+        assert_eq!(recall(&settings, "mine Headset One"), None);
     }
 }

@@ -20,11 +20,13 @@
 //! ├── provider  hardware backend / driver extension trait
 //! ├── runtime   lifecycle and housekeeping
 //! ├── processes notices that programs start or end
+//! ├── crash_report  what the runtime writes down when it crashes
 //! └── logging   log + config directory layout
 //! ```
 
 pub mod camera;
 pub mod components;
+pub mod crash_report;
 pub mod device;
 pub mod display;
 pub mod error;

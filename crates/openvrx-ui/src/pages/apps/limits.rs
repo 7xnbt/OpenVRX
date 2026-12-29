@@ -1,9 +1,8 @@
 //! The settings an application has for itself.
 
 use egui::{RichText, Ui};
-use openvrx_brand::icons;
 use openvrx_brand::theme::{font, palette};
-use openvrx_brand::widgets::{self, Btn};
+use openvrx_brand::widgets;
 use openvrx_config::{frame_limit, ApplicationProfile};
 
 use crate::pages::display;
@@ -11,7 +10,7 @@ use crate::pages::display;
 /// How many of the global settings a profile replaces.
 pub fn overrides(p: &ApplicationProfile) -> usize {
     usize::from(p.render_scale.is_some())
-        + usize::from(p.motion_smoothing.is_some())
+        + usize::from(p.motion_smoothing.is_some() || p.motion_smoothing_half_rate.is_some())
         + usize::from(p.asynchronous_reprojection.is_some())
         + usize::from(p.frame_rate_cap.is_some())
         + usize::from(p.field_of_view.is_some())
@@ -41,6 +40,23 @@ pub fn editor(ui: &mut Ui, profile: &mut ApplicationProfile, global: &openvrx_co
             }
         });
         tri_state(ui, "Asynchronous reprojection", &mut profile.asynchronous_reprojection, global.asynchronous_reprojection);
+        // Motion smoothing.
+        ui.horizontal(|ui| {
+            let mut own = profile.smoothing(global);
+            let mut on = own.is_some();
+            if widgets::toggle(ui, &mut on).changed() {
+                own = on.then(|| global.smoothing());
+                profile.set_smoothing(own);
+            }
+            ui.label(RichText::new("Motion smoothing").color(p.text)).on_hover_text(display::SMOOTHING_HELP);
+            if let Some(smoothing) = own.as_mut() {
+                if display::smoothing_control(ui, "own-smoothing", smoothing) {
+                    profile.set_smoothing(own);
+                }
+            } else {
+                ui.label(RichText::new(format!("global ({})", global.smoothing().name().to_lowercase())).color(p.text_faint));
+            }
+        });
         // Frame rate cap (throttling).
         ui.horizontal(|ui| {
             let mut on = profile.frame_rate_cap.is_some();
@@ -80,15 +96,6 @@ pub fn editor(ui: &mut Ui, profile: &mut ApplicationProfile, global: &openvrx_co
                 ui.label(RichText::new(format!("global ({:.0}%)", global.world_scale * 100.0)).color(p.text_faint));
             }
         });
-        if profile.motion_smoothing == Some(true) {
-            ui.horizontal(|ui| {
-                widgets::line_icon(ui, icons::INFO, 15.0, p.text_faint);
-                ui.label(RichText::new(display::NO_SMOOTHING).font(font::regular(12.5)).color(p.text_dim));
-                if ui.add(Btn::ghost("Remove").small()).clicked() {
-                    profile.motion_smoothing = None;
-                }
-            });
-        }
         if let Some(path) = &profile.action_manifest {
             ui.label(RichText::new(format!("Action manifest: {}", path.display())).font(font::regular(12.5)).color(p.text_dim));
         }

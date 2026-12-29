@@ -134,6 +134,12 @@ impl StatePublisher {
         &self.block
     }
 
+    /// The headset's display, or what the compositor says about it, is
+    /// another one: programs have to ask again.
+    pub fn display_changed(&self) {
+        self.block.display_generation.fetch_add(1, Ordering::AcqRel);
+    }
+
     /// Show that the runtime is alive.
     pub fn beat(&self) {
         self.block.heartbeat_ns.store(shared_now_ns(), Ordering::Release);
@@ -192,6 +198,9 @@ impl StatePublisher {
                 slot.property_generation = device.property_generation();
                 shared.used_ns.store(shared_now_ns(), Ordering::Relaxed);
                 shared.generation.fetch_add(1, Ordering::AcqRel);
+                if index == 0 {
+                    self.display_changed();
+                }
                 shared.class.store(class_number(device), Ordering::Release);
             }
         }
@@ -272,6 +281,9 @@ impl StatePublisher {
                     // There is only a display to ask about while the headset
                     // is there, and programs remember the last answer.
                     shared.generation.fetch_add(1, Ordering::AcqRel);
+                    if index == 0 {
+                        self.display_changed();
+                    }
                 }
                 (slot.connected, slot.activated) = (connected, activated);
                 self.store_pose(device, shared);
@@ -304,6 +316,9 @@ impl StatePublisher {
             };
             if !same_display {
                 happened.push(events::LENS_DISTORTION_CHANGED);
+                if index == 0 {
+                    self.display_changed();
+                }
             }
             let property_generation = device.property_generation();
             let components = device.components().len();
@@ -683,6 +698,27 @@ mod tests {
             f.publisher.refresh(&f.registry);
             assert_eq!(generation(), after, "only once");
         }
+    }
+
+    #[test]
+    fn programs_read_the_display_again_only_when_it_is_another_one() {
+        let f = fixture("another-display");
+        let headset = f.add("H1", DeviceClass::HeadMountedDisplay);
+        let generation = || f.publisher.block.display_generation.load(Ordering::Acquire);
+        let mut before = 0;
+        let mut changed = || {
+            f.publisher.refresh(&f.registry);
+            std::mem::replace(&mut before, generation()) != generation()
+        };
+        assert!(changed(), "the headset is there");
+        headset.set_property(prop::DISPLAY_FREQUENCY, PropertyValue::float(90.0), f.registry.events());
+        assert!(!changed(), "a property is no display");
+        headset.set_connected(!headset.connected(), now(), f.registry.events());
+        assert!(changed(), "it is plugged in or out");
+        f.add("C1", DeviceClass::Controller);
+        assert!(!changed(), "a controller has none");
+        f.publisher.display_changed();
+        assert!(changed());
     }
 
     #[test]

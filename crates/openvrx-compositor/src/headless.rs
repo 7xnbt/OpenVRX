@@ -59,6 +59,19 @@ pub struct SceneEffects {
     pub sky: Option<Sky>,
 }
 
+/// How the programs get their tickets.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Tickets {
+    /// One for every refresh, or as the program's limit says.
+    #[default]
+    Steady,
+    /// Marked as those of a program that loads: their period is a part of a
+    /// refresh.  They still come at refreshes.
+    Hurried,
+    /// None, as from a compositor that is stuck.
+    Missing,
+}
+
 /// An overlay as the compositor knows it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OverlayRecord {
@@ -80,6 +93,7 @@ struct State {
     headset: Option<Headset>,
     boundary: BoundaryShape,
     refresh: u64,
+    tickets: Tickets,
     mirrors: [Option<SharedTexture>; 2],
 }
 
@@ -108,6 +122,11 @@ impl HeadlessCompositor {
             })
             .map_err(|_| windows::core::Error::from(windows::Win32::Foundation::E_OUTOFMEMORY))?;
         Ok(Self { shared, thread: Mutex::new(Some(thread)) })
+    }
+
+    /// From the next refresh on, hand out tickets like this.
+    pub fn set_tickets(&self, tickets: Tickets) {
+        self.shared.state.lock().unwrap().tickets = tickets;
     }
 
     /// The newest frame taken over from a session.
@@ -235,7 +254,7 @@ impl Shared {
         } else {
             self.services.runtime.flags.fetch_and(!RUNTIME_PRESENTING, Ordering::AcqRel);
         }
-        let scene = state.scene;
+        let (scene, tickets) = (state.scene, state.tickets);
         let overlays = &mut state.overlays;
         for (id, session) in &mut state.sessions {
             let ledger = &mut session.ledger;
@@ -266,9 +285,10 @@ impl Shared {
             // Nothing is drawn, so the older images are free at once.
             ledger.let_go(index);
 
-            if ledger.ticket_is_due(vsync_ns, refresh_ns) {
+            if tickets != Tickets::Missing && ledger.ticket_is_due(vsync_ns, refresh_ns) {
                 let should_render = ledger.is_seen(presenting, scene);
-                ledger.issue_ticket(false, vsync_ns, refresh_ns, vsync_ns + refresh_ns + VSYNC_TO_PHOTONS_NS, should_render);
+                let period_ns = if tickets == Tickets::Hurried { refresh_ns / 4 } else { ledger.period_ns(refresh_ns) };
+                ledger.put_ticket(false, vsync_ns, period_ns, vsync_ns + refresh_ns + VSYNC_TO_PHOTONS_NS, should_render);
             }
         }
         events

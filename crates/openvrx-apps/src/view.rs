@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use openvrx_ipc::session::{AppKind, RegisteredApplication};
 use openvrx_ipc::status::ApplicationSource;
+use serde::{Deserialize, Serialize};
 
 use crate::application::{comparable, is_inside, program_key, same_path, steam_key, steam_overlay_key, Application};
 use crate::inspect::{inspect, shown, Findings};
@@ -15,17 +16,19 @@ use crate::steamvr::Noted;
 use crate::store::{Content, OwnProgram};
 
 /// What was read the last time.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Sources {
     /// What Steam has installed.
     pub steam: SteamScan,
     /// The manifests that programs registered, in the order of OpenVRX's list.
     pub own: Vec<Manifest>,
     /// Those that only count until OpenVRX ends, the latest last.
+    #[serde(skip)]
     pub temporary: Vec<Manifest>,
     /// Those that SteamVR has.
     pub steamvr: Vec<Manifest>,
     /// What was made from templates, with the template's manifest.
+    #[serde(skip)]
     pub instances: Vec<(PathBuf, Entry)>,
     /// What SteamVR has noted, by key.
     pub noted: BTreeMap<String, Noted>,

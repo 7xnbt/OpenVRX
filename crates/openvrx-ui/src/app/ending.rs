@@ -15,7 +15,7 @@ use openvrx_ipc::{Client, ClientKind, Endpoint, Request, Response};
 
 use super::{Action, App};
 use crate::backend::Conn;
-use crate::daemon::{DaemonControl, Exit};
+use crate::daemon::DaemonControl;
 use crate::platform::{self, OtherProcess};
 
 /// How long the runtime may take to stop once it was asked to.  It ends
@@ -216,9 +216,9 @@ impl Ending {
         loop {
             exit = self.daemon.poll().or(exit);
             if !self.unknown && !self.daemon.running() && !self.other.as_ref().is_some_and(OtherProcess::is_running) {
-                return match exit {
-                    Some(Exit::Failed(why)) => Ended::Uncleanly(why),
-                    _ => Ended::Properly,
+                return match exit.and_then(|exit| exit.problem()) {
+                    Some(why) => Ended::Uncleanly(why),
+                    None => Ended::Properly,
                 };
             }
             if let Some(gone) = self.asked.filter(|asked| !self.unknown && !self.is_running(asked.pid)) {

@@ -206,9 +206,12 @@ fn pages(ui: &mut Ui, state: &State, act: &mut Vec<Action>) {
 fn list_pages(ui: &mut Ui, state: &State, act: &mut Vec<Action>) {
     // What runs has its place on the bar, unless the user doesn't want it
     // there.
-    if let Some(running) = state.running().filter(|_| !state.config.dashboard.layout.game) {
+    let running = state.running();
+    let leaving = state.leaving();
+    let game = running.as_ref().map(|r| (r.name(), "Running")).or(leaving.map(|l| (l.name, "Closing")));
+    if let Some((name, words)) = game.filter(|_| !state.config.dashboard.layout.game) {
         let tone = if state.page == Page::Playing { Tone::Accent } else { Tone::Neutral };
-        if item(ui, "running", icons::GAME_CONTROLLER, running.name(), "Running", tone) {
+        if item(ui, "running", icons::GAME_CONTROLLER, name, words, tone) {
             act.extend([Action::Show(Page::Playing), Action::CloseMenu]);
         }
     }

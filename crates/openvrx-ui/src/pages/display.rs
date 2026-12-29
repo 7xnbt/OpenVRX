@@ -5,7 +5,7 @@ use egui::{RichText, Ui};
 use openvrx_brand::icons;
 use openvrx_brand::theme::{font, palette};
 use openvrx_brand::widgets;
-use openvrx_config::{frame_limit, refresh_rate, RuntimeConfig};
+use openvrx_config::{frame_limit, refresh_rate, MotionSmoothing, RuntimeConfig, SMOOTHING_STRENGTH_RANGE};
 use openvrx_core::device::DeviceClass;
 
 use super::{output, runtime_required, two_columns, PageCtx};
@@ -95,7 +95,19 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
                 widgets::setting_row(ui, "Fade to the surroundings when a game hangs", help, |ui| {
                     widgets::toggle(ui, &mut config.compositor.fade_on_hang);
                 });
-                unavailable(ui, "Motion smoothing", NO_SMOOTHING, &mut config.compositor.motion_smoothing, |v| *v, |v| *v = false);
+                let mut smoothing = config.compositor.smoothing();
+                widgets::setting_row(ui, "Motion smoothing", SMOOTHING_HELP, |ui| {
+                    if smoothing_control(ui, "smoothing", &mut smoothing) {
+                        config.compositor.set_smoothing(smoothing);
+                    }
+                });
+                // Also for the apps that have it although it is off here.
+                let own = config.applications.values().any(|p| p.smoothing(&config.compositor).is_some_and(|s| s != MotionSmoothing::Off));
+                if smoothing != MotionSmoothing::Off || own {
+                    widgets::setting_row(ui, "Smoothing strength", STRENGTH_HELP, |ui| {
+                        ui.add(widgets::slider(&mut config.compositor.motion_smoothing_strength, SMOOTHING_STRENGTH_RANGE).percent())
+                    });
+                }
             });
             widgets::card(ui, |ui| {
                 widgets::card_header(ui, icons::SPEEDOMETER, "Throttling", Some("Hold apps below the refresh rate"), |_| {});
@@ -149,26 +161,18 @@ fn full_size(model: &Model) -> Option<[u32; 2]> {
     asked.or_else(|| headset?.display_modes.first().map(|mode| [mode.width, mode.height]))
 }
 
-/// Why motion smoothing can't be turned on.
-pub(super) const NO_SMOOTHING: &str = "OpenVRX can't invent frames between two others yet. Late frames are turned with your head instead.";
+/// What motion smoothing does.
+pub(super) const SMOOTHING_HELP: &str = "Moves hands, objects and the scenery on when a game has no new frame, by what moved between its last two. \
+     Late frames: only when one is missing. Half rate: games draw every second frame, for those that can't keep up at all. \
+     Edges of things that move fast can wobble. It works on every graphics card.";
+const STRENGTH_HELP: &str = "How much of a movement is made up for. Lower wobbles less and is less smooth.";
 /// What fixed foveated rendering does, and where.
 const FOVEATION_HELP: &str = "Shades the edges of each eye's picture once per 2×2 or 4×4 pixels, where the lenses blur anyway. \
      Higher is faster and blurrier at the edges; 0% is off. It works in Direct3D 11 games on NVIDIA GeForce GTX 16, RTX 20 and newer cards. \
      Other games draw every pixel, and the game's log in OpenVRX's logs says why.";
 
-/// A setting the compositor doesn't follow yet.  It can't be turned on, but
-/// off when the settings file has it on.
-fn unavailable<T>(ui: &mut Ui, title: &str, why: &str, value: &mut T, is_on: impl Fn(&T) -> bool, turn_off: impl Fn(&mut T)) {
-    let mut on = is_on(value);
-    widgets::setting_row(ui, title, why, |ui| {
-        if ui.add_enabled_ui(on, |ui| widgets::toggle(ui, &mut on)).inner.changed() {
-            turn_off(value);
-        }
-    });
-}
-
 pub(super) const FRAME_CAP_HELP: &str =
-    "How often apps draw a new frame. In between, the headset shows the last one again, turned with your head.";
+    "How often apps draw a new frame. In between, the headset shows the last one again, turned with your head, and moved on if motion smoothing is on.";
 pub(super) const FIELD_OF_VIEW_HELP: &str = "Draw a narrower view than the lenses can show: fewer pixels to render, dark edges in return.";
 const IPD_HELP: &str = "Auto: the headset's own IPD. Manual: the override below, on any headset. It applies at once.";
 const IPD_OVERRIDE_HELP: &str =
@@ -229,6 +233,13 @@ fn refresh_rate(ui: &mut Ui, model: &Model, chosen: &mut u32) {
 /// The slider for a field-of-view fraction.
 pub(super) fn field_of_view_slider(value: &mut f32) -> widgets::Slider<'_> {
     widgets::slider(value, *openvrx_config::FIELD_OF_VIEW_RANGE.start()..=*openvrx_config::FIELD_OF_VIEW_RANGE.end()).percent()
+}
+
+/// When motion smoothing makes pictures.  Returns whether that changed.
+pub(super) fn smoothing_control(ui: &mut Ui, id_salt: impl std::hash::Hash, smoothing: &mut MotionSmoothing) -> bool {
+    let before = *smoothing;
+    widgets::segmented(ui, id_salt, smoothing, &MotionSmoothing::ALL.map(|s| (s, s.name())));
+    *smoothing != before
 }
 
 /// The slider for a world scale; logarithmic, so 100% sits in the middle.

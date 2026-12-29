@@ -41,6 +41,9 @@ pub struct Daemon {
     pub(crate) simulation: Option<Simulation>,
     /// Pairing with the `lighthouse` driver's dongles.
     pub(crate) pairing: crate::pairing::Pairing,
+    /// Held while the settings of the headset tracker are changed, or all
+    /// others around them.
+    pub(crate) headset_tracker: Mutex<()>,
     /// VR applications on this PC.
     pub(crate) apps: Apps,
     /// Itself, for work that goes on in the background.
@@ -78,6 +81,7 @@ impl Daemon {
             simulation: options.simulation.map(|profile| Simulation::new(profile, &config.tracking)),
             devices,
             pairing,
+            headset_tracker: Mutex::default(),
             apps: Apps::new(),
             draws: !options.no_compositor,
             dashboard: Mutex::new(None),
@@ -172,6 +176,14 @@ impl Daemon {
     /// Note what the user should know about `topic`, or that it's all right
     /// again.
     pub fn set_problem(&self, topic: &'static str, problem: Option<String>) {
+        if let Some(text) = self.note_problem(topic, problem) {
+            self.runtime.events().publish(RuntimeEvent::Notification { level: NotificationLevel::Warning, text });
+        }
+    }
+
+    /// The same without a message that pops up.  Returns the problem if it is
+    /// a new one.
+    pub fn note_problem(&self, topic: &'static str, problem: Option<String>) -> Option<String> {
         let news = {
             let mut problems = lock(&self.problems);
             let old = problems.iter().position(|(t, _)| *t == topic).map(|at| problems.remove(at).1);
@@ -180,10 +192,10 @@ impl Daemon {
             }
             problem.filter(|p| Some(p) != old.as_ref())
         };
-        if let Some(text) = news {
+        if let Some(text) = &news {
             tracing::warn!(topic, "{text}");
-            self.runtime.events().publish(RuntimeEvent::Notification { level: NotificationLevel::Warning, text });
         }
+        news
     }
 
     /// Everything the user should know at the moment.

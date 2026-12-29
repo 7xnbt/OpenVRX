@@ -15,7 +15,8 @@
 //! fast, poses and frames, goes through shared memory.
 //!
 //! It logs to `logs/openvrxd.log` in the runtime's folder; the log of the run
-//! before is kept as `openvrxd.previous.log`.
+//! before is kept as `openvrxd.previous.log`.  Where it crashed is written to
+//! `logs/openvrxd.crash.txt`.
 
 #![cfg(windows)]
 
@@ -24,6 +25,7 @@ pub mod dashboard;
 pub mod options;
 
 mod apps;
+mod awake;
 mod base_stations;
 mod camera_view;
 mod client_files;
@@ -32,8 +34,10 @@ mod comfort;
 mod compat;
 mod compositor;
 mod console;
+mod crash;
 mod devices;
 mod firmware;
+mod headset_tracker;
 mod host;
 mod housekeeping;
 mod instance;
@@ -49,6 +53,7 @@ mod timing;
 use std::sync::Arc;
 use std::time::Duration;
 
+use openvrx_core::crash_report::CrashReport;
 use openvrx_core::logging;
 use openvrx_core::runtime::Runtime;
 use openvrx_ipc::launch::RuntimeProgram;
@@ -129,6 +134,9 @@ pub fn main(arguments: &[String], programs: Programs) -> i32 {
         }
         log_panics();
         tracing::info!(build = %logging::build_id(), pid = std::process::id(), ?arguments, "the runtime starts");
+        if let Err(error) = crash::install(&CrashReport::path()) {
+            tracing::warn!(%error, "a crash won't be written down");
+        }
         for argument in &unknown {
             tracing::warn!(argument, "an argument that means nothing");
         }
@@ -166,6 +174,7 @@ async fn run(options: &Options, programs: Programs, arguments: &[String]) -> Res
     let compat = compat::start(&daemon, hub.clients.clone());
 
     tokio::spawn(forward_events(daemon.runtime.events().subscribe(), hub.subscribers.clone()));
+    tokio::spawn(apps::help_loading(Arc::clone(&daemon), daemon.runtime.events().subscribe()));
     tokio::spawn(save_room(Arc::clone(&daemon)));
     let housekeeping = daemon.start_housekeeping()?;
     let comfort = comfort::Comfort::start(&daemon, options.simulation.is_none())
@@ -185,6 +194,7 @@ async fn run(options: &Options, programs: Programs, arguments: &[String]) -> Res
                 daemon.start_dashboard(dashboard);
             }
             daemon.start_applications();
+            tidy_logs();
         })
     };
 
@@ -202,6 +212,7 @@ async fn run(options: &Options, programs: Programs, arguments: &[String]) -> Res
         result = &mut server => served = Some(result),
     }
 
+    crash::note_ending();
     end_by_force_after(LONGEST_END);
     daemon.say_goodbye().await;
     // Programs started from now on find what was there before OpenVRX.
@@ -265,6 +276,18 @@ fn note_how_to_start(mode: &[String], arguments: &[String]) {
     let noted = std::env::current_exe().and_then(|program| RuntimeProgram { program, arguments }.save());
     if let Err(error) = noted {
         tracing::warn!(%error, "applications won't be able to start the runtime by themselves");
+    }
+}
+
+/// Every program that uses VR gets a log of its own, and nobody else ever
+/// removes one.  Not for a second runtime, which may share the folder.
+fn tidy_logs() {
+    if !openvrx_ipc::protocol::instance_suffix().is_empty() {
+        return;
+    }
+    let removed = logging::tidy_app_logs(&logging::app_log_dir(), std::time::SystemTime::now());
+    if removed > 0 {
+        tracing::info!(removed, "removed old logs of programs");
     }
 }
 

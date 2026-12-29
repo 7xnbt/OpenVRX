@@ -9,12 +9,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use openvrx_client::{AppIdentity, ConnectOptions, RuntimeLink};
-use openvrx_config::{ApplicationProfile, RuntimeConfig};
+use openvrx_config::{ApplicationProfile, HeadsetTrackerCalibration, HeadsetTrackerConfig, RuntimeConfig};
 use openvrx_core::device::DeviceClass;
 use openvrx_core::runtime::RuntimeState;
 use openvrx_ipc::protocol::{ClientKind, Request, Response, INSTANCE_VARIABLE};
 use openvrx_ipc::session::{AppApi, AppKind, AppRequest, AppResponse};
 use openvrx_ipc::shared::RUNTIME_STARTING;
+use openvrx_ipc::tools::{HeadsetTrackerState, HeadsetTrackerStatus, ToolRequest, ToolResponse, TrackedPart};
 
 /// Programs find the runtime by name, so only one test at a time has one.
 static ONLY_ONE: Mutex<()> = Mutex::new(());
@@ -181,6 +182,70 @@ fn a_controller_shows_itself_and_a_headset_cannot() {
     assert!(refused.to_string().contains("only controllers and trackers"), "{refused}");
 }
 
+/// What the runtime says about the headset tracker, once it was asked for
+/// something.
+fn headset_tracker(link: &RuntimeLink, request: ToolRequest) -> HeadsetTrackerStatus {
+    match link.tool(request).unwrap() {
+        Some(ToolResponse::HeadsetTracker { status }) => status,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_headset_trackers_calibration_is_kept_whatever_programs_send() {
+    let mut runtime = Runtime::start(&["--simulate", "vive"]);
+    let panel = runtime.connect(ClientKind::ControlPanel, "the desktop app");
+    let status = headset_tracker(&panel, ToolRequest::HeadsetTracker);
+    assert_eq!(status, HeadsetTrackerStatus::default(), "off, and made-up hardware has no drivers");
+    let refused = panel.tool(ToolRequest::CalibrateHeadsetTracker { serial: "LHR-00000001".into() }).unwrap_err();
+    assert!(refused.to_string().contains("There is no headset. Connect it first."), "{refused}");
+    let app = runtime.connect(ClientKind::Application, "some.game");
+    assert!(app.tool(ToolRequest::UseHeadsetTracker { on: true, serial: None }).is_err(), "a game may not turn it on");
+    accepted(&panel, Request::Shutdown);
+    runtime.wait_for_end();
+
+    // As the runtime writes it after a calibration.
+    let file = runtime.home.join("openvrx.toml");
+    let made = HeadsetTrackerCalibration {
+        headset_system: "insight".into(),
+        position: [0.01, 0.06, 0.12],
+        rotation: [0.0, 1.0, 0.0, 0.0],
+        delay: 0.0125,
+        unsure_mm: 1.5,
+        unsure_degrees: 0.3,
+        error_mm: 1.5,
+        error_degrees: 0.25,
+        made_at: 1_800_000_000,
+    };
+    let mut config = openvrx_config::load(&file).unwrap();
+    config.headset_tracker = HeadsetTrackerConfig { enabled: true, device: Some("LHR-00000001".into()), calibration: Some(made) };
+    openvrx_config::save(&config, &file).unwrap();
+    runtime.child = spawn(&["--simulate", "vive"]);
+    let panel = runtime.connect(ClientKind::ControlPanel, "the desktop app");
+    let status = headset_tracker(&panel, ToolRequest::HeadsetTracker);
+    assert_eq!(status.state, HeadsetTrackerState::LiningUp { waiting_for: Some(TrackedPart::Headset) });
+    assert_eq!(status.calibration.as_ref().unwrap().made_at, 1_800_000_000);
+    let choice = status.choice(None).unwrap();
+    assert!(choice.serial == "LHR-00000001" && !choice.connected, "it isn't on, and still the one");
+
+    // A program that read the settings before the calibration saves them.
+    let old = RuntimeConfig { start_with_system: false, ..RuntimeConfig::default() };
+    accepted(&panel, Request::SetConfig { toml: toml::to_string(&old).unwrap() });
+    assert_eq!(settings(&panel), RuntimeConfig { headset_tracker: config.headset_tracker.clone(), ..old });
+
+    let status = headset_tracker(&panel, ToolRequest::UseHeadsetTracker { on: false, serial: None });
+    assert!(!status.enabled && status.state == HeadsetTrackerState::Off && status.calibration.is_some());
+    let status = headset_tracker(&panel, ToolRequest::ForgetHeadsetTrackerCalibration);
+    assert_eq!((status.calibration, status.device.as_deref()), (None, Some("LHR-00000001")));
+    // It calibrates itself, once there is a headset.
+    let status = headset_tracker(&panel, ToolRequest::UseHeadsetTracker { on: true, serial: Some("LHR-00000002".into()) });
+    assert_eq!(status.device.as_deref(), Some("LHR-00000002"));
+    let HeadsetTrackerState::Calibrating { waiting_for, .. } = status.state else { panic!("{status:?}") };
+    assert_eq!(waiting_for, Some(TrackedPart::Headset));
+    let saved = openvrx_config::load(&file).unwrap().headset_tracker;
+    assert!(saved.enabled && saved.calibration.is_none());
+}
+
 #[test]
 fn there_is_only_one_and_it_ends_properly() {
     let mut runtime = Runtime::start(&["--simulate", "vive"]);
@@ -205,6 +270,8 @@ fn there_is_only_one_and_it_ends_properly() {
     wait("the end to be noticed", || !app.is_alive());
     let log = runtime.log();
     assert!(log.contains("the runtime has ended") && !log.contains("ERROR"), "{log}");
+    let report = std::fs::read_to_string(openvrx_core::crash_report::CrashReport::path_in(&runtime.home.join("logs")));
+    assert_eq!(report.unwrap(), "", "it was ready for a crash, and there was none");
 }
 
 #[test]

@@ -42,6 +42,8 @@ const NOISE: f32 = 1.0;
 /// off.
 const NEARNESS: f64 = 0.4;
 const NEARNESS_OFF: f64 = 0.4;
+/// The same if two cameras have told how near they are.
+const NEARNESS_KNOWN: f64 = 0.2;
 /// How far a part of the picture may be off from the whole: the floor is
 /// nearer than the walls.
 const PART_OFF: f64 = 0.06;
@@ -174,41 +176,36 @@ impl Sight {
 
     /// The small picture of a large one in RGBA, `width` pixels wide.
     pub fn small(&self, rgba: &[u8], width: usize) -> Grey {
-        let [left, top, ..] = self.part;
-        let [across, down] = self.size;
-        // Every other row is plenty, and half the work.
-        let rows = (0..self.by).step_by(2);
-        let count = (rows.clone().count() * self.by) as f32;
-        let mut grey = vec![0f32; across * down];
-        for (y, line) in grey.chunks_exact_mut(across).enumerate() {
-            for row in rows.clone() {
-                let start = ((top + y * self.by + row) * width + left) * 4;
-                let Some(texels) = rgba.get(start..start + across * self.by * 4) else { continue };
-                for (sum, block) in line.iter_mut().zip(texels.chunks_exact(self.by * 4)) {
-                    // Green is most of the brightness.
-                    *sum += block.chunks_exact(4).map(|texel| u32::from(texel[1])).sum::<u32>() as f32;
-                }
-            }
-            line.iter_mut().for_each(|sum| *sum /= count);
-        }
-        Grey(grey)
+        Grey(shrunk(rgba, width, self.part, self.by, self.size))
     }
 
     /// How far the camera turned otherwise than `guess` says, which are the
     /// turns that take what the first and the last row of the first picture
     /// show to where the second shows it.  `moved`: how the camera moved from
     /// the first to the second picture, in metres, as the first sees it.
-    /// `rows`: the part of the picture that is looked at, 0 to 1.  `whole`:
-    /// what was found for all of it, for a part.
-    pub fn turn(&self, first: &Grey, second: &Grey, guess: [Quat; 2], moved: Vec3, rows: Range<f32>, whole: Option<Turned>) -> Option<Turned> {
+    /// `rows`: the part of the picture that is looked at, 0 to 1.  `near`: how
+    /// near things are, if that is known.  `whole`: what was found for all of
+    /// the picture, for a part.
+    #[allow(clippy::too_many_arguments)]
+    pub fn turn(
+        &self,
+        first: &Grey,
+        second: &Grey,
+        guess: [Quat; 2],
+        moved: Vec3,
+        rows: Range<f32>,
+        near: Option<f32>,
+        whole: Option<Turned>,
+    ) -> Option<Turned> {
         let [width, height] = self.size;
         let row = |part: f32| ((part * height as f32).round() as usize).clamp(1, height - 1);
         let rows = row(rows.start)..row(rows.end);
         let a = &first.0;
         let looked = rows.clone().map(|y| self.points[y * width + 1..(y + 1) * width - 1].iter().filter(|p| p.ray != Vec3::ZERO).count()).sum::<usize>();
         // A part shows less, and the room is about as near as for the whole.
-        let Turned { mut otherwise, mut nearness } = whole.unwrap_or(Turned { otherwise: Quat::IDENTITY, nearness: NEARNESS });
-        let (usually, off) = whole.map_or((NEARNESS, NEARNESS_OFF), |whole| (whole.nearness, PART_OFF));
+        let (usually, off) = near.map_or((NEARNESS, NEARNESS_OFF), |near| (f64::from(near), NEARNESS_KNOWN));
+        let (usually, off) = whole.map_or((usually, off), |whole| (whole.nearness, PART_OFF));
+        let (mut otherwise, mut nearness) = (whole.map_or(Quat::IDENTITY, |whole| whole.otherwise), usually);
         // The second picture's contrast and light over the first's, less one
         // and nothing.
         let mut light = [0f32; 2];
@@ -304,6 +301,30 @@ impl Sight {
             }
         }
     }
+}
+
+/// A part (left, top, width, height) of a picture in RGBA that is `width`
+/// pixels wide, small and grey: `size` pixels, each `by` of the large one both
+/// ways.
+pub(super) fn shrunk(rgba: &[u8], width: usize, part: [usize; 4], by: usize, size: [usize; 2]) -> Vec<f32> {
+    let [left, top, ..] = part;
+    let [across, down] = size;
+    // Every other row is plenty, and half the work.
+    let rows = (0..by).step_by(2);
+    let count = (rows.clone().count() * by) as f32;
+    let mut grey = vec![0f32; across * down];
+    for (y, line) in grey.chunks_exact_mut(across).enumerate() {
+        for row in rows.clone() {
+            let start = ((top + y * by + row) * width + left) * 4;
+            let Some(texels) = rgba.get(start..start + across * by * 4) else { continue };
+            for (sum, block) in line.iter_mut().zip(texels.chunks_exact(by * 4)) {
+                // Green is most of the brightness.
+                *sum += block.chunks_exact(4).map(|texel| u32::from(texel[1])).sum::<u32>() as f32;
+            }
+        }
+        line.iter_mut().for_each(|sum| *sum /= count);
+    }
+    grey
 }
 
 /// What two pictures show.
@@ -403,7 +424,7 @@ mod tests {
             let second = film(&sight, turned, |light| light * 0.8 + 11.0);
             for rows in [0.0..1.0, 0.0..0.5, 0.5..1.0] {
                 let near = Quat::from_rotation_y(0.01);
-                let seen = sight.turn(&first, &second, [near; 2], Vec3::ZERO, rows, None).expect("the pictures overlap").otherwise;
+                let seen = sight.turn(&first, &second, [near; 2], Vec3::ZERO, rows, None, None).expect("the pictures overlap").otherwise;
                 let off = 2.0 * ((near * seen).inverse() * real).xyz().length();
                 assert!(off < 0.0015, "off by {off} at {yaw} {pitch} {roll}");
             }
@@ -415,9 +436,9 @@ mod tests {
         let sight = Sight::new(lens(), [612, 460], [0.0, 0.0, 1.0, 1.0]).unwrap();
         let guess = [Quat::IDENTITY; 2];
         let blank = film(&sight, Quat::IDENTITY, |_| 90.0);
-        assert_eq!(sight.turn(&blank, &blank, guess, Vec3::ZERO, 0.0..1.0, None), None);
+        assert_eq!(sight.turn(&blank, &blank, guess, Vec3::ZERO, 0.0..1.0, None, None), None);
         let (first, other) = (film(&sight, Quat::IDENTITY, |light| light), film(&sight, Quat::from_rotation_y(1.5), |light| light));
-        assert_eq!(sight.turn(&first, &other, guess, Vec3::ZERO, 0.0..1.0, None), None);
+        assert_eq!(sight.turn(&first, &other, guess, Vec3::ZERO, 0.0..1.0, None, None), None);
         assert!(Sight::new(lens(), [4, 2], [0.0, 0.0, 1.0, 1.0]).is_none(), "too small to see anything");
     }
 

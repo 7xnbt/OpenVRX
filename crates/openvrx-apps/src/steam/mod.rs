@@ -11,11 +11,13 @@ use std::path::{Path, PathBuf};
 
 use openvrx_ipc::session::{AppApi, AppKind};
 use openvrx_ipc::status::ApplicationSource;
+use serde::{Deserialize, Serialize};
 
 use crate::application::{same_path, steam_key, Application};
 use crate::files::{below, read_text};
 use crate::inspect::{files, inspect, shown, Findings};
 use crate::keyvalues::{parse_text, Node};
+use crate::together;
 use crate::win::registry::Root;
 use crate::win::Process;
 use crate::ScanProblem;
@@ -28,7 +30,7 @@ const FULLY_INSTALLED: u64 = 4;
 
 /// What Steam noted about an app in the manifest it writes for SteamVR.  Only
 /// needed for apps that its information is missing about.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Registration {
     /// Name of the app.
     pub name: Option<String>,
@@ -39,7 +41,7 @@ pub(crate) struct Registration {
 }
 
 /// What was found in Steam.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct SteamScan {
     /// The VR applications.
     pub applications: Vec<Application>,
@@ -110,7 +112,9 @@ pub(crate) fn scan(steam: &Path, registered: &BTreeMap<u32, Registration>, probl
     }
     let ids: BTreeSet<u32> = installed.keys().copied().collect();
     let information = appinfo::read(steam, &ids, problems);
-    let applications = installed.values().filter_map(|app| application(steam, app, information.get(&app.id), registered.get(&app.id))).collect();
+    let apps: Vec<&Installed> = installed.values().collect();
+    let found = together::each(&apps, |app| application(steam, app, information.get(&app.id), registered.get(&app.id)));
+    let applications = found.into_iter().flatten().collect();
     SteamScan { applications, folders: installed.into_values().map(|app| (app.id, app.folder)).collect() }
 }
 

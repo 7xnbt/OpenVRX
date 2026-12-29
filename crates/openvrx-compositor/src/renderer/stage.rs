@@ -2,10 +2,6 @@
 
 use super::frames::Frame;
 
-/// A program that hasn't delivered a frame for this long is stuck or busy
-/// with something else; its last picture, hanging in front of the eyes, would
-/// only make the user sick.
-pub const FROZEN_NS: u64 = 1_000_000_000;
 /// Time a world takes to appear or to disappear.
 const CHANGE_SECONDS: f32 = 0.4;
 /// Time the world takes to darken behind the dashboard.

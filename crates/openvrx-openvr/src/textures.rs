@@ -46,7 +46,7 @@ pub mod flags {
 }
 
 /// How long a copy waits for the compositor to let go of an image.
-const PATIENCE: Duration = Duration::from_millis(100);
+pub(crate) const PATIENCE: Duration = Duration::from_millis(100);
 /// Devices of the program that are remembered.  Nearly all have one.
 const MOST_DEVICES: usize = 4;
 /// Copies in a row that need less than half of an image, after which it is
@@ -490,11 +490,16 @@ impl Canvas {
     /// Copy the part of a texture that counts.  The copy is made on the GPU,
     /// along with everything else the program has asked of it.
     pub fn paint(&mut self, session: &Arc<Session>, given: &Given, bounds: &TextureBounds) -> Result<Painted, Problem> {
+        self.paint_within(PATIENCE, session, given, bounds)
+    }
+
+    /// The same, but wait no longer than this for an image to copy to.
+    pub fn paint_within(&mut self, patience: Duration, session: &Arc<Session>, given: &Given, bounds: &TextureBounds) -> Result<Painted, Problem> {
         let (region, edges) = part(bounds, given.size());
         self.make_room(session, given, &region)?;
         let Some(open) = &self.open else { return Err(Problem::NotShared("there are no images".into())) };
         let request = open.chain.swapchain.request();
-        let image = open.chain.swapchain.next_image(PATIENCE).map_err(Problem::sharing(given.info.format))?;
+        let image = open.chain.swapchain.next_image(patience).map_err(Problem::sharing(given.info.format))?;
         let target = open.chain.images.native().get(image as usize).copied().unwrap_or_default();
         // SAFETY: `look_at` was promised that the texture is live, and the
         // target is an image of the swapchain.

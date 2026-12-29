@@ -149,6 +149,17 @@ fn the_menus_leave_out_the_media_player_and_overlay_viewer() {
 }
 
 #[test]
+fn a_problem_can_be_reported_while_nothing_runs() {
+    for view in [RuntimeView::Running, RuntimeView::Starting, RuntimeView::Stopping, RuntimeView::Stopped] {
+        let main = main_menu(&env(view, &[]));
+        let find = |list: &[Entry], label: &str| list.iter().any(|e| e.label() == label && e.usable());
+        assert!(find(&main, "Create system report"), "{view:?}");
+        let help = main.iter().find_map(|e| if let Entry::Sub { label: "Help", items, .. } = e { Some(items) } else { None });
+        assert!(find(help.unwrap(), "Report a problem"), "{view:?}");
+    }
+}
+
+#[test]
 fn a_device_is_turned_off_only_when_its_driver_can_do_it() {
     let mut devices = devices();
     let turn_off = |devices: &[DeviceSnapshot], id: u32| {

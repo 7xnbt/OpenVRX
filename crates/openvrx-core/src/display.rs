@@ -16,6 +16,8 @@
 //! Nothing here depends on a graphics API: textures are the shared handles
 //! Windows passes between processes.
 
+mod packed;
+
 use std::sync::Arc;
 
 use glam::Mat4;
@@ -193,6 +195,7 @@ pub struct DistortionGrid {
     /// Cells down.
     pub rows: u32,
     /// `(columns + 1) * (rows + 1)` points, row by row from the top.
+    #[serde(with = "packed")]
     pub points: Vec<DistortionPoint>,
 }
 

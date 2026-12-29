@@ -10,8 +10,9 @@ use openvrx_brand::widgets::{self, Btn, Series};
 use openvrx_brand::{icons, metrics};
 
 use super::PageCtx;
-use crate::backend::Command;
+use crate::app::AppAction;
 use crate::model::{describe_event, short_duration};
+use crate::windows::WindowKind;
 
 const MAX_LINES: usize = 3000;
 const TAIL_BYTES: u64 = 512 * 1024;
@@ -146,18 +147,8 @@ pub struct State {
 }
 
 pub fn header(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
-    let running = ctx.model.report_running;
-    let r = ui.add_enabled(
-        ctx.model.connected() && !running,
-        Btn::secondary(if running { "Creating report…" } else { "Create report" }).icon(icons::FILE_ZIP),
-    );
-    if r.clicked() {
-        ctx.send(Command::Report);
-    }
-    if let Some(Ok(path)) = &ctx.model.report {
-        if ui.add(Btn::ghost("Show report").icon(icons::FOLDER_OPEN)).clicked() {
-            ctx.show_in_explorer(Path::new(path));
-        }
+    if ui.add(Btn::secondary("Report a problem").icon(icons::FILE_TEXT)).clicked() {
+        ctx.actions.push(AppAction::Open(WindowKind::Report));
     }
 }
 
@@ -363,27 +354,11 @@ fn connection_tab(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
                 }
             });
             widgets::card(ui, |ui| {
-                widgets::card_header(
-                    ui,
-                    icons::FILE_ZIP,
-                    "Support report",
-                    Some("This PC, each device's tracking quality and driver errors in one file"),
-                    |_| {},
-                );
+                let detail = "The logs, each device's tracking quality and driver errors in one file";
+                widgets::card_header(ui, icons::FILE_TEXT, "Problem report", Some(detail), |_| {});
                 ui.add_space(8.0);
-                match &ctx.model.report {
-                    None if ctx.model.report_running => {
-                        widgets::spinner(ui, 20.0);
-                    }
-                    None => {
-                        ui.label(RichText::new("Create one from the button at the top of this page when reporting a problem.").color(p.text_dim));
-                    }
-                    Some(Ok(path)) => {
-                        ui.label(RichText::new("Last report").color(p.text_dim));
-                        ui.add(egui::Label::new(RichText::new(path).font(font::mono(12.0)).color(p.text)).truncate());
-                    }
-                    Some(Err(e)) => widgets::callout(ui, icons::WARNING_CIRCLE, Tone::Bad, e),
-                }
+                let text = "The button at the top of this page opens the window that makes one. It works without the runtime, too.";
+                ui.label(RichText::new(text).color(p.text_dim));
             });
         },
     );

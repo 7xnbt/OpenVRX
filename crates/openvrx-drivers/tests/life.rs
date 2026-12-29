@@ -3,11 +3,14 @@
 
 mod common;
 
+use std::os::windows::ffi::OsStrExt;
 use std::time::{Duration, Instant};
 
 use common::{wait_until, Place};
 use openvrx_core::RuntimeEvent;
 use openvrx_drivers::{DriverError, DriverState, Reason, Situation};
+use windows_sys::Win32::Foundation::FreeLibrary;
+use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
 
 #[test]
 fn a_driver_that_takes_long_holds_up_nobody_but_drivers() {
@@ -59,7 +62,7 @@ fn a_driver_that_fails_says_why_and_gets_another_try() {
     started.wait_for("mine", DriverState::Failed);
     let expected = "its headset isn't connected (error 108)";
     assert_eq!(started.status("mine").message, expected);
-    let is_it = |event| matches!(event, RuntimeEvent::ProviderError { provider, message } if provider == "mine" && message == expected);
+    let is_it = |event| matches!(event, RuntimeEvent::ProviderUnused { provider, message } if provider == "mine" && message == expected);
     wait_until("the runtime is told", || events.try_recv().is_ok_and(is_it));
 
     started.set("mine", "init_error", 0);
@@ -210,7 +213,71 @@ fn a_library_whose_functions_are_still_in_use_stays() {
     started.add("watcher");
     started.wait_for("watcher", DriverState::Failed);
     let message = started.status("watcher").message;
-    assert!(message.starts_with("it can't be started a second time before OpenVRX is"), "{message}");
+    assert!(message.starts_with("it can only start again after a restart of the runtime: it still replaces functions"), "{message}");
+    assert!(started.status("watcher").needs_restart);
+}
+
+/// Another reference to a library that is loaded, as something in Windows or
+/// in another program's code may have one.
+struct Reference(windows_sys::Win32::Foundation::HMODULE);
+
+impl Reference {
+    fn take(library: &std::path::Path) -> Self {
+        let name: Vec<u16> = library.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: the path ends with a zero.
+        let module = unsafe { LoadLibraryW(name.as_ptr()) };
+        assert!(!module.is_null());
+        Self(module)
+    }
+
+    fn give_back(self) {
+        // SAFETY: the reference is this one's own, and nothing uses it.
+        assert_ne!(unsafe { FreeLibrary(self.0) }, 0);
+    }
+}
+
+// SAFETY: a handle of a library is good on every thread.
+unsafe impl Send for Reference {}
+
+#[test]
+fn a_library_that_is_let_go_a_little_later_can_start_again() {
+    let place = Place::new("a_library_that_is_let_go_a_little_later_can_start_again");
+    let library = place.install("mine", "").join("bin/win64/driver_mine.dll");
+    let started = place.start();
+    started.run("mine");
+    let reference = Reference::take(&library);
+    let other = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        reference.give_back();
+    });
+    assert!(started.runtime.remove_provider("mine"));
+    other.join().unwrap();
+    assert_eq!(started.status("mine").message, "it isn't running");
+    started.run("mine");
+}
+
+#[test]
+fn a_driver_whose_library_stays_in_use_asks_for_a_restart_until_it_is_free() {
+    let place = Place::new("a_driver_whose_library_stays_in_use_asks_for_a_restart_until_it_is_free");
+    let library = place.install("mine", "").join("bin/win64/driver_mine.dll");
+    let started = place.start();
+    started.run("mine");
+    let reference = Reference::take(&library);
+    assert!(started.runtime.remove_provider("mine"));
+    let status = started.status("mine");
+    assert_eq!((status.state, status.needs_restart), (DriverState::Stopped, false), "nobody wants it to run");
+    assert!(status.message.contains("something still uses its library"), "{}", status.message);
+
+    started.add("mine");
+    started.wait_for("mine", DriverState::Failed);
+    let status = started.status("mine");
+    assert!(status.needs_restart);
+    assert_eq!(status.message, "it can only start again after a restart of the runtime: something still uses its library");
+
+    reference.give_back();
+    assert!(started.runtime.rescan().is_empty());
+    started.wait_for("mine", DriverState::Running);
+    assert!(!started.status("mine").needs_restart);
 }
 
 #[test]

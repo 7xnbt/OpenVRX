@@ -3,13 +3,13 @@
 use egui::{pos2, vec2, Align2, Rect, Ui};
 use openvrx_brand::icons;
 use openvrx_brand::theme::{font, palette};
-use openvrx_config::{frame_limit, ApplicationProfile, CompositorConfig, FIELD_OF_VIEW_RANGE, WORLD_SCALE_RANGE};
+use openvrx_config::{frame_limit, ApplicationProfile, CompositorConfig, MotionSmoothing, FIELD_OF_VIEW_RANGE, WORLD_SCALE_RANGE};
 
 use super::rows::{self, Rows};
 use super::widgets::{self, lay_out, line, Span, Weight, BUTTON};
 use super::{HEADER, MARGIN};
 use crate::placement::PANEL;
-use crate::state::{Action, Edit, State};
+use crate::state::{Action, Edit, Leaving, State};
 
 /// Resolution of the images, as a part of the recommended one.
 pub const RESOLUTION: Span = Span::new(0.5, 2.0, 0.05);
@@ -48,6 +48,10 @@ pub fn playing(ui: &mut Ui, state: &State, act: &mut Vec<Action>) {
     let p = palette();
     let page = Rect::from_min_max(pos2(MARGIN, HEADER + 22.0), pos2(PANEL.x - MARGIN, PANEL.y - 22.0));
     let Some(running) = state.running() else {
+        if let Some(leaving) = state.leaving() {
+            closing(ui, state, &leaving, act);
+            return;
+        }
         widgets::empty(ui, page, icons::PLAY_CIRCLE, "Nothing is running", "Start an application from the library, or on the PC.");
         return;
     };
@@ -93,6 +97,51 @@ pub fn playing(ui: &mut Ui, state: &State, act: &mut Vec<Action>) {
 
     let right = Rect::from_min_max(pos2(left.right() + 24.0, HEADER), pos2(page.right(), PANEL.y - 2.0));
     rows::scrolled(ui, right, "limits", |ui| limits(ui, state, running.key(), act));
+}
+
+/// An application that was asked to quit and is still there.  When it has had
+/// its time, the user can have it ended, after a question in the same place.
+fn closing(ui: &Ui, state: &State, leaving: &Leaving, act: &mut Vec<Action>) {
+    let p = palette();
+    let page = Rect::from_min_max(pos2(MARGIN, HEADER), pos2(PANEL.x - MARGIN, PANEL.y - 2.0));
+    let wide = ["End it", "Keep waiting"].map(|text| widgets::button_width(ui, true, text)).into_iter().fold(150.0, f32::max);
+    let can_end = leaving.closing.filter(|closing| closing.can_end);
+    let asked = can_end.filter(|closing| state.ending == Some(closing.pid));
+    let buttons = match (can_end, asked) {
+        (_, Some(_)) => 2.0 * wide + 10.0,
+        (Some(_), None) => wide,
+        (None, _) => 0.0,
+    };
+    let name_y = super::library::across(ui, state, leaving.key, leaving.name, page, buttons + 20.0);
+    let status_y = name_y + 34.0;
+    let left = page.left() + 32.0;
+    let width = page.right() - left - buttons - 20.0;
+    let words = match (asked, leaving.closing) {
+        (Some(_), _) => "End it now? What isn't saved is lost.".to_owned(),
+        (None, Some(closing)) => closing.words(),
+        (None, None) => "Closing for another application".to_owned(),
+    };
+    if asked.is_some() {
+        widgets::icon(ui, pos2(page.left() + 11.0, status_y), icons::WARNING, 20.0, p.warn);
+    } else {
+        widgets::spinner(ui, pos2(page.left() + 10.0, status_y), 9.0);
+    }
+    line(ui, pos2(left, status_y), Align2::LEFT_CENTER, &words, font::regular(14.0), p.text_dim, width);
+    let Some(closing) = can_end else { return };
+    let place = Rect::from_min_size(pos2(page.right() - wide, name_y + 17.0 - BUTTON / 2.0), vec2(wide, BUTTON));
+    if asked.is_none() {
+        if widgets::button(ui, place, "end", Weight::Danger, icons::X, "End it", true) {
+            act.push(Action::AskToEnd(Some(closing.pid)));
+        }
+        return;
+    }
+    // Where "End it" was, so that a second click by mistake does no harm.
+    if widgets::button(ui, place, "keep-waiting", Weight::Plain, icons::HOURGLASS, "Keep waiting", true) {
+        act.push(Action::AskToEnd(None));
+    }
+    if widgets::button(ui, place.translate(vec2(-wide - 10.0, 0.0)), "end-now", Weight::Danger, icons::X, "End it", true) {
+        act.push(Action::End(closing.pid));
+    }
 }
 
 /// Change a value of the application's profile.
@@ -150,20 +199,23 @@ fn limits(ui: &mut Ui, state: &State, key: &str, act: &mut Vec<Action>) {
         if let Some(index) = rows.choice(ui, "app-reprojection", "Late frames", &detail, &names, selected) {
             act.push(edit(key, "asynchronous_reprojection", choices[index], |p, v| p.asynchronous_reprojection = v));
         }
-        // What only the settings file or the app on the PC can give it.
-        if profile.motion_smoothing == Some(true) {
-            let detail = "OpenVRX can't do it yet";
-            if rows.button(ui, "app-smoothing", "Motion smoothing", detail, Weight::Plain, "Remove", true) {
-                act.push(edit(key, "motion_smoothing", (), |p, ()| p.motion_smoothing = None));
-            }
+        let own_smoothing = profile.smoothing(global);
+        let choices = [None, Some(MotionSmoothing::Off), Some(MotionSmoothing::WhenLate), Some(MotionSmoothing::HalfRate)];
+        let selected = choices.iter().position(|c| *c == own_smoothing);
+        let detail = note(own_smoothing.is_some(), own_smoothing.unwrap_or(global.smoothing()).explain().into());
+        let names = choices.map(|c| c.map_or("As for all", MotionSmoothing::name));
+        if let Some(index) = rows.choice(ui, "app-smoothing", "Motion smoothing", &detail, &names, selected) {
+            act.push(edit(key, "motion_smoothing", choices[index], |p, v| p.set_smoothing(v)));
         }
         let own = [profile.render_scale, profile.frame_rate_cap, profile.field_of_view, profile.world_scale].iter().any(Option::is_some)
-            || profile.asynchronous_reprojection.is_some();
+            || profile.asynchronous_reprojection.is_some()
+            || own_smoothing.is_some();
         let text = if own { "Use the settings for all applications again" } else { "Nothing here differs from the other applications" };
         if rows.button(ui, "app-reset", "Reset", text, Weight::Plain, "Reset", own) {
             act.push(edit(key, "reset", (), |p, ()| {
                 (p.render_scale, p.frame_rate_cap, p.field_of_view, p.world_scale) = (None, None, None, None);
                 p.asynchronous_reprojection = None;
+                p.set_smoothing(None);
             }));
         }
     });

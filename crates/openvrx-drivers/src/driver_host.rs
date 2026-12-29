@@ -12,6 +12,7 @@ use openvrx_core::error::OpenVrXError;
 use openvrx_core::provider::{DeviceProvider, ProviderContext};
 use openvrx_core::Runtime;
 
+use crate::bridge::{BridgeRefusal, BridgeSettings, BridgeStatus};
 use crate::driver::{Driver, Shared};
 use crate::find::{find_drivers, DriverPlaces, InstalledDriver};
 use crate::library;
@@ -340,6 +341,39 @@ impl DriverHost {
     /// they are on.
     pub(crate) fn tracking_quality(&self, id: DeviceId) -> Option<openvrx_core::device::TrackingQualityInfo> {
         self.shared.filters.quality(id)
+    }
+
+    /// Line up the base stations' room with the headset's by a lighthouse
+    /// device that is fixed to the headset, or don't.  Works from the next
+    /// pose on.  How the device is fixed is found out while the user moves,
+    /// beginning with the calibration in the settings if there is one, and
+    /// gets better all the time: [`HostEvent::BridgeCalibrated`] says so.
+    pub fn set_bridge(&self, settings: BridgeSettings) {
+        self.shared.bridge.set(&self.shared, settings);
+    }
+
+    /// Why [`set_bridge`](Self::set_bridge) would do nothing: a driver that
+    /// does the same runs.
+    pub fn bridge_refusal(&self) -> Option<BridgeRefusal> {
+        self.shared.bridge.refusal(&self.shared)
+    }
+
+    /// Turn it on with this device, and find out anew how that is fixed to
+    /// the headset.  Until that is known, what was known before is used;
+    /// [`bridge_status`](Self::bridge_status) tells how it goes.
+    pub fn calibrate_bridge(&self, serial: &str) -> Result<(), BridgeRefusal> {
+        self.shared.bridge.calibrate(&self.shared, serial)
+    }
+
+    /// Give up finding that out, and go on with what was known before.
+    /// Without that it is turned off.
+    pub fn cancel_bridge_calibration(&self) {
+        self.shared.bridge.cancel(&self.shared);
+    }
+
+    /// What the bridge between the rooms does.
+    pub fn bridge_status(&self) -> BridgeStatus {
+        self.shared.bridge.status(&self.shared)
     }
 
     /// Draw the headset's eyes `metres` apart, in place of what the headset

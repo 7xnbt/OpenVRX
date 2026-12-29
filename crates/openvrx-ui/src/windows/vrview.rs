@@ -13,6 +13,7 @@ use glam::{Mat4, Vec3};
 use openvrx_brand::theme::{font, palette};
 use openvrx_brand::widgets;
 use openvrx_brand::{icons, metrics};
+use openvrx_config::DeviceModelsConfig;
 use openvrx_core::device::DeviceClass;
 use openvrx_ipc::shared::mirror_block_name;
 
@@ -76,6 +77,11 @@ pub struct VrView {
 const UNSEEN_S: f64 = 0.25;
 /// The room moves with the devices, which are asked for as often.
 const ROOM: Duration = Duration::from_millis(33);
+
+/// How strongly the devices reflect the light: as in the headset.
+pub fn reflections(model: &Model) -> f32 {
+    model.config.as_ref().map_or_else(|| DeviceModelsConfig::default().reflections, |config| config.device_models.reflections)
+}
 
 /// Scene objects for every device.
 pub fn objects(model: &Model, highlight: Option<u32>) -> Vec<SceneObject> {
@@ -220,6 +226,7 @@ impl VrView {
             env,
             area: area(model),
             objects: objects(model, None),
+            reflections: reflections(model),
         };
         ui.painter().add(Renderer::callback(renderer, full, scene));
 

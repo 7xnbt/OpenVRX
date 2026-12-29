@@ -75,7 +75,9 @@ pub struct GraphLayout {
 }
 
 impl Layout {
-    /// The layout for icons of these sizes.
+    /// The layout for icons of these sizes, where `icon_h` is that of an
+    /// ordinary one.  Larger ones make the row higher, and smaller ones stand
+    /// in its middle.
     fn new(icons: &[Vec2], icon_h: f32, spacing: f32, graph: bool) -> Layout {
         let row: f32 = icons.iter().map(|s| s.x).sum::<f32>() + spacing * icons.len().saturating_sub(1) as f32;
         let w = (row + SIDE * 2.0).max(font::grown(MIN_W)).ceil();
@@ -83,11 +85,12 @@ impl Layout {
         let title = Rect::from_min_size(Pos2::ZERO, vec2(w, font::grown(TITLE_H)));
         let message = band(title.bottom(), font::grown(MESSAGE_H));
         let icons_top = message.bottom() + ABOVE_ICONS;
+        let icon_h = icons.iter().map(|size| size.y).fold(icon_h, f32::max);
         let mut x = SIDE;
         let icons = icons
             .iter()
             .map(|size| {
-                let rect = Rect::from_min_size(pos2(x, icons_top), *size);
+                let rect = Rect::from_min_size(pos2(x, icons_top + (icon_h - size.y) / 2.0), *size);
                 x += size.x + spacing;
                 rect
             })
@@ -125,12 +128,18 @@ impl<'a> Arranged<'a> {
         let ink = Ink::new(skin, background, &prefs.look);
         let devices = shown_devices(devices, &prefs.status_layout);
         let colors = IconColors::new(&p, &skin.icons, ink.ground(), now);
-        let icon = |d: &&DeviceSnapshot| match icons.get(ctx, d, skin.icons.size, &colors, device_color(&p, d)) {
-            DevicePicture::Icon(icon) => Some(icon),
-            DevicePicture::Loading | DevicePicture::Missing => None,
-        };
-        let icons: Vec<Option<IconTexture>> = devices.iter().map(icon).collect();
-        let sizes: Vec<Vec2> = icons.iter().map(|icon| icon.as_ref().map_or(Vec2::splat(skin.icons.size), |icon| icon.size)).collect();
+        let (icons, sizes): (Vec<Option<IconTexture>>, Vec<Vec2>) = devices
+            .iter()
+            .map(|d| {
+                let own = devicon::own(&skin.icons, d);
+                let height = skin.icons.size * own.scale();
+                match icons.get(ctx, d, height, &colors, device_color(&p, d), &own) {
+                    DevicePicture::Icon(icon) => (icon.size, Some(icon)),
+                    DevicePicture::Loading | DevicePicture::Missing => (Vec2::splat(height), None),
+                }
+            })
+            .map(|(size, icon)| (icon, size))
+            .unzip();
         if let Some(wait) = colors.repaint_after().filter(|_| !devices.is_empty()) {
             ctx.request_repaint_after(wait);
         }
@@ -322,6 +331,16 @@ mod tests {
         assert_eq!(layout(7, false).size, vec2(342.0, 150.0));
         assert_eq!(layout(0, false).size.x, MIN_W);
         assert_eq!(layout(6, true).size, vec2(297.0, 272.0));
+    }
+
+    #[test]
+    fn a_larger_icon_makes_room_and_smaller_ones_stand_in_its_middle() {
+        let plain = Layout::new(&[Vec2::splat(32.0); 3], 32.0, 13.0, false);
+        let layout = Layout::new(&[Vec2::splat(64.0), Vec2::splat(32.0), Vec2::splat(16.0)], 32.0, 13.0, false);
+        assert_eq!(layout.size.y, plain.size.y + 32.0);
+        let middle = layout.icons[0].center().y;
+        assert!(layout.icons.iter().all(|icon| (icon.center().y - middle).abs() < 0.01), "{:?}", layout.icons);
+        assert_eq!(layout.icons[0].top(), plain.icons[0].top());
     }
 
     #[test]

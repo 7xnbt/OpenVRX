@@ -14,6 +14,7 @@ pub mod camera;
 pub mod layers;
 pub mod lens;
 pub mod models;
+pub mod motion;
 pub mod shaders;
 pub mod surroundings;
 pub mod targets;
@@ -21,17 +22,19 @@ pub mod targets;
 pub mod tests;
 pub mod tools;
 
+use std::cell::RefCell;
 use std::sync::Arc;
 
 use openvrx_core::display::DisplayGeometry;
 use windows::core::Result;
-use windows::Win32::Graphics::Direct3D11::{ID3D11DepthStencilView, ID3D11RenderTargetView};
+use windows::Win32::Graphics::Direct3D11::{ID3D11DepthStencilView, ID3D11RenderTargetView, ID3D11ShaderResourceView};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
 
 use super::picture::{EyeView, Picture};
 use crate::gpu::Gpu;
 use lens::Lenses;
 use models::Light;
+use motion::Smoother;
 use shaders::Compiled;
 use targets::{Image, Targets};
 use tools::{Depth, Edges, Tools};
@@ -81,12 +84,21 @@ impl Canvas {
 /// of it, on one thread.
 pub struct Painter {
     tools: Tools,
+    /// Made when motion smoothing is used for the first time.
+    smoother: RefCell<Option<Smoother>>,
 }
 
 impl Painter {
     /// Make everything on a device.
     pub fn new(gpu: &Gpu, shaders: &Compiled) -> Result<Self> {
-        Ok(Self { tools: Tools::new(gpu, shaders)? })
+        Ok(Self { tools: Tools::new(gpu, shaders)?, smoother: RefCell::new(None) })
+    }
+
+    /// How far the last movements of an eye's world can be trusted, and which
+    /// part of the differences they left, as halves.
+    #[cfg(test)]
+    fn trust(&self) -> Option<windows::Win32::Graphics::Direct3D11::ID3D11Texture2D> {
+        self.smoother.borrow().as_ref().map(|smoother| smoother.trust(0).clone())
     }
 
     /// The device everything is on.
@@ -121,13 +133,14 @@ impl Painter {
         let seen = |drawn_for: Option<usize>| drawn_for.is_none_or(|e| e == eye);
         let weight = picture.world_weight.clamp(0.0, 1.0);
         let surroundings = picture.surroundings.as_ref().filter(|_| weight < 1.0);
+        let shift = if weight > 0.0 { self.shift(picture, eye)? } else { None };
         if weight > 0.0 && weight < 1.0 {
             // The world is put together on its own first, so that its layers
             // don't shine through each other while it fades.
             tools.target(Some(&targets.world.target), None, area);
             tools.clear(&targets.world.target, [0.0, 0.0, 0.0, 1.0]);
-            for layer in picture.world.iter().filter(|l| seen(l.eye)) {
-                layers::draw(tools, view, layer, Depth::Ignored)?;
+            for (n, layer) in picture.world.iter().filter(|l| seen(l.eye)).enumerate() {
+                layers::draw(tools, view, layer, shift.as_ref().filter(|_| n == 0), Depth::Ignored)?;
             }
             tools.no_image();
         }
@@ -144,8 +157,8 @@ impl Painter {
             surroundings::draw(tools, eye, view, surroundings)?;
         }
         if weight >= 1.0 {
-            for layer in picture.world.iter().filter(|l| seen(l.eye)) {
-                layers::draw(tools, view, layer, Depth::Flat)?;
+            for (n, layer) in picture.world.iter().filter(|l| seen(l.eye)).enumerate() {
+                layers::draw(tools, view, layer, shift.as_ref().filter(|_| n == 0), Depth::Flat)?;
             }
         } else if weight > 0.0 {
             lens::blend(tools, &targets.world, weight)?;
@@ -156,7 +169,7 @@ impl Painter {
         // From here on distances count: a controller may be in front of a
         // panel or behind it.
         for layer in picture.overlays.iter().filter(|l| seen(l.eye)) {
-            layers::draw(tools, view, layer, Depth::Hides)?;
+            layers::draw(tools, view, layer, None, Depth::Hides)?;
         }
         if picture.dim > 0.0 {
             lens::tint(tools, [0.0, 0.0, 0.0, picture.dim.min(1.0)])?;
@@ -169,12 +182,12 @@ impl Painter {
             boundary::draw(tools, mesh, look)?;
         }
         for layer in picture.dashboard.iter().filter(|l| seen(l.eye)) {
-            layers::draw(tools, view, layer, Depth::Hides)?;
+            layers::draw(tools, view, layer, None, Depth::Hides)?;
         }
         if !picture.models.is_empty() {
             let origin = picture.surroundings.as_ref().map(|s| s.origin).unwrap_or_default();
             let light = Light::turned(origin.rotation());
-            models::draw(tools, view.pose.translation(), &light.tinted(picture.model_look.tint), picture.model_look.opacity, &picture.models)?;
+            models::draw(tools, view.pose.translation(), &light.tinted(picture.model_look.tint), &picture.model_look, &picture.models)?;
         }
         tools.no_image();
         if meshes {
@@ -184,6 +197,17 @@ impl Painter {
             unsafe { self.gpu().context.ResolveSubresource(&image.texture, 0, &targets.smooth.texture, 0, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB) };
         }
         Ok(())
+    }
+
+    /// Where what an eye sees of the world has moved from, when that goes on.
+    fn shift(&self, picture: &Picture, eye: usize) -> Result<Option<ID3D11ShaderResourceView>> {
+        let Some(motion) = &picture.motion else { return Ok(None) };
+        let Some(layer) = picture.world.iter().find(|l| l.eye.is_none_or(|e| e == eye)) else { return Ok(None) };
+        let mut smoother = self.smoother.borrow_mut();
+        if smoother.is_none() {
+            *smoother = Some(Smoother::new(self.gpu())?);
+        }
+        smoother.as_mut().map_or(Ok(None), |smoother| smoother.shift(&self.tools, eye, layer, motion))
     }
 
     fn begin_target(&self, color: &ID3D11RenderTargetView, depth: &ID3D11DepthStencilView, area: [f32; 4]) {

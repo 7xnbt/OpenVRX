@@ -30,6 +30,7 @@ use openvrx_ipc::room::RoomStatus;
 use openvrx_ipc::server::{serve, ClientIdentity, ServerHub, Service};
 use openvrx_ipc::session::{AppErrorCode, AppRequest, AppResponse, InstalledDriver, RegisteredApplication, SettingValue};
 use openvrx_ipc::status::{ApplicationEntry, CompositorStatus, SessionSummary};
+use openvrx_ipc::tools::{HeadsetTrackerState, HeadsetTrackerStatus, ToolRequest, ToolResponse};
 use openvrx_room_setup::{RoomSetup, SetupPlace, Turns};
 use openvrx_sim::SimulatedDisplay;
 
@@ -190,6 +191,7 @@ struct Desk {
     asked: Mutex<Asked>,
     /// Who sets the room up.
     turns: Mutex<Turns>,
+    headset_tracker: Mutex<HeadsetTrackerStatus>,
 }
 
 /// What the daemon's own programs asked for.  Nothing of it happens.
@@ -199,6 +201,8 @@ pub struct Asked {
     pub started: Vec<String>,
     /// Devices that were to vibrate, by their ids.
     pub identified: Vec<u32>,
+    /// What was to be done with the headset tracker.
+    pub headset_tracker: Vec<ToolRequest>,
     /// The runtime was to end.
     pub shutdown: bool,
 }
@@ -281,8 +285,42 @@ impl Service for TestService {
     async fn quit_session(&self, session: u32) -> Result<(), String> {
         self.manager.quit_session(session)
     }
+    async fn closing(&self) -> Vec<openvrx_ipc::switching::Closing> {
+        self.manager.closing_by_user()
+    }
+    async fn end_application(&self, pid: u32) -> Result<(), String> {
+        self.manager.end_by_user(pid)
+    }
     async fn show_dashboard(&self, visible: bool) -> Result<(), String> {
         self.manager.show_dashboard(visible)
+    }
+    /// Only the headset tracker, which never gets further than the beginning
+    /// of a calibration.
+    async fn tool(&self, request: ToolRequest) -> Result<Option<ToolResponse>, String> {
+        let mut status = lock(&self.desk.headset_tracker);
+        match &request {
+            ToolRequest::HeadsetTracker => return Ok(Some(ToolResponse::HeadsetTracker { status: status.clone() })),
+            ToolRequest::UseHeadsetTracker { on, serial } => {
+                status.enabled = *on;
+                status.state = match (*on, status.calibration.is_some()) {
+                    (false, _) => HeadsetTrackerState::Off,
+                    (true, true) => HeadsetTrackerState::Working,
+                    (true, false) => HeadsetTrackerState::Calibrating { progress: 0.0, missing: Vec::new(), waiting_for: None },
+                };
+                status.device = serial.clone().or(status.device.take());
+            }
+            ToolRequest::CalibrateHeadsetTracker { serial } => {
+                if !status.devices.iter().any(|device| device.serial == *serial) {
+                    return Err(format!("There is no {serial}."));
+                }
+                status.state = HeadsetTrackerState::Calibrating { progress: 0.0, missing: Vec::new(), waiting_for: None };
+            }
+            ToolRequest::CancelHeadsetTrackerCalibration => (status.enabled, status.state) = (false, HeadsetTrackerState::Off),
+            ToolRequest::ForgetHeadsetTrackerCalibration => (status.enabled, status.calibration) = (false, None),
+            _ => return Err("the test has no such tool".into()),
+        }
+        lock(&self.desk.asked).headset_tracker.push(request);
+        Ok(Some(ToolResponse::HeadsetTracker { status: status.clone() }))
     }
     async fn app_request(&self, client: &ClientIdentity, request: AppRequest) -> AppResponse {
         self.manager.handle(client, request)
@@ -479,6 +517,7 @@ impl TestRuntime {
             library: Mutex::new(Err("this test has no applications".into())),
             asked: Mutex::default(),
             turns: Mutex::default(),
+            headset_tracker: Mutex::default(),
         });
         let manager = SessionManager::new(Arc::clone(&runtime), Arc::clone(&host) as _, options.config, &options.room).expect("shared memory");
         *lock(&host.manager) = Arc::downgrade(&manager);
@@ -638,6 +677,11 @@ impl TestRuntime {
     /// is none.
     pub fn set_library(&self, library: Result<Vec<ApplicationEntry>, String>) {
         *lock(&self.desk.library) = library;
+    }
+
+    /// What the runtime says about the headset tracker from now on.
+    pub fn set_headset_tracker(&self, status: HeadsetTrackerStatus) {
+        *lock(&self.desk.headset_tracker) = status;
     }
 
     /// What OpenVRX's own programs asked for so far.

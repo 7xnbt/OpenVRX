@@ -26,12 +26,16 @@ use openvrx_ipc::shared::{FrameStats, FrameSubmission, FrameTicket, NamedEvent, 
 use crate::connection::lock;
 use crate::graphics::GraphicsDevice;
 use crate::handles;
+use crate::power;
 use crate::runtime::RuntimeLink;
 use crate::swapchain::Swapchain;
 use crate::ClientError;
 
 /// How often a wait looks whether the runtime is still there.
 const ALIVE_INTERVAL: Duration = Duration::from_millis(100);
+/// Waits shorter than this end on time.  They are those of programs that load,
+/// for which a tick of Windows' clock is longer than a refresh.
+const BRIEF: Duration = Duration::from_millis(18);
 
 /// A program's session with the runtime.  Dropping it closes it.
 pub struct Session {
@@ -45,6 +49,7 @@ pub struct Session {
     /// Newest ticket `wait_frame` returned.
     waited: Mutex<u64>,
     submitting: Mutex<Submitting>,
+    opened: Instant,
 }
 
 #[derive(Default)]
@@ -90,6 +95,9 @@ impl RuntimeLink {
 impl Session {
     fn new(link: Arc<RuntimeLink>, kind: AppKind, grant: SessionGrant) -> Result<Self, ClientError> {
         tracing::info!(session = grant.session, ?kind, limits = ?grant.limits, "the session is open");
+        if kind == AppKind::Scene {
+            power::keep_full_speed();
+        }
         Ok(Self {
             block: SharedBlock::open(&grant.block, true).map_err(lost)?,
             frame_event: NamedEvent::open(&grant.frame_event).map_err(lost)?,
@@ -100,6 +108,7 @@ impl Session {
             fence: Mutex::new(grant.fence),
             waited: Mutex::new(0),
             submitting: Mutex::default(),
+            opened: Instant::now(),
         })
     }
 
@@ -173,7 +182,8 @@ impl Session {
             if left.is_zero() {
                 return Err(ClientError::Timeout);
             }
-            if !self.frame_event.wait(left.min(ALIVE_INTERVAL)) && !self.link.is_alive() {
+            let woken = if left < BRIEF { self.frame_event.wait_briefly(left) } else { self.frame_event.wait(left.min(ALIVE_INTERVAL)) };
+            if !woken && !self.link.is_alive() {
                 return Err(ClientError::Disconnected("the runtime has ended".into()));
             }
         }
@@ -183,6 +193,13 @@ impl Session {
     /// [`Session::wait_frame`] returns only after this.
     pub fn begin_frame(&self, index: u64) {
         self.block.begun.fetch_max(index, Ordering::AcqRel);
+    }
+
+    /// Whether a ticket is one of a program that loads: nobody sees its frames, so
+    /// it gets them faster than the display refreshes.
+    pub fn is_hurried(&self, ticket: &FrameTicket) -> bool {
+        // The refresh interval is measured, so it isn't always exactly the same.
+        ticket.period_ns < self.link.block().display.load().refresh_ns / 4 * 3
     }
 
     /// Have the GPU tell the compositor when it has done everything the
@@ -202,6 +219,9 @@ impl Session {
         let submitting = lock(&self.submitting);
         // Marked before the compositor can see the frame.
         let number = self.block.submitted.load(Ordering::Acquire) + 1;
+        if number == 1 {
+            tracing::info!(after_ms = self.opened.elapsed().as_millis() as u64, "the program hands over its first picture");
+        }
         for image in submission.images() {
             if let Some(swapchain) = submitting.swapchains.get(&image.swapchain).and_then(Weak::upgrade) {
                 swapchain.used_by_frame(image.image, number);

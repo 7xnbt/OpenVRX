@@ -122,6 +122,14 @@ pub trait Service: Send + Sync + 'static {
     async fn quit_session(&self, session: u32) -> Result<(), String> {
         Err(format!("there is no session {session}"))
     }
+    /// Programs that the user asked to quit and that are still there.
+    async fn closing(&self) -> Vec<crate::switching::Closing> {
+        Vec::new()
+    }
+    /// End the process of one of those.
+    async fn end_application(&self, pid: u32) -> Result<(), String> {
+        Err(format!("the process {pid} wasn't asked to quit"))
+    }
     /// VR applications on this PC.
     async fn applications(&self) -> Result<Vec<ApplicationEntry>, String> {
         Err("this runtime does not look for applications".into())
@@ -203,6 +211,7 @@ fn is_administration(request: &Request) -> bool {
             | Request::RemoveApplication { .. }
             | Request::SetApplicationAutoLaunch { .. }
             | Request::QuitSession { .. }
+            | Request::EndApplication { .. }
             | Request::RunBenchmarks
             | Request::CreateReport
             | Request::Tool { .. }
@@ -588,8 +597,13 @@ async fn dispatch(service: &Arc<dyn Service>, hub: &ServerHub, request: Request)
             let (refreshes, next) = service.frame_timing(since).await;
             Response::FrameTiming { refreshes, next }
         }
-        Request::GetSessions => Response::Sessions { sessions: service.sessions().await, waiting: service.waiting_start().await },
+        Request::GetSessions => Response::Sessions {
+            sessions: service.sessions().await,
+            waiting: service.waiting_start().await,
+            closing: service.closing().await,
+        },
         Request::QuitSession { session } => done(service.quit_session(session).await),
+        Request::EndApplication { pid } => done(service.end_application(pid).await),
         Request::GetApplications => match service.applications().await {
             Ok(applications) => Response::Applications { applications },
             Err(message) => Response::Error { message },
@@ -858,6 +872,7 @@ mod tests {
         assert!(is_administration(&request), "a VR application may not turn the user's devices off");
         assert!(is_administration(&Request::DrawRoom { line: Vec::new(), floor: None, wrong: false, by: None }), "nor hide the boundary behind a line");
         assert!(is_administration(&Request::SetUpRoom { by: SetupPlace::Pc, under_way: true, take_over: true }), "nor stop the user's setup");
+        assert!(is_administration(&Request::EndApplication { pid: 7 }), "nor end another program");
 
         let mut panel = connect_raw(&endpoint).await;
         handshake(&mut panel, ClientKind::ControlPanel).await;

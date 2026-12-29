@@ -11,6 +11,8 @@
 //! openvrx setup ...      the installer, also /S and /uninstall
 //! openvrx compat ...     a change that needs administrator rights
 //! ```
+//!
+//! A copy with "setup" in its file name is the installer.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[cfg(windows)]
@@ -23,7 +25,9 @@ use mode::Mode;
 
 fn main() {
     let arguments: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
-    let (mode, rest) = mode::of(&arguments);
+    let me = std::env::current_exe().ok();
+    let name = me.as_deref().and_then(|file| file.file_stem()).unwrap_or_default().to_string_lossy();
+    let (mode, rest) = mode::of_program(&name, &arguments);
     std::process::exit(run(mode, rest));
 }
 

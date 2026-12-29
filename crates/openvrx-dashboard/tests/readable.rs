@@ -8,8 +8,9 @@ use openvrx_brand::color::{contrast_ratio, Mode, Rgb, Swatches};
 use openvrx_brand::look::{Appearance, DashboardColors, Look};
 use openvrx_brand::theme::{palette, rgb};
 use openvrx_dashboard::easel::Panel;
-use openvrx_dashboard::state::{Action, Page, Popover, Section, State};
+use openvrx_dashboard::state::{Action, LibraryOrder, Page, Popover, Section, State};
 use openvrx_dashboard::{sample, ui};
+use openvrx_ipc::headset_tracker::sample::headset_tracker;
 
 type Draw = fn(&egui::Context, &State, &mut Vec<Action>);
 /// A panel with something to see: its name, and what sets it up.
@@ -130,16 +131,28 @@ fn small_text_in_the_colors_of_states_can_be_read() {
 
 #[test]
 fn everything_that_is_written_can_be_read() {
-    let views: [View; 9] = [
+    let views: [View; 14] = [
         ("library", ui::panel, Panel::Main, |_| {}),
         ("what runs", ui::panel, Panel::Main, |s| s.page = Page::Playing),
+        ("a favorite", ui::panel, Panel::Main, |s| (s.favorites, s.order) = (vec!["sample.app.2".into()], LibraryOrder::Favorites)),
         ("room", ui::panel, Panel::Main, |s| s.page = Page::Room),
         ("settings", ui::panel, Panel::Main, |s| s.page = Page::Settings(Section::Dashboard)),
         ("customize", ui::panel, Panel::Main, |s| s.page = Page::Settings(Section::Customize)),
         ("devices", ui::panel, Panel::Main, |s| s.page = Page::Settings(Section::Devices)),
+        ("headset tracker", ui::panel, Panel::Main, |s| (s.advanced, s.page) = (true, Page::Settings(Section::Tracking))),
+        ("a calibration", ui::panel, Panel::Main, |s| {
+            s.page = Page::Settings(Section::Tracking);
+            s.headset_tracker = Some(Ok(headset_tracker("calibrating")));
+        }),
         ("bar", ui::bar, Panel::Bar, |_| {}),
         ("quick settings", ui::popover, Panel::Popover, |s| s.popover = Some(Popover::Quick)),
         ("message", ui::notice, Panel::Notice, |s| s.notice = Some(sample::notice())),
+        // The last ones: what they change of the sample stays.
+        ("what closes", ui::panel, Panel::Main, |s| sample::closing(s, true, true)),
+        ("whether to end it", ui::panel, Panel::Main, |s| {
+            sample::closing(s, true, true);
+            s.ending = Some(s.closing[0].pid);
+        }),
     ];
     let _turn = turn();
     let mut problems = Vec::new();
@@ -147,13 +160,13 @@ fn everything_that_is_written_can_be_read() {
         let ctx = paper(&look);
         let mut state = sample::state(&ctx);
         for (view, draw, panel, set) in views {
-            (state.page, state.popover, state.notice) = (Page::Library, None, None);
+            (state.page, state.popover, state.notice, state.order) = (Page::Library, None, None, LibraryOrder::Recent);
             set(&mut state);
             let all = written(&ctx, draw, panel.size(), &state);
             assert!(!all.is_empty(), "{view} is empty");
             for Written { words, color, contrast, is_cut } in all {
                 // The words of the settings are OpenVRX's own.
-                if is_cut && ["settings", "customize"].contains(&view) {
+                if is_cut && ["settings", "customize", "a calibration", "whether to end it"].contains(&view) {
                     problems.push(format!("{words:?} in {view}, {name}: doesn't fit"));
                 }
                 // What can't be used now is faint on purpose, such as the way

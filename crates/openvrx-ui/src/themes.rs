@@ -1,10 +1,11 @@
 //! Themes: whole looks with a name.
 //!
 //! A theme holds the colors, corners, density and font of every window, the
-//! status window's skin, what else has its background, and the surroundings
-//! in the VR View.  It doesn't hold what suits a person or a room rather than
-//! a look: text and interface size, what the status window shows, where
-//! notifications appear and when the interface turns dark.
+//! icons of buttons and pages, the status window's skin, what else has its
+//! background, and the surroundings in the VR View.  It doesn't hold what
+//! suits a person or a room rather than a look: text and interface size, what
+//! the status window shows, where notifications appear and when the interface
+//! turns dark.
 //!
 //! Theme files are TOML with `openvrx_theme = 1` in them.  The style files of
 //! earlier versions (`openvrx_skin = 1`) are read as themes that change only
@@ -15,12 +16,13 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use openvrx_brand::look::{FontChoice, Look};
+use openvrx_brand::own_icon::is_local;
 use serde::Serialize;
 use toml::{Table, Value};
 
 use crate::lenient;
 use crate::prefs::{write_atomic, EnvironmentPrefs, Follow, Prefs, Surfaces};
-use crate::skin::{self, Skin};
+use crate::skin::{self, IconSkin, Skin};
 
 mod built_in;
 
@@ -68,7 +70,9 @@ impl Theme {
         Theme {
             name: clean_name(name),
             look: Some(prefs.look.clone()),
-            skin: Some(prefs.skin.clone()),
+            // Single devices are nobody else's, and their serial numbers
+            // nobody else's business.
+            skin: Some(Skin { icons: IconSkin { devices: Default::default(), ..prefs.skin.icons.clone() }, ..prefs.skin.clone() }),
             surfaces: Some(prefs.surfaces.clone()),
             environment: Some(prefs.environment.clone()),
         }
@@ -84,10 +88,10 @@ impl Theme {
                 turned_off = true;
             }
             // Without a skin of its own the stock one follows.
-            prefs.set_look(look.clone());
+            prefs.set_look(dressed(look, prefs));
         }
         if let Some(skin) = &self.skin {
-            prefs.skin = Skin { always_on_top: prefs.skin.always_on_top, ..skin.clone() };
+            prefs.skin = worn(skin, prefs);
         }
         if let Some(surfaces) = &self.surfaces {
             prefs.surfaces = surfaces.clone();
@@ -100,8 +104,8 @@ impl Theme {
 
     /// Whether the interface has this look.
     pub fn is_used(&self, prefs: &Prefs) -> bool {
-        self.look.as_ref().is_none_or(|look| *look == prefs.look)
-            && self.skin.as_ref().is_none_or(|skin| Skin { always_on_top: skin.always_on_top, ..prefs.skin.clone() } == *skin)
+        self.look.as_ref().is_none_or(|look| dressed(look, prefs) == prefs.look)
+            && self.skin.as_ref().is_none_or(|skin| worn(skin, prefs) == prefs.skin)
             && self.surfaces.as_ref().is_none_or(|surfaces| *surfaces == prefs.surfaces)
             && self.environment.as_ref().is_none_or(|environment| prefs.environment.with_look_of(environment) == prefs.environment)
     }
@@ -114,7 +118,9 @@ impl Theme {
             FontChoice::File(path) => Some(path.as_path()),
             _ => None,
         });
-        [picture, panorama, font].into_iter().flatten().collect()
+        let icons = self.skin.iter().flat_map(|skin| skin.icons.kinds.values()).filter_map(|icon| icon.picture.as_deref());
+        let buttons = self.look.iter().flat_map(|look| look.icons.pictures());
+        [picture, panorama, font].into_iter().flatten().chain(icons).chain(buttons).collect()
     }
 
     /// The text of its file.
@@ -175,6 +181,7 @@ impl Theme {
         }
         if let Some(look) = &mut theme.look {
             look.elements.sanitize();
+            look.icons.sanitize();
         }
         if (&theme.look, &theme.skin, &theme.surfaces, &theme.environment) == (&None, &None, &None, &None) {
             return Err("has no look in it".to_owned());
@@ -196,6 +203,10 @@ impl Theme {
         };
         if let Some(skin) = &mut self.skin {
             skin.background.image = skin.background.image.take().filter(|path| check("skin.background.image", path));
+            skin.icons.devices.clear();
+            for icon in skin.icons.kinds.values_mut() {
+                icon.picture = icon.picture.take().filter(|path| check("skin.icons.kinds", path));
+            }
         }
         if let Some(environment) = &mut self.environment {
             environment.panorama = environment.panorama.take().filter(|path| check("environment.panorama", path));
@@ -204,6 +215,7 @@ impl Theme {
             if matches!(&look.font, FontChoice::File(path) if !check("look.font", path)) {
                 look.font = FontChoice::Default;
             }
+            look.icons.keep_pictures(|name, path| check(&format!("look.icons.{name}.picture"), path));
         }
     }
 }
@@ -218,16 +230,20 @@ fn part<T: Serialize + serde::de::DeserializeOwned + Default>(file: &mut Table, 
     }
 }
 
-/// Whether a path leads to a drive of this PC, as far as the path tells.
-fn is_local(path: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        use std::path::{Component, Prefix};
-        path.is_absolute()
-            && matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
-    }
-    #[cfg(not(windows))]
-    path.is_absolute()
+/// A theme's `look` as it is for this user: they keep their icons for buttons
+/// and pages where the theme has none, as with devices.
+fn dressed(look: &Look, prefs: &Prefs) -> Look {
+    let icons = if look.icons.is_empty() { &prefs.look.icons } else { &look.icons }.clone();
+    Look { icons, ..look.clone() }
+}
+
+/// A theme's `skin` as it is for this user: they keep what isn't part of a
+/// theme, and the icons of their devices where the theme has none.
+fn worn(skin: &Skin, prefs: &Prefs) -> Skin {
+    let mine = &prefs.skin;
+    let kinds = if skin.icons.kinds.is_empty() { &mine.icons.kinds } else { &skin.icons.kinds }.clone();
+    let icons = IconSkin { kinds, devices: mine.icons.devices.clone(), ..skin.icons.clone() };
+    Skin { always_on_top: mine.always_on_top, icons, ..skin.clone() }
 }
 
 /// A name as it is shown: one line, not too long and not empty.

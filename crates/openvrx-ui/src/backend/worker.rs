@@ -278,7 +278,6 @@ impl Session {
                 Ok(())
             }
             Command::Report => {
-                self.out.send(Update::ReportStarted);
                 let read = |answer| match answer {
                     Response::Report { path } => Ok(path),
                     other => Err(unexpected(&other)),
@@ -505,7 +504,10 @@ async fn next_event(sub: &mut Option<Subscription>) -> Option<RuntimeEvent> {
 fn also_read(event: &RuntimeEvent) -> &'static [Request] {
     match event {
         RuntimeEvent::HardwareConnected { .. } | RuntimeEvent::HardwareDisconnected { .. } => &[Request::GetHardware, Request::GetRuntimeInfo],
-        RuntimeEvent::DeviceAdded { .. } | RuntimeEvent::DeviceRemoved { .. } | RuntimeEvent::ProviderError { .. } => &[Request::GetRuntimeInfo],
+        RuntimeEvent::DeviceAdded { .. }
+        | RuntimeEvent::DeviceRemoved { .. }
+        | RuntimeEvent::ProviderError { .. }
+        | RuntimeEvent::ProviderUnused { .. } => &[Request::GetRuntimeInfo],
         RuntimeEvent::SettingsChanged => &[Request::GetConfig],
         RuntimeEvent::RoomChanged | RuntimeEvent::RoomStatusChanged => &[Request::GetRoomSetup],
         RuntimeEvent::ApplicationLaunched { .. } | RuntimeEvent::ApplicationExited { .. } => &[Request::GetSessions],
@@ -522,7 +524,7 @@ fn understand(request: &Request, answer: Response) -> Option<Update> {
         Response::Status { state, uptime_secs, build_id, .. } => Update::Status { state, uptime_secs, build_id },
         Response::Hardware { report } => Update::Live(LiveUpdate::Hardware(Ok(report))),
         Response::Compositor { status } => Update::Live(LiveUpdate::Compositor(status)),
-        Response::Sessions { sessions, waiting } => Update::Live(LiveUpdate::Sessions(sessions, waiting)),
+        Response::Sessions { sessions, waiting, .. } => Update::Live(LiveUpdate::Sessions(sessions, waiting)),
         Response::Applications { applications } => Update::Live(LiveUpdate::Applications(Ok(applications))),
         Response::Camera { status } => Update::Live(LiveUpdate::Camera(Ok(status))),
         Response::Error { message } => match request {

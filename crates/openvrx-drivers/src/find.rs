@@ -287,7 +287,14 @@ fn folders_in(folder: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(folder) else {
         return Vec::new();
     };
-    let mut folders: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).filter(|path| path.is_dir()).collect();
+    // The listing says already which entries are folders.  Asking for each one
+    // again opens every file there is in `Program Files`.
+    let is_folder = |entry: &std::fs::DirEntry| match entry.file_type() {
+        Ok(kind) if kind.is_symlink() => entry.path().is_dir(),
+        Ok(kind) => kind.is_dir(),
+        Err(_) => false,
+    };
+    let mut folders: Vec<PathBuf> = entries.flatten().filter(is_folder).map(|entry| entry.path()).collect();
     folders.sort();
     folders
 }
@@ -394,6 +401,27 @@ pub(crate) mod tests {
         install(&steamvr.join("drivers/lighthouse"), "{ \"name\": \"lighthouse\", \"resourceOnly\": true }");
         let found: Vec<String> = search(&[programs, temp.path().to_owned()], &[steamvr]).iter().map(|path| path_key(path)).collect();
         assert_eq!(found, [path_key(&deep), path_key(&art)]);
+    }
+
+    /// Somebody who keeps programs on another disk has links to them, and the
+    /// listing of a folder doesn't say that such a link leads to a folder.
+    #[test]
+    fn a_link_to_a_folder_is_followed_and_a_file_is_no_folder() {
+        let temp = TempFolder::new("links");
+        let real = install(&temp.path().join("Other Disk/driver"), "{ \"name\": \"linked\", \"resourceOnly\": true }");
+        let programs = temp.path().join("Programs");
+        std::fs::create_dir_all(&programs).unwrap();
+        std::fs::write(programs.join("readme.txt"), "").unwrap();
+        // A junction, which needs no rights.
+        let made = std::process::Command::new("cmd.exe")
+            .args(["/c", "mklink", "/J"])
+            .args([programs.join("linked"), real])
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(made.success());
+        assert_eq!(folders_in(&programs), [programs.join("linked")]);
+        assert_eq!(search(std::slice::from_ref(&programs), &[]), [programs.join("linked")]);
     }
 
     /// How long a search of this PC takes: `cargo test -- --ignored --nocapture`.

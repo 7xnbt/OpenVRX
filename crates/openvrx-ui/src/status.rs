@@ -28,6 +28,7 @@ use crate::menu::{MenuKind, Menus};
 use crate::model::{display_name, tracking_status, Model};
 use crate::prefs::Prefs;
 use crate::skin::{BackgroundCache, GearSpin, Ink};
+use crate::windows::WindowKind;
 
 mod graph;
 mod paint;
@@ -360,20 +361,29 @@ fn message_area(ui: &mut Ui, sc: &mut StatusCtx<'_>, area: Rect, ink: Ink, p: &P
         cut |= detail.elided;
         ui.painter().galley(pos2(area.left(), first_line + title_h * 0.5), detail, ink.dim);
     }
-    // A click on what is wrong leads to the page that says more about it.
-    let open = message.tone != Tone::Neutral && sc.view == RuntimeView::Running;
-    let sense = if open { Sense::click() } else { Sense::hover() };
+    let more = more_about(&message, sc.view, sc.detail);
+    let sense = if more.is_some() { Sense::click() } else { Sense::hover() };
     let mut response = ui.interact(area.with_max_x(right), Id::new("status-message"), sense);
-    if open {
+    if let Some(more) = more {
         response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &message.title));
         response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
         if response.clicked() {
-            sc.actions.push(AppAction::Navigate(Page::Devices));
+            sc.actions.push(more);
         }
     }
     if cut {
         let whole = format!("{}\n{}", message.title, message.detail);
         response.on_hover_text(whole.trim_end());
+    }
+}
+
+/// Where a click on what is wrong leads: to the page that says more about it,
+/// or to the report of a problem that ended the runtime.
+fn more_about(message: &Message, view: RuntimeView, failure: Option<&str>) -> Option<AppAction> {
+    match view {
+        RuntimeView::Running if message.tone != Tone::Neutral => Some(AppAction::Navigate(Page::Devices)),
+        RuntimeView::Stopped if failure.is_some() => Some(AppAction::Open(WindowKind::Report)),
+        _ => None,
     }
 }
 
@@ -394,6 +404,14 @@ mod tests {
 
     fn said(view: RuntimeView, model: &Model, failure: Option<&str>) -> Option<Message> {
         message(view, model, None, failure)
+    }
+
+    #[test]
+    fn a_click_on_a_failure_leads_to_the_report() {
+        let failed = said(RuntimeView::Stopped, &Model::default(), Some("It crashed")).unwrap();
+        assert!(matches!(more_about(&failed, RuntimeView::Stopped, Some("It crashed")), Some(AppAction::Open(WindowKind::Report))));
+        let stopped = said(RuntimeView::Stopped, &Model::default(), None).unwrap();
+        assert!(more_about(&stopped, RuntimeView::Stopped, None).is_none());
     }
 
     #[test]

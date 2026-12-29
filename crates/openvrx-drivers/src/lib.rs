@@ -82,6 +82,7 @@
 
 #![cfg(windows)]
 
+mod bridge;
 mod camera;
 mod config_folder;
 mod device;
@@ -132,6 +133,8 @@ pub mod manifest;
 #[allow(clippy::all)]
 pub mod registry;
 
+pub use bridge::{BridgeCalibration, BridgeDevice, BridgeRefusal, BridgeSettings, BridgeState, BridgeStatus};
+pub use library::without_headset;
 pub use driver_host::{DriverError, DriverHost, HostOptions};
 pub use roles::TrackerRole;
 pub use find::{find_drivers, DriverManifest, DriverPlaces, DriverSource, InstalledDriver};

@@ -89,7 +89,7 @@ fn environment_card(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
 
 fn notifications_card(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     widgets::card(ui, |ui| {
-        widgets::card_header(ui, icons::BELL, "Notifications", Some("Devices connecting, low batteries and runtime events"), |_| {});
+        widgets::card_header(ui, icons::BELL, "Notifications", Some("Problems and low batteries; with \u{201C}Everything\u{201D}, devices that come and go too"), |_| {});
         ui.add_space(8.0);
         let levels: Vec<(NoticeLevel, &str)> = NoticeLevel::ALL.iter().map(|level| (*level, level.label())).collect();
         widgets::segmented(ui, "notice-level-general", &mut ctx.prefs.notices.level, &levels);

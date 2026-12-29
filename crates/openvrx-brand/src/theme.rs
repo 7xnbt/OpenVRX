@@ -19,7 +19,7 @@ use egui::{Color32, Context, CursorIcon, Margin, Stroke, TextStyle, Visuals};
 use crate::color::{Mode, Swatches};
 use crate::elements::{Element, Elements};
 use crate::look::{Appearance, Look};
-use crate::{metrics, motion, styled};
+use crate::{icon_paint, metrics, motion, styled};
 
 pub use crate::fonts::{install_font, install_fonts, system_fonts, FontReport};
 pub use crate::headset::legible;
@@ -180,6 +180,9 @@ pub fn apply_look(ctx: &Context, appearance: &Appearance) {
     let mut elements = look.elements.clone();
     elements.sanitize();
     styled::set(&elements);
+    let mut icons = look.icons.clone();
+    icons.sanitize();
+    icon_paint::set(&icons);
     let p = palette_of(look);
     set_palette(p);
     let theme = match look.mode {

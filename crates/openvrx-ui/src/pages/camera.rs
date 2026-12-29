@@ -9,7 +9,8 @@ use openvrx_brand::icons;
 use openvrx_brand::theme::Tone;
 use openvrx_brand::widgets::{self, Btn};
 use openvrx_config::camera::{
-    BRIGHTNESS_RANGE, CONTRAST_RANGE, FRAME_RATES, OPACITY_RANGE, PANEL_DISTANCE_RANGE, PANEL_WIDTH_RANGE, SATURATION_RANGE,
+    BRIGHTNESS_RANGE, CONTRAST_RANGE, FRAME_RATES, OPACITY_RANGE, PANEL_DISTANCE_RANGE, PANEL_WIDTH_RANGE, ROOM_DISTANCE_RANGE,
+    SATURATION_RANGE, USUAL_ROOM_DISTANCE,
 };
 use openvrx_config::{CameraConfig, CameraEyes, CameraView};
 use openvrx_ipc::protocol::CameraStatus;
@@ -156,6 +157,22 @@ fn use_card(ui: &mut Ui, camera: &mut CameraConfig) {
     });
 }
 
+/// How far away the walls and things of the room are taken to be.
+fn room_distance(ui: &mut Ui, distance: &mut f32) {
+    let mut chosen = *distance != 0.0;
+    let detail = "How far away walls and things are taken to be; the floor is where it is anyway";
+    widgets::setting_row(ui, "Distance of the room", detail, |ui| {
+        let changed = widgets::segmented(ui, "camera-room", &mut chosen, &[(false, "Automatic"), (true, "Chosen")]);
+        if chosen != (*distance != 0.0) {
+            *distance = if chosen { USUAL_ROOM_DISTANCE } else { 0.0 };
+        }
+        changed
+    });
+    if chosen {
+        metres(ui, "Walls and things", "Change it until things look as far away as they are", distance, ROOM_DISTANCE_RANGE);
+    }
+}
+
 /// How the camera looks.
 fn look_card(ui: &mut Ui, camera: &mut CameraConfig) {
     widgets::card(ui, |ui| {
@@ -170,6 +187,9 @@ fn look_card(ui: &mut Ui, camera: &mut CameraConfig) {
             widgets::setting_row(ui, "Eyes", "For headsets with two cameras", |ui| {
                 widgets::segmented(ui, "camera-eyes", &mut camera.eyes, &eyes)
             });
+            if camera.view == CameraView::Full {
+                room_distance(ui, &mut camera.room_distance);
+            }
             percent(ui, "Opacity", "Below 100% the game shows through", &mut camera.opacity, OPACITY_RANGE);
             percent(ui, "Brightness", "", &mut camera.brightness, BRIGHTNESS_RANGE);
             percent(ui, "Contrast", "", &mut camera.contrast, CONTRAST_RANGE);

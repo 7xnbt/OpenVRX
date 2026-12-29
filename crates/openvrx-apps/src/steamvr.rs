@@ -4,7 +4,7 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{json, ScanProblem};
 
@@ -21,7 +21,7 @@ pub(crate) struct PathFile {
 }
 
 /// What SteamVR has noted about an application.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Noted {
     /// It starts along with SteamVR.
     pub auto_launch: bool,

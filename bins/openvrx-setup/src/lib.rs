@@ -1,5 +1,6 @@
 //! Installs OpenVRX for the current Windows user, without administrator
-//! rights, and removes it again.  OpenVRX is one program and contains this:
+//! rights, and removes it again.  OpenVRX is one program and contains this; a
+//! copy of it with "setup" in its file name opens it by itself:
 //!
 //! ```text
 //! openvrx setup                          install or update, with a window
@@ -195,7 +196,9 @@ fn install(args: &Args) -> Result<(), String> {
                     autostart: setup::starts_at_sign_in(&system, &dir),
                     dir,
                 },
-                None => Options { dir, start_menu: true, desktop: args.desktop, autostart: args.autostart },
+                // A copy that starts at sign-in without being installed gives
+                // way to the installed one.
+                None => Options { dir, start_menu: true, desktop: args.desktop, autostart: args.autostart || system.autostart().is_some() },
             };
             ui::Start::Install { options, existing }
         }

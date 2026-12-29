@@ -247,7 +247,7 @@ async fn launch(client: &Client, key: String) -> Result<(), String> {
 }
 
 async fn sessions(client: &Client) -> Done {
-    let Response::Sessions { sessions, waiting } = ask(client, Request::GetSessions).await? else {
+    let Response::Sessions { sessions, waiting, closing } = ask(client, Request::GetSessions).await? else {
         return Err("the runtime answered something else".into());
     };
     if sessions.is_empty() {
@@ -261,6 +261,9 @@ async fn sessions(client: &Client) -> Done {
     }
     if let Some(waiting) = waiting {
         println!("{} starts next: {}", waiting.name, waiting.words());
+    }
+    for closing in closing {
+        println!("{} (process {}): {}", closing.name, closing.pid, closing.words());
     }
     Ok(())
 }

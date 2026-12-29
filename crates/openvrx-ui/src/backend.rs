@@ -267,9 +267,7 @@ pub enum Update {
     BenchStarted,
     /// Benchmark results.
     Benchmarks(Result<Vec<BenchmarkLine>, String>),
-    /// Report generation started.
-    ReportStarted,
-    /// Support report written.
+    /// The runtime wrote its part of a problem report, or couldn't.
     Report(Result<String, String>),
     /// Outcome of a command without payload.
     Done(Task, Result<(), String>),

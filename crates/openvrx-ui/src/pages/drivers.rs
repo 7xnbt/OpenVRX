@@ -59,12 +59,18 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     }
 }
 
+/// The state of a driver that was turned off and on again, but can't start
+/// twice in one run of the runtime.
+const RESTART_NEEDED: &str = "Restart needed";
+
 /// How a driver is doing, in a word.
 fn state_of(driver: &NativeDriverSummary, config: &RuntimeConfig, simulated: bool) -> (&'static str, Tone) {
     if driver.loaded {
         ("Running", Tone::Ok)
     } else if !config.drivers.allow_native_drivers || config.drivers.disabled.contains(&driver.name) {
         ("Off", Tone::Neutral)
+    } else if driver.needs_restart {
+        (RESTART_NEEDED, Tone::Warn)
     } else if simulated || !driver.selected {
         ("Not running", Tone::Neutral)
     } else if driver.error.as_deref().is_some_and(|text| !is_about_to_start(text)) {
@@ -125,6 +131,8 @@ fn native_card(ui: &mut Ui, ctx: &mut PageCtx<'_>, info: &RuntimeInfo, config: &
         });
         let help = "Drivers whose installer only registers them with SteamVR are found in Program Files and in Steam's game folders too.";
         widgets::setting_row(ui, "Look for drivers nothing registered", help, |ui| widgets::toggle(ui, &mut config.drivers.search));
+        let help = "Says so when a headset is plugged in but its driver is turned off or isn't used. Off: a headset you leave unused is only listed on the Devices page.";
+        widgets::setting_row(ui, "Tell me when a headset's driver is off", help, |ui| widgets::toggle(ui, &mut config.drivers.tell_when_off));
         added_folders(ui, ctx, config);
         if simulated {
             let text = "The runtime was started with simulated hardware for testing, so no driver runs. Started from OpenVRX, it uses what is plugged in.";
@@ -205,13 +213,20 @@ fn driver_row(ui: &mut Ui, ctx: &mut PageCtx<'_>, driver: &NativeDriverSummary, 
                     widgets::pill(ui, state, tone);
                 });
                 let mut line = |text: &str, color| {
-                    ui.add(egui::Label::new(RichText::new(text).font(font::regular(12.5)).color(color)).wrap());
+                    ui.add(egui::Label::new(RichText::new(text).font(font::regular(12.5)).color(color)).wrap())
                 };
-                if let Some(reason) = reason_of(driver) {
+                let restart = state == RESTART_NEEDED;
+                if restart {
+                    let why = reason_of(driver).unwrap_or_default().to_owned();
+                    line("It can only start again after a restart of the runtime. A game that runs loses its VR session.", p.text_dim).on_hover_text(why);
+                } else if let Some(reason) = reason_of(driver) {
                     line(reason, if tone == Tone::Bad { p.bad } else { p.text_dim });
                 }
                 if !driver.refused.is_empty() {
                     line(&format!("Asked for what OpenVRX doesn't have: {}", driver.refused.join(", ")), p.warn);
+                }
+                if restart && ui.add(Btn::secondary("Restart the runtime").icon(icons::ARROW_CLOCKWISE).small()).clicked() {
+                    ctx.actions.push(AppAction::RestartRuntime);
                 }
                 let folder = egui::Label::new(RichText::new(&driver.directory).font(font::mono(11.5)).color(p.text_faint)).truncate();
                 let response = ui.add(folder);
@@ -268,6 +283,8 @@ mod tests {
             interfaces: Vec::new(),
             refused: Vec::new(),
             error: error.map(str::to_owned),
+            needs_restart: false,
+            unused: false,
         }
     }
 
@@ -300,6 +317,13 @@ mod tests {
         for text in ["it isn't running", "it is waiting for other drivers to start"] {
             assert_eq!(state_of(&driver(true, false, Some(text)), &config, false).0, "Starting");
         }
+        // Turned off and on again.
+        let again = NativeDriverSummary { needs_restart: true, ..driver(true, false, Some("something still uses its library")) };
+        assert_eq!(state_of(&again, &config, false), ("Restart needed", Tone::Warn));
+        // Nothing is wrong with one that is off.
+        config.drivers.disabled.push("lighthouse".into());
+        assert_eq!(state_of(&again, &config, false).0, "Off");
+        config.drivers.disabled.clear();
         config.drivers.allow_native_drivers = false;
         assert_eq!(state_of(&driver(false, false, None), &config, false).0, "Off");
     }

@@ -6,9 +6,9 @@ use openvrx_config::headset::{
     BoundaryConfig, FloorLine, BOUNDARY_HEIGHT_RANGE, BRIGHTNESS_RANGE, FADE_DISTANCE_RANGE, FLOOR_LINE_WIDTH_RANGE, FULL_DISTANCE_RANGE,
     FILL_RANGE, GRID_SIZE_RANGE, LINE_WIDTH_RANGE, OPACITY_RANGE, PATTERN_SPEED_RANGE, POST_SPACING_RANGE, REACH_RANGE, TOP_FADE_RANGE, WARNING_DISTANCE_RANGE,
 };
-use openvrx_config::models::{MODEL_OPACITY_RANGE, MODEL_TINT_RANGE};
+use openvrx_config::models::{MODEL_OPACITY_RANGE, MODEL_REFLECTIONS_RANGE, MODEL_TINT_RANGE};
 use openvrx_config::camera as cam;
-use openvrx_config::{BoundaryStyle, CameraConfig, CompositorConfig, DeviceModelsConfig, HexColor, OutputChoice, RuntimeConfig};
+use openvrx_config::{BoundaryStyle, CameraConfig, CompositorConfig, DeviceModelsConfig, HexColor, OutputChoice, RuntimeConfig, SMOOTHING_STRENGTH_RANGE};
 
 use super::picture::{FloorLineKind, ModelLook, PlaceColors, Walls};
 
@@ -164,7 +164,7 @@ pub struct ModelSettings {
     pub base_stations: bool,
     /// Everything else but the headset being worn.
     pub other: bool,
-    /// Tint and opacity.
+    /// Tint, opacity and reflections.
     pub look: ModelLook,
 }
 
@@ -178,7 +178,11 @@ impl From<&DeviceModelsConfig> for ModelSettings {
             trackers: models.trackers,
             base_stations: models.base_stations,
             other: models.other,
-            look: ModelLook { tint, opacity: within(models.opacity, MODEL_OPACITY_RANGE, 1.0) },
+            look: ModelLook {
+                tint,
+                opacity: within(models.opacity, MODEL_OPACITY_RANGE, 1.0),
+                reflections: within(models.reflections, MODEL_REFLECTIONS_RANGE, 0.5),
+            },
         }
     }
 }
@@ -205,6 +209,9 @@ pub struct Settings {
     pub dim: f32,
     /// A program that stops drawing fades out.
     pub fade_on_hang: bool,
+    /// How much of a movement motion smoothing makes up for, 0 to 1.  Which
+    /// programs have it is among their limits.
+    pub smoothing: f32,
     /// Where the picture goes.
     pub output: OutputChoice,
     /// How the headset's camera is shown.
@@ -226,9 +233,6 @@ impl From<&RuntimeConfig> for Settings {
     fn from(config: &RuntimeConfig) -> Self {
         let place = &config.environment;
         let mut unsupported = Vec::new();
-        if config.compositor.motion_smoothing {
-            unsupported.push("motion smoothing isn't available yet; frames that come late are turned with the head instead");
-        }
         // Fixed foveated rendering isn't the compositor's: each program's
         // own process does it while it draws, and says in its log whether
         // it can (see `openvrx_client::foveation`).
@@ -245,6 +249,7 @@ impl From<&RuntimeConfig> for Settings {
             models: ModelSettings::from(&config.device_models),
             dim: within(config.dashboard.dim, 0.0..=1.0, 0.35),
             fade_on_hang: config.compositor.fade_on_hang,
+            smoothing: within(config.compositor.motion_smoothing_strength, SMOOTHING_STRENGTH_RANGE, 1.0),
             output: config.output.clone(),
             camera: camera(&config.camera),
             unsupported,
@@ -260,6 +265,8 @@ fn camera(config: &CameraConfig) -> CameraConfig {
         brightness: within(config.brightness, cam::BRIGHTNESS_RANGE, stock.brightness),
         contrast: within(config.contrast, cam::CONTRAST_RANGE, stock.contrast),
         saturation: within(config.saturation, cam::SATURATION_RANGE, stock.saturation),
+        // 0 leaves it to the pictures.
+        room_distance: if config.room_distance == 0.0 { 0.0 } else { within(config.room_distance, cam::ROOM_DISTANCE_RANGE, 0.0) },
         panel_distance: within(config.panel_distance, cam::PANEL_DISTANCE_RANGE, stock.panel_distance),
         panel_width: within(config.panel_width, cam::PANEL_WIDTH_RANGE, stock.panel_width),
         ..config.clone()
@@ -294,17 +301,18 @@ mod tests {
     }
 
     #[test]
-    fn device_models_look_as_their_drivers_made_them_until_changed() {
+    fn device_models_look_as_their_drivers_made_them_but_in_less_light_until_changed() {
         let mut config = RuntimeConfig::default();
         let models = Settings::from(&config).models;
-        assert_eq!(models.look, ModelLook::default());
+        assert_eq!(models.look, ModelLook { reflections: 0.5, ..ModelLook::default() });
         assert!(models.controllers && models.trackers && models.base_stations && models.other);
         config.device_models.tint = HexColor([0, 0, 0]);
         config.device_models.tint_strength = 0.5;
         config.device_models.opacity = f32::NAN;
+        config.device_models.reflections = 9.0;
         config.device_models.trackers = false;
         let models = Settings::from(&config).models;
-        assert_eq!(models.look, ModelLook { tint: [0.5; 3], opacity: 1.0 });
+        assert_eq!(models.look, ModelLook { tint: [0.5; 3], opacity: 1.0, reflections: 1.0 });
         assert!(!models.trackers && models.controllers);
     }
 
@@ -357,13 +365,12 @@ mod tests {
     #[test]
     fn what_cannot_be_done_is_said() {
         let mut config = RuntimeConfig::default();
-        config.compositor.motion_smoothing = false;
         config.compositor.fixed_foveated = 0.0;
         assert!(Settings::from(&config).unsupported.is_empty());
         config.compositor.motion_smoothing = true;
         config.compositor.fixed_foveated = 0.5;
         config.compositor.reprojection_threshold_frames = 0.25;
-        assert_eq!(Settings::from(&config).unsupported.len(), 2, "foveation is done by the programs");
+        assert_eq!(Settings::from(&config).unsupported.len(), 1, "foveation is done by the programs");
     }
 
     #[test]

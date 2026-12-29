@@ -43,6 +43,10 @@ pub struct CameraConfig {
     pub view: CameraView,
     /// Which camera each eye sees.
     pub eyes: CameraEyes,
+    /// How far away the walls and things around are taken to be in the view
+    /// all around, in metres; 0 finds it out from the pictures.  The floor is
+    /// where it is, whatever this says.
+    pub room_distance: f32,
     /// Pictures a second the camera is asked for; 0 leaves it to the driver.
     pub frame_rate: u32,
     /// Let the camera choose its exposure.
@@ -71,6 +75,10 @@ pub struct CameraConfig {
 
 /// Values the frame rate may have, besides 0.
 pub const FRAME_RATES: [u32; 3] = [15, 30, 60];
+/// Values the distance of the room may have, besides 0.
+pub const ROOM_DISTANCE_RANGE: RangeInclusive<f32> = 1.0..=5.0;
+/// The distance of the room where nobody knows better.
+pub const USUAL_ROOM_DISTANCE: f32 = 2.5;
 pub const OPACITY_RANGE: RangeInclusive<f32> = 0.1..=1.0;
 pub const BRIGHTNESS_RANGE: RangeInclusive<f32> = 0.25..=2.5;
 pub const CONTRAST_RANGE: RangeInclusive<f32> = 0.25..=2.5;
@@ -85,6 +93,7 @@ impl Default for CameraConfig {
             double_click: true,
             view: CameraView::Full,
             eyes: CameraEyes::Both,
+            room_distance: 0.0,
             frame_rate: 0,
             auto_exposure: true,
             opacity: 1.0,
@@ -105,6 +114,10 @@ impl CameraConfig {
     pub fn validate(&self) -> Result<(), String> {
         if self.frame_rate != 0 && !FRAME_RATES.contains(&self.frame_rate) {
             return Err(format!("camera frame rate {} is none of 0, 15, 30 and 60", self.frame_rate));
+        }
+        if self.room_distance != 0.0 && !ROOM_DISTANCE_RANGE.contains(&self.room_distance) {
+            let (least, most) = (ROOM_DISTANCE_RANGE.start(), ROOM_DISTANCE_RANGE.end());
+            return Err(format!("camera room distance {} is neither 0 nor within {least}..{most}", self.room_distance));
         }
         for (name, value, range) in [
             ("camera opacity", self.opacity, OPACITY_RANGE),
@@ -133,5 +146,8 @@ mod tests {
         assert_eq!(older, CameraConfig { opacity: 0.5, ..CameraConfig::default() });
         assert!(CameraConfig { frame_rate: 45, ..CameraConfig::default() }.validate().is_err());
         assert!(CameraConfig { brightness: f32::NAN, ..CameraConfig::default() }.validate().is_err());
+        for (room_distance, fits) in [(0.0, true), (1.0, true), (5.0, true), (0.5, false), (-1.0, false), (f32::NAN, false)] {
+            assert_eq!(CameraConfig { room_distance, ..CameraConfig::default() }.validate().is_ok(), fits, "{room_distance} m");
+        }
     }
 }

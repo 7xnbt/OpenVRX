@@ -287,7 +287,9 @@ pub fn show_logo(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
 // Device icons
 
 pub fn reset_icons(prefs: &mut Prefs) {
-    prefs.skin.icons = stock(prefs).icons;
+    // Those of single devices are a group of their own.
+    let IconSkin { kinds, devices, .. } = std::mem::take(&mut prefs.skin.icons);
+    prefs.skin.icons = IconSkin { kinds, devices, ..stock(prefs).icons };
 }
 
 pub fn show_icons(ui: &mut Ui, ctx: &mut PageCtx<'_>) {

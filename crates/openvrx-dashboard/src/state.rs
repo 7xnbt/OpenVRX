@@ -22,8 +22,10 @@ use openvrx_ipc::room::RoomStatus;
 use openvrx_ipc::session::{AppKind, DashboardPage};
 use openvrx_ipc::shared::SessionState;
 use openvrx_ipc::status::{ApplicationEntry, CompositorStatus, RefreshTiming, SessionSummary};
-use openvrx_ipc::switching::WaitingStart;
+use openvrx_ipc::switching::{Closing, WaitingStart};
+use openvrx_ipc::tools::{HeadsetTrackerStatus, ToolRequest};
 use openvrx_room_setup::{Here, Lying, Method, RoomSetup, Seen, SetupPlace, SpaceKind, Warning, Wizard};
+use serde::{Deserialize, Serialize};
 
 use crate::desktop::keymap::{Key, Keyboard, Purpose};
 
@@ -63,7 +65,8 @@ pub enum Section {
     Sound,
     /// The headset's camera.
     Camera,
-    /// How poses are filtered.  Only with the advanced settings on.
+    /// The tracker on the headset, and how poses are filtered.  Only with the
+    /// advanced settings on.
     Tracking,
     /// SteamVR's drivers, and games made for SteamVR.
     SteamVr,
@@ -94,6 +97,21 @@ impl Section {
     pub fn advanced(self) -> bool {
         matches!(self, Section::Tracking)
     }
+}
+
+/// What the library lists, and in which order.  The dashboard remembers it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LibraryOrder {
+    /// Everything, what was played last first.
+    #[default]
+    Recent,
+    /// Only what the user gave a star, by name.
+    Favorites,
+    /// Everything, by name.
+    Name,
+    /// Only what doesn't come from Steam, by name.
+    Own,
 }
 
 /// A menu above the bar or beside the rail.
@@ -163,6 +181,8 @@ pub struct Device {
     pub role: Role,
     /// Its model.
     pub model: String,
+    /// Its serial number, by which the user's settings know it.
+    pub serial: String,
     /// It is switched on.
     pub connected: bool,
     /// Its position is known.
@@ -200,6 +220,7 @@ impl Device {
             id: descriptor.id.0,
             role,
             model: descriptor.model.clone(),
+            serial: descriptor.serial.clone(),
             connected: device.connected,
             tracked: device.connected && device.pose.result.is_valid(),
             battery: battery.and_then(|b| b.level).filter(|l| l.is_finite()).map(|l| l.clamp(0.0, 1.0)),
@@ -554,6 +575,19 @@ impl Running<'_> {
     }
 }
 
+/// The application that drew the world, was asked to quit, and is still
+/// there.
+#[derive(Debug, Clone, Copy)]
+pub struct Leaving<'a> {
+    /// Its key in the library, or the one it calls itself.
+    pub key: &'a str,
+    /// Its name for the user.
+    pub name: &'a str,
+    /// How that goes, when it was the user who asked.  `None` while it only
+    /// makes room for another one.
+    pub closing: Option<&'a Closing>,
+}
+
 /// Everything the panels show.
 #[derive(Default)]
 pub struct State {
@@ -575,14 +609,24 @@ pub struct State {
     pub applications: Option<Vec<ApplicationEntry>>,
     /// Why the runtime can't list them.
     pub library_problem: Option<String>,
-    /// Keys of the applications that were started last, the newest first.
+    /// Keys of the applications that were played last, the newest first,
+    /// whoever started them.
     pub recent: Vec<String>,
+    /// Keys of the applications with a star.
+    pub favorites: Vec<String>,
+    /// What the library lists.
+    pub order: LibraryOrder,
     /// The programs that run.
     pub sessions: Vec<SessionSummary>,
     /// What was told to start and hasn't appeared.
     pub starting: Option<Starting>,
     /// What waits until the game before it is gone, whoever told it to start.
     pub waiting: Option<WaitingStart>,
+    /// What the user asked to quit and is still there, the last one first.
+    pub closing: Vec<Closing>,
+    /// The process of the one of those that the user may want to end.  They
+    /// are being asked whether they really do.
+    pub ending: Option<u32>,
     /// What went wrong last, for the main panel.
     pub problem: Option<String>,
     /// The compositor.
@@ -592,6 +636,9 @@ pub struct State {
     /// What the runtime runs: its drivers above all.  Only asked for while
     /// the settings of the drivers are shown.
     pub runtime: Option<RuntimeInfo>,
+    /// The headset tracker, or why the runtime can't tell.  Only asked for
+    /// while its settings are shown.
+    pub headset_tracker: Option<Result<HeadsetTrackerStatus, String>>,
     /// The refresh rates the headset can do, in whole hertz as the setting
     /// has them, each once and in order.
     pub refresh_rates: Vec<u32>,
@@ -635,7 +682,32 @@ impl State {
         Some(Running { session, entry })
     }
 
-    /// The applications in the order to show them: what was started last
+    /// The application that closes, while no other one draws the world.
+    pub fn leaving(&self) -> Option<Leaving<'_>> {
+        if self.running().is_some() {
+            return None;
+        }
+        if let Some(closing) = self.closing.first() {
+            return Some(Leaving { key: &closing.key, name: &closing.name, closing: Some(closing) });
+        }
+        let session = self.sessions.iter().rev().find(|s| s.kind == AppKind::Scene)?;
+        let entry = self.applications.iter().flatten().find(|e| e.key == session.app_key);
+        Some(Leaving { key: &session.app_key, name: entry.map_or(&session.name, |e| &e.name), closing: None })
+    }
+
+    /// Whether an application was asked to quit and is still there.
+    pub fn closes(&self, key: &str) -> bool {
+        let stops = |s: &SessionSummary| s.kind == AppKind::Scene && s.state == SessionState::Stopping && s.app_key == key;
+        let asked = self.closing.iter().any(|c| c.key == key) || self.sessions.iter().any(stops);
+        asked && self.running().is_none_or(|running| running.key() != key)
+    }
+
+    /// Whether the user gave an application a star.
+    pub fn is_favorite(&self, key: &str) -> bool {
+        self.favorites.iter().any(|favorite| favorite == key)
+    }
+
+    /// The applications in the order to show them: what was played last
     /// comes first, then the runtime's order.
     pub fn library(&self) -> Vec<&ApplicationEntry> {
         let mut entries: Vec<&ApplicationEntry> = self.applications.iter().flatten().collect();
@@ -734,8 +806,17 @@ pub enum Action {
     Launch(String),
     /// Take back the start of an application.
     CancelLaunch(String),
+    /// Give an application a star, or take it away.
+    Favorite(String),
+    /// List something else in the library, or in another order.
+    Order(LibraryOrder),
     /// Ask a session to quit.
     Quit(u32),
+    /// Ask the user whether a process that doesn't quit is to be ended, or
+    /// stop asking.
+    AskToEnd(Option<u32>),
+    /// End it.
+    End(u32),
     /// End the runtime.
     Shutdown,
     /// Put the seated origin and the dashboard where the user is.
@@ -760,6 +841,8 @@ pub enum Action {
     TurnOff(u32),
     /// Show the headset's camera, or stop.
     ShowCamera(bool),
+    /// Calibrate the headset tracker, turn it on or off, and the like.
+    HeadsetTracker(ToolRequest),
     /// Start or stop measuring the floor.
     MeasureFloor(bool),
     /// The controller that was asked about is on the floor.
@@ -820,6 +903,30 @@ mod tests {
     }
 
     #[test]
+    fn a_game_that_was_asked_to_quit_closes_until_it_is_gone_or_back() {
+        let mut state = State { sessions: vec![session(3, AppKind::Scene, SessionState::Stopping, "sample.app.2")], ..State::default() };
+        // It makes room for another one.
+        let leaving = state.leaving().expect("it is still there");
+        assert_eq!((leaving.name, leaving.closing), ("game.exe", None));
+        assert!(state.closes("sample.app.2") && !state.closes("sample.app.1"));
+        // The user made it quit, and it has left VR.
+        state.sessions.clear();
+        assert!(state.leaving().is_none());
+        state.closing = vec![Closing { pid: 1, key: "sample.app.2".into(), name: "Two".into(), seconds: 3, in_vr: false, can_end: false }];
+        assert_eq!(state.leaving().map(|l| (l.key, l.name, l.closing.is_some())), Some(("sample.app.2", "Two", true)));
+        // Another one runs meanwhile.
+        state.sessions = vec![session(4, AppKind::Scene, SessionState::Focused, "sample.app.1")];
+        assert!(state.leaving().is_none() && state.closes("sample.app.2"));
+        // The user came back to it.
+        state.sessions = vec![session(5, AppKind::Scene, SessionState::Focused, "sample.app.2")];
+        assert!(!state.closes("sample.app.2"));
+        // A tool that quits is no game.
+        *state.sessions.first_mut().unwrap() = session(6, AppKind::Overlay, SessionState::Stopping, "tool");
+        state.closing.clear();
+        assert!(state.leaving().is_none() && !state.closes("tool"));
+    }
+
+    #[test]
     fn a_search_finds_names_with_all_its_words() {
         let mut state = State::default();
         assert!(state.is_found("Anything"), "nothing is searched for");
@@ -830,7 +937,7 @@ mod tests {
     }
 
     #[test]
-    fn what_was_started_last_comes_first() {
+    fn what_was_played_last_comes_first() {
         let mut state = State { applications: Some(crate::sample::applications()), ..State::default() };
         let keys: Vec<String> = state.library().iter().map(|e| e.key.clone()).collect();
         state.recent = vec![keys[3].clone(), "gone".into(), keys[1].clone()];

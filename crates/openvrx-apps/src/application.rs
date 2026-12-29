@@ -4,9 +4,10 @@ use std::path::{Path, PathBuf};
 
 use openvrx_ipc::session::{AppApi, AppKind};
 use openvrx_ipc::status::{ApplicationEntry, ApplicationSource};
+use serde::{Deserialize, Serialize};
 
 /// A VR application on this PC.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Application {
     /// What its settings are stored under, and what
     /// [`AppLibrary::launch`](crate::AppLibrary::launch) wants.
@@ -73,17 +74,22 @@ impl Application {
 
     /// What the runtime tells other programs about it.  `auto_launch`: it
     /// starts with the runtime, see [`crate::AppLibrary::auto_launched`].
-    pub fn entry(&self, running: bool, auto_launch: bool) -> ApplicationEntry {
+    /// `picture`: what the user chose to see in place of its own pictures;
+    /// one whose file is gone doesn't count.
+    pub fn entry(&self, running: bool, auto_launch: bool, picture: Option<&Path>) -> ApplicationEntry {
         let text = |path: &PathBuf| path.to_string_lossy().into_owned();
+        let chosen = picture.filter(|path| path.is_file()).map(Path::to_path_buf);
+        let shown = |own: &Option<PathBuf>| chosen.as_ref().or(own.as_ref()).map(text);
         ApplicationEntry {
             key: self.key.clone(),
             name: self.name.clone(),
             source: self.source,
             executable: self.program.as_ref().map(text),
-            image: self.image.as_ref().map(text),
-            hero: self.art.hero.as_ref().map(text),
-            poster: self.art.poster.as_ref().map(text),
-            logo: self.art.logo.as_ref().map(text),
+            image: shown(&self.image),
+            hero: shown(&self.art.hero),
+            poster: shown(&self.art.poster),
+            // It belongs on the game's own wide picture only.
+            logo: self.art.logo.as_ref().filter(|_| chosen.is_none()).map(text),
             apis: self.apis.clone(),
             running,
             problem: self.problem.clone(),
@@ -194,11 +200,48 @@ mod tests {
             starts_with_steamvr: false,
         };
         assert!(app.is_called("steam.app.1") && app.is_called("one.exe") && !app.is_called("One"));
-        let entry = app.entry(true, true);
+        let entry = app.entry(true, true, None);
         assert_eq!((entry.key.as_str(), entry.name.as_str(), entry.source), ("steam.app.1", "One", ApplicationSource::Steam));
         assert_eq!((entry.executable.as_deref(), entry.image.as_deref()), (Some(r"C:\one.exe"), Some(r"C:\one.jpg")));
         assert_eq!((entry.apis, entry.running, entry.problem.as_deref()), (vec![AppApi::OpenXr], true, Some("broken")));
-        assert!(!app.entry(false, false).running);
+        assert!(!app.entry(false, false, None).running);
+    }
+
+    #[test]
+    fn the_users_picture_takes_the_place_of_all_others_while_it_is_there() {
+        let folder = crate::testing::TempFolder::new("own-picture");
+        let chosen = folder.write("cat.png", b"only its name counts");
+        let own = |name: &str| Some(PathBuf::from(name));
+        let art = crate::steam::pictures::Artwork { hero: own("hero.jpg"), poster: own("poster.jpg"), logo: own("logo.png") };
+        let app = Application {
+            key: "steam.app.1".into(),
+            other_keys: Vec::new(),
+            name: "One".into(),
+            source: ApplicationSource::Steam,
+            kind: AppKind::Scene,
+            is_game: true,
+            steam_id: Some(1),
+            program: None,
+            arguments: String::new(),
+            working_folder: None,
+            image: own("wide.jpg"),
+            art,
+            apis: Vec::new(),
+            guess: false,
+            problem: None,
+            notes: Vec::new(),
+            starts_with_steamvr: false,
+        };
+        let shown = |picture: Option<&Path>| {
+            let entry = app.entry(false, false, picture);
+            [entry.image, entry.hero, entry.poster, entry.logo]
+        };
+        let stock = ["wide.jpg", "hero.jpg", "poster.jpg", "logo.png"].map(|name| Some(name.to_owned()));
+        assert_eq!(shown(None), stock);
+        let cat = Some(chosen.to_string_lossy().into_owned());
+        assert_eq!(shown(Some(&chosen)), [cat.clone(), cat.clone(), cat, None]);
+        std::fs::remove_file(&chosen).unwrap();
+        assert_eq!(shown(Some(&chosen)), stock, "its file is gone");
     }
 
     #[test]

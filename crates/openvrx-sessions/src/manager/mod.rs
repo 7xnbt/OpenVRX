@@ -15,6 +15,7 @@ mod closing;
 mod effects;
 mod host;
 mod keyboard;
+mod launches;
 mod limits;
 mod notices;
 mod overlays;
@@ -87,6 +88,8 @@ struct Inner {
     /// Connections that look at a mirror texture.
     mirrors: BTreeSet<u64>,
     headset: Option<(Arc<dyn HeadsetDisplay>, Arc<DisplayGeometry>)>,
+    /// The graphics card that programs were told to draw with.
+    adapter: Option<u64>,
     config: RuntimeConfig,
     room: RoomSetup,
     boundary: BoundaryShape,
@@ -101,6 +104,8 @@ pub struct SessionManager {
     publisher: Arc<StatePublisher>,
     compositor: Mutex<Option<Arc<dyn CompositorApi>>>,
     inner: Mutex<Inner>,
+    /// The games that are being started.
+    launches: Mutex<launches::Launches>,
     compositor_events: Mutex<mpsc::Receiver<CompositorEvent>>,
     compositor_sender: Mutex<mpsc::Sender<CompositorEvent>>,
     bus: Mutex<broadcast::Receiver<RuntimeEvent>>,
@@ -126,6 +131,7 @@ impl SessionManager {
             publisher: Arc::clone(&publisher),
             compositor: Mutex::new(None),
             inner: Mutex::new(Inner { config, ..Inner::default() }),
+            launches: Mutex::default(),
             compositor_events: Mutex::new(compositor_events),
             compositor_sender: Mutex::new(compositor_sender),
             bus: Mutex::new(bus),
@@ -197,8 +203,10 @@ impl SessionManager {
         self.forward_bus();
         self.handle_compositor_events();
         self.follow_headset();
+        self.follow_adapter();
         self.system_button();
         self.follow_leaving(std::time::Instant::now());
+        self.follow_launches();
         self.update_states();
         self.publisher.beat();
     }
@@ -262,6 +270,14 @@ impl SessionManager {
                     if let Some(s) = lock(&self.inner).sessions.get(&session) {
                         tracing::info!(session, app = s.request.name, "its first frame is shown");
                     }
+                    lock(&self.launches).shown(session, std::time::Instant::now());
+                }
+                CompositorEvent::Loading { session } => {
+                    let inner = lock(&self.inner);
+                    match session.and_then(|id| inner.sessions.get(&id)) {
+                        Some(s) => tracing::info!(session, app = s.request.name, "it is loading; the surroundings are shown until it draws steadily"),
+                        None => tracing::info!("no application is loading any more"),
+                    }
                 }
                 CompositorEvent::SessionLost { session, reason } => {
                     if let Some(s) = lock(&self.inner).sessions.get_mut(&session) {
@@ -312,6 +328,15 @@ impl SessionManager {
             _ => None,
         };
         compositor.set_headset(headset);
+    }
+
+    /// The compositor chooses the graphics card, and programs read it with
+    /// the headset's display.
+    fn follow_adapter(&self) {
+        let adapter = self.compositor().and_then(|compositor| compositor.adapter_luid());
+        if std::mem::replace(&mut lock(&self.inner).adapter, adapter) != adapter {
+            self.publisher.display_changed();
+        }
     }
 
     /// Work out what every program may do, and tell those it changed for.

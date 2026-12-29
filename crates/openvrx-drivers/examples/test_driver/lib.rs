@@ -28,6 +28,7 @@ mod devices;
 mod display;
 mod headset_camera;
 mod hooks;
+mod motion;
 mod sdk;
 
 use std::ffi::{c_char, c_void, CStr};

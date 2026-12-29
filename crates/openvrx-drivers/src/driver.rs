@@ -75,6 +75,8 @@ pub(crate) struct Shared {
     /// OpenVRX's tracking filters, for those who want them on drivers'
     /// devices.
     pub filters: crate::filters::DriverFilters,
+    /// Lines up the base stations' room with the headset's.
+    pub bridge: crate::bridge::Bridge,
     /// The identities of headsets' panels as hardware detection found them:
     /// serial number, if known, and panel.
     pub panels: Mutex<Vec<(Option<String>, openvrx_core::display::EdidId)>>,
@@ -111,6 +113,7 @@ impl Shared {
             hands: crate::hands::Hands::default(),
             sticks: crate::stick::StickDeadZone::default(),
             filters: crate::filters::DriverFilters::default(),
+            bridge: crate::bridge::Bridge::default(),
             panels: Mutex::default(),
             mailboxes: Arc::default(),
             capabilities: Mutex::default(),
@@ -147,6 +150,11 @@ impl Shared {
             // Fails when nobody listens any more, which is their choice.
             let _ = lock(events).send(event);
         }
+    }
+
+    /// The time on the drivers' clock, while one of them runs.
+    pub fn now(&self) -> Option<openvrx_core::time::Timestamp> {
+        self.drivers.iter().find_map(|driver| Some(driver.run()?.context.now()))
     }
 
     /// Run a driver's code on the drivers' thread.  If it doesn't come back,
@@ -278,6 +286,7 @@ impl Run {
         shared.hands.forget(device.id);
         shared.sticks.forget(device.id);
         shared.filters.forget(device.id);
+        shared.bridge.forget(device.id);
     }
 }
 
@@ -304,6 +313,8 @@ struct Status {
     interfaces: Vec<String>,
     /// Interfaces it asked for in vain.
     refused: BTreeSet<String>,
+    /// It was to start, but can't in this process any more.
+    needs_restart: bool,
 }
 
 /// The lines a driver wrote.
@@ -326,6 +337,9 @@ pub(crate) struct Driver {
     /// loaded; it stays forever, because no driver can be made to forget a
     /// pointer.
     pub objects: OnceLock<&'static HostObjects>,
+    /// It has asked for the poses of all devices in this run: its own may be
+    /// made of them.
+    pub reads_poses: AtomicBool,
     run: RwLock<Option<Arc<Run>>>,
     events: Mutex<VecDeque<Queued>>,
     status: Mutex<Status>,
@@ -340,6 +354,7 @@ impl Driver {
             installed,
             properties: RwLock::default(),
             objects: OnceLock::new(),
+            reads_poses: AtomicBool::new(false),
             run: RwLock::new(None),
             events: Mutex::default(),
             status: Mutex::new(Status {
@@ -349,6 +364,7 @@ impl Driver {
                 problems: BTreeMap::new(),
                 interfaces: Vec::new(),
                 refused: BTreeSet::new(),
+                needs_restart: false,
             }),
             log: Mutex::default(),
             complaints: Mutex::default(),
@@ -376,6 +392,7 @@ impl Driver {
             lock(&self.events).clear();
             lock(&self.complaints).clear();
             lock(&self.status).refused.clear();
+            self.reads_poses.store(false, Ordering::Relaxed);
         }
         *write(&self.run) = run;
     }
@@ -398,14 +415,24 @@ impl Driver {
 
     /// The driver goes on to another part of its life.
     pub fn set_state(&self, shared: &Shared, state: DriverState, text: impl Into<String>) {
+        self.go_on(shared, state, text.into(), false);
+    }
+
+    /// The driver couldn't be started, and can't before the whole runtime
+    /// starts again.
+    pub fn set_needs_restart(&self, shared: &Shared, text: String) {
+        self.go_on(shared, DriverState::Failed, text, true);
+    }
+
+    fn go_on(&self, shared: &Shared, state: DriverState, text: String, needs_restart: bool) {
         {
             let mut status = lock(&self.status);
-            let text = text.into();
-            if status.state == state && status.text == text {
+            if status.state == state && status.text == text && status.needs_restart == needs_restart {
                 return;
             }
             status.state = state;
             status.text = text;
+            status.needs_restart = needs_restart;
             status.problems.clear();
         }
         shared.report(HostEvent::StateChanged { driver: self.name().to_owned() });
@@ -440,6 +467,7 @@ impl Driver {
             }
             status.state = DriverState::Waiting;
             status.text = "it is waiting for other drivers to start".into();
+            status.needs_restart = false;
             status.problems.clear();
             status.ticket += 1;
             status.ticket
@@ -515,6 +543,7 @@ impl Driver {
             message,
             interfaces: status.interfaces.clone(),
             refused_interfaces: status.refused.iter().cloned().collect(),
+            needs_restart: status.needs_restart,
             device_count,
         }
     }

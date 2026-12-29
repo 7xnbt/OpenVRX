@@ -66,7 +66,8 @@ pub struct Targets {
     pub smooth: Smooth,
 }
 
-fn depth(gpu: &Gpu, size: [u32; 2], samples: u32) -> Result<ID3D11DepthStencilView> {
+/// Distances and marks of a target.
+pub fn depth(gpu: &Gpu, size: [u32; 2], samples: u32) -> Result<ID3D11DepthStencilView> {
     let texture = texture(gpu, TextureRequest { size, format: DXGI_FORMAT_D24_UNORM_S8_UINT, samples, bind: D3D11_BIND_DEPTH_STENCIL.0 })?;
     let mut view = None;
     // SAFETY: plain COM call; the result is checked.

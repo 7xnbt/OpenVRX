@@ -36,6 +36,7 @@ pub mod identity;
 pub mod log;
 pub mod mask;
 pub mod pipe;
+pub mod power;
 pub mod runtime;
 pub mod session;
 pub mod space;

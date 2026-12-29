@@ -5,6 +5,7 @@ use egui::{Event, Modifiers, MouseWheelUnit, PointerButton, Pos2, ViewportId};
 use openvrx_brand::look::Appearance;
 use openvrx_config::boundary::BoundaryPreset;
 use openvrx_config::{BoundaryConfig, BoundaryStyle};
+use openvrx_ipc::headset_tracker::sample::{headset_tracker, headset_trackers};
 use openvrx_ipc::protocol::{NativeDriverSummary, ProviderSummary, RuntimeInfo};
 
 use super::*;
@@ -157,6 +158,20 @@ fn power_and_the_models_of_devices_change() {
     assert!(!config.device_models.trackers);
     let config = changed(&state, panel.click(&state, "models-strength+"));
     assert_eq!(config.device_models.tint_strength, 0.05);
+    let config = changed(&state, panel.click(&state, "models-reflections+"));
+    assert_eq!(config.device_models.reflections, 0.55);
+}
+
+#[test]
+fn motion_smoothing_and_its_strength_are_chosen() {
+    let mut panel = Panel::new();
+    let mut state = at(Section::Video);
+    assert!(!crate::ui::marks(&panel.ctx, ViewportId::ROOT).places.contains_key("smoothing-strength"));
+    let config = changed(&state, panel.click(&state, "motion-smoothing:2"));
+    assert_eq!(config.compositor.smoothing(), openvrx_config::MotionSmoothing::HalfRate);
+    state.config = config;
+    let config = changed(&state, panel.click(&state, "smoothing-strength-"));
+    assert_eq!(config.compositor.motion_smoothing_strength, 0.95);
 }
 
 #[test]
@@ -215,6 +230,13 @@ fn camera_and_tracking_change() {
     assert_eq!(config.camera.frame_rate, 30);
     let config = changed(&state, panel.click(&state, "camera-eyes:1"));
     assert_eq!(config.camera.eyes, CameraEyes::Left);
+    // How far away the room is, once the user wants to say it.
+    let config = changed(&state, panel.click(&state, "camera-room:1"));
+    let distance = config.camera.room_distance;
+    assert!(distance > 1.0 && config.validate().is_ok(), "{distance} m");
+    let chosen = State { config, ..at(Section::Camera) };
+    assert!(changed(&chosen, panel.click(&chosen, "camera-walls-")).camera.room_distance < distance);
+    assert_eq!(changed(&chosen, panel.click(&chosen, "camera-room:0")).camera.room_distance, 0.0);
     let state = State { advanced: true, ..at(Section::Tracking) };
     let config = changed(&state, panel.click(&state, "tracking-drivers"));
     assert!(config.tracking.driver_devices);
@@ -224,6 +246,98 @@ fn camera_and_tracking_change() {
     assert!(config.tracking.driver_lookahead_secs > 0.0);
     let config = changed(&state, panel.click(&state, "tracking-measurement+"));
     assert!(config.tracking.measurement_variance > state.config.tracking.measurement_variance);
+}
+
+/// The tracking section with one of the sample's headset trackers.
+fn tracker(name: &str) -> State {
+    State { advanced: true, headset_tracker: Some(Ok(headset_tracker(name))), ..at(Section::Tracking) }
+}
+
+/// What a click asks of the headset tracker.
+fn asked_of_tracker(panel: &mut Panel, state: &State, name: &str) -> Vec<openvrx_ipc::tools::ToolRequest> {
+    let asked = |action| if let Action::HeadsetTracker(request) = action { Some(request) } else { None };
+    panel.click(state, name).into_iter().filter_map(asked).collect()
+}
+
+#[test]
+fn the_headset_tracker_is_calibrated_turned_off_and_forgotten() {
+    use openvrx_ipc::tools::ToolRequest as Ask;
+    let mut panel = Panel::new();
+    let calibrate = |serial: &str| vec![Ask::CalibrateHeadsetTracker { serial: serial.into() }];
+    let new = tracker("new");
+    let turn_on = |serial: &str| vec![Ask::UseHeadsetTracker { on: true, serial: Some(serial.into()) }];
+    assert_eq!(asked_of_tracker(&mut panel, &new, "headset-tracker-on"), turn_on("LHR-00000001"), "the first that is on");
+    let mut panel = Panel::new();
+    assert!(asked_of_tracker(&mut panel, &new, "headset-tracker-device:1").is_empty(), "choosing changes nothing yet");
+    assert_eq!(asked_of_tracker(&mut panel, &new, "headset-tracker-on"), turn_on("LHR-00000002"));
+    let (mut panel, off) = (Panel::new(), tracker("off"));
+    asked_of_tracker(&mut panel, &off, "headset-tracker-device:2");
+    assert!(asked_of_tracker(&mut panel, &off, "headset-tracker-calibrate").is_empty(), "that one is off");
+    let mut panel = Panel::new();
+    assert_eq!(asked_of_tracker(&mut panel, &tracker("working"), "headset-tracker-device:1"), turn_on("LHR-00000002"), "it is used at once");
+
+    let click = |state: &str, name: &str| asked_of_tracker(&mut Panel::new(), &tracker(state), name);
+    assert_eq!(click("calibrating", "headset-tracker-cancel"), [Ask::CancelHeadsetTrackerCalibration]);
+    assert_eq!(click("working", "headset-tracker-on"), [Ask::UseHeadsetTracker { on: false, serial: None }]);
+    assert_eq!(click("off", "headset-tracker-on"), turn_on("LHR-00000001"));
+    assert_eq!(click("working", "headset-tracker-calibrate"), calibrate("LHR-00000001"));
+    assert_eq!(click("working", "headset-tracker-forget"), [Ask::ForgetHeadsetTrackerCalibration]);
+}
+
+#[test]
+fn every_state_of_the_headset_tracker_is_told_in_words_that_fit() {
+    for (name, status) in headset_trackers() {
+        let state = State { advanced: true, headset_tracker: Some(Ok(status.clone())), ..at(Section::Tracking) };
+        let (mut told, mut cut) = (Vec::new(), Vec::new());
+        // From its top to its end, a part at a time.
+        for down in 0..5 {
+            for (text, is_cut) in written(&state, down as f32 * 200.0) {
+                if is_cut {
+                    cut.push(text.clone());
+                }
+                told.push(text);
+            }
+        }
+        assert!(cut.iter().all(|text| status.devices.iter().any(|device| device.name == *text)), "{name}: {cut:?} don't fit");
+        let is_told = |words: &str| told.iter().any(|text| text.contains(words));
+        assert!(is_told(status.title()) && is_told(&status.words()), "{name}: {told:?}");
+        for words in [status.problem.clone(), status.disagreement.map(|off| off.words())].into_iter().flatten() {
+            assert!(is_told(&words), "{name}: {words} isn't in {told:?}");
+        }
+    }
+    let mut state = tracker("no-device");
+    assert!(texts(&state, "tracking-drivers").iter().any(|text| text == openvrx_ipc::headset_tracker::WHAT_TO_CONNECT));
+    state.headset_tracker = Some(Err("This runtime is too old.".into()));
+    assert!(texts(&state, "tracking-drivers").iter().any(|text| text == "This runtime is too old."));
+}
+
+#[test]
+fn only_what_can_be_done_with_the_headset_tracker_is_offered() {
+    let offered = |name: &str| {
+        let state = tracker(name);
+        let mut panel = Panel::new();
+        panel.find(&state, "tracking-drivers");
+        let mut names: Vec<String> = Vec::new();
+        for _ in 0..12 {
+            let wheel = Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(0.0, 80.0), modifiers: Modifiers::NONE };
+            panel.frame(&state, vec![Event::PointerMoved(pos2(PANEL.x - 200.0, PANEL.y / 2.0)), wheel]);
+            names.extend(crate::ui::marks(&panel.ctx, ViewportId::ROOT).places.into_keys().filter_map(|name| Some(name.strip_prefix("headset-tracker-")?.to_owned())));
+        }
+        names.sort();
+        names.dedup();
+        names
+    };
+    let devices = ["device:0", "device:1", "device:2"];
+    let with = |more: &[&str]| {
+        let mut all: Vec<String> = devices.iter().chain(more).map(|name| (*name).to_owned()).collect();
+        all.sort();
+        all
+    };
+    assert_eq!(offered("new"), with(&["on"]));
+    assert_eq!(offered("working"), with(&["calibrate", "forget", "on"]));
+    assert_eq!(offered("calibrating"), ["cancel"]);
+    assert!(offered("no-device").is_empty() && offered("not-needed").is_empty());
+    assert_eq!(offered("other-driver"), ["forget"], "it can't be turned on");
 }
 
 #[test]
@@ -375,23 +489,38 @@ fn sizes_and_opacities_of_the_boundary_are_what_is_drawn() {
     assert!((config.boundary.warning_distance - 0.65).abs() < 1e-5);
 }
 
-/// Everything the panel writes while something is in view.
-fn texts(state: &State, name: &str) -> Vec<String> {
-    fn write_down(shape: &egui::Shape, texts: &mut Vec<String>) {
+/// Everything the panel writes now, and whether it had to be cut.
+fn written_now(panel: &Panel, state: &State) -> Vec<(String, bool)> {
+    fn write_down(shape: &egui::Shape, texts: &mut Vec<(String, bool)>) {
         match shape {
-            egui::Shape::Text(text) => texts.push(text.galley.text().to_owned()),
+            egui::Shape::Text(text) => texts.push((text.galley.text().to_owned(), text.galley.elided)),
             egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| write_down(shape, texts)),
             _ => {}
         }
     }
-    let mut panel = Panel::new();
     let screen_rect = Some(Rect::from_min_max(Pos2::ZERO, PANEL.to_pos2()));
-    panel.find(state, name);
     let input = egui::RawInput { screen_rect, time: Some(panel.time + 1.0), ..Default::default() };
     let output = panel.ctx.run(input, |ctx| crate::ui::panel(ctx, state, &mut Vec::new()));
     let mut texts = Vec::new();
     output.shapes.iter().for_each(|clipped| write_down(&clipped.shape, &mut texts));
     texts
+}
+
+/// The same after scrolling down this far.
+fn written(state: &State, down: f32) -> Vec<(String, bool)> {
+    let mut panel = Panel::new();
+    panel.frame(state, Vec::new());
+    let wheel = Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(0.0, -down), modifiers: Modifiers::NONE };
+    panel.frame(state, vec![Event::PointerMoved(pos2(PANEL.x - 200.0, PANEL.y / 2.0)), wheel]);
+    (0..8).for_each(|_| _ = panel.frame(state, Vec::new()));
+    written_now(&panel, state)
+}
+
+/// Everything the panel writes while something is in view.
+fn texts(state: &State, name: &str) -> Vec<String> {
+    let mut panel = Panel::new();
+    panel.find(state, name);
+    written_now(&panel, state).into_iter().map(|(text, _)| text).collect()
 }
 
 #[test]

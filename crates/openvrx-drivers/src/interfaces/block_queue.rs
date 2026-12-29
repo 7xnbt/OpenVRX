@@ -55,7 +55,7 @@ fn owner(shared: &Shared, driver: usize) -> Owner {
 /// of `lighthouse` say it there, and it can be something else than the camera
 /// itself says: the pictures of an Index that are sent as JPEG are already
 /// unpacked.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct Described {
     /// `/width` and `/height` in pixels.
     pub size: Option<[u32; 2]>,
@@ -67,6 +67,11 @@ pub(crate) struct Described {
     /// the performance counter.  0, which is what `lighthouse` files for
     /// cameras whose clock it doesn't know, counts as nothing.
     pub ticks: Option<i64>,
+    /// `/frame_sequence` of the block: its number by the driver's count.
+    pub sequence: Option<i64>,
+    /// `/delivery_rate` of the block or of the queue: how many come a second,
+    /// as the driver says.
+    pub rate: Option<f32>,
 }
 
 impl Described {
@@ -74,12 +79,16 @@ impl Described {
     fn of(values: &PathValues, handle: u64, block: u64) -> Self {
         let of_queue = |name| values.number(Root::Queue(handle, None), name);
         let side = |name| of_queue(name).and_then(|value| u32::try_from(value).ok()).filter(|side| *side > 0);
-        let of_block = |name| queue::parts(block).and_then(|(_, index)| values.number(Root::Queue(handle, index), name));
+        let root = queue::parts(block).map(|(_, index)| Root::Queue(handle, index));
+        let of_block = |name| root.and_then(|root| values.number(root, name));
+        let rate = |root| values.fraction(root, "/delivery_rate").filter(|rate| *rate > 0.0);
         Self {
             size: side("/width").zip(side("/height")).map(|(width, height)| [width, height]),
             format: of_queue("/format").and_then(|format| i32::try_from(format).ok()).filter(|format| *format > 0),
             bytes: of_block("/frame_size").and_then(|bytes| usize::try_from(bytes).ok()).filter(|bytes| *bytes > 0),
             ticks: of_block("/server_time_ticks").filter(|ticks| *ticks > 0),
+            sequence: of_block("/frame_sequence"),
+            rate: root.and_then(rate).or_else(|| rate(Root::Queue(handle, None))),
         }
     }
 }
@@ -566,7 +575,7 @@ mod tests {
         let (block, place) = queues().next_block(handle).unwrap();
         // SAFETY: the block has room for three bytes.
         unsafe { std::ptr::copy_nonoverlapping([1u8, 2, 3].as_ptr(), place as *mut u8, 3) };
-        let described = Described { size: Some([1, 1]), format: Some(3), bytes: Some(3), ticks: None };
+        let described = Described { size: Some([1, 1]), format: Some(3), bytes: Some(3), ticks: None, sequence: Some(7), rate: Some(30.0) };
         let waiting = std::thread::spawn(move || {
             let start = std::time::Instant::now();
             bell.wait(Duration::from_secs(20));
@@ -603,6 +612,26 @@ mod tests {
         drop(reader);
         queues().remove(second);
         queues().remove(handle);
+    }
+
+    #[test]
+    fn what_a_driver_files_about_a_block_and_its_rate_is_read() {
+        use openvrx_core::properties::PropertyValue;
+        let values = PathValues::default();
+        let handle = queue::handle(3);
+        let block = queue::block(handle, 1);
+        let (whole, one) = (Root::Queue(handle, None), Root::Queue(handle, Some(1)));
+        let file = |root, name, value| values.file(root, name, value);
+        assert_eq!(Described::of(&values, handle, block), Described::default(), "nothing was filed");
+        file(whole, "/delivery_rate", PropertyValue::float(30.0));
+        file(one, "/frame_sequence", PropertyValue::int32(12));
+        let described = Described::of(&values, handle, block);
+        assert_eq!((described.sequence, described.rate), (Some(12), Some(30.0)));
+        // What belongs to the block itself is more exact.
+        file(one, "/delivery_rate", PropertyValue::float(29.5));
+        assert_eq!(Described::of(&values, handle, block).rate, Some(29.5));
+        file(one, "/delivery_rate", PropertyValue::float(0.0));
+        assert_eq!(Described::of(&values, handle, block).rate, Some(30.0), "none isn't a rate");
     }
 
     #[test]

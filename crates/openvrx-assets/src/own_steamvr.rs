@@ -21,6 +21,7 @@
 //! user installed with SteamVR, on the same PC.  Files are hard links where
 //! the disk allows, which take no room; else they are copied.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -33,6 +34,10 @@ pub const FOLDER: &str = "steamvr";
 const WHOLE: &str = "openvrx-copy.json";
 /// Folders of `resources` that only SteamVR's own windows use.
 const NOT_NEEDED: [&str; 1] = ["webinterface"];
+/// Endings of files that are looked at themselves at every start: what drivers
+/// run and are set up with.  They are few; the thousands of others are
+/// pictures, models and the like.
+const LOOKED_AT: [&str; 5] = ["dll", "exe", "ax", "vrsettings", "vrdrivermanifest"];
 
 /// OpenVRX's folder, as `openvrx_core::logging::runtime_dir` finds it (this
 /// crate doesn't depend on core).
@@ -80,23 +85,37 @@ impl Mirrored {
 /// whole when nothing failed.  Files that SteamVR no longer has stay.
 pub fn mirror(from: &Path, to: &Path) -> Mirrored {
     let mut done = Mirrored::default();
-    let mut files = Vec::new();
-    collect(&from.join("drivers"), Path::new("drivers"), &[], &mut files);
-    collect(&from.join("resources"), Path::new("resources"), &NOT_NEEDED, &mut files);
     let lighthouse_tools = Path::new("tools").join("lighthouse");
-    collect(&from.join(&lighthouse_tools), &lighthouse_tools, &[], &mut files);
+    let folders = [(Path::new("drivers"), &[] as &[&str]), (Path::new("resources"), &NOT_NEEDED), (&lighthouse_tools, &[])];
+    let list = |place: &Path| {
+        let mut files = Vec::new();
+        folders.iter().for_each(|(folder, skip)| collect(&place.join(folder), folder, skip, &mut files));
+        files
+    };
+    let mut files = list(from);
+    // This runs before anything else at every start, and nearly always finds
+    // thousands of files as they were.  Listing the folders says so at once;
+    // opening each file on both sides took seconds.  A listing can be old,
+    // though: a hard link to a file that was changed under its other name, and
+    // then replaced there by what it was before, looks unchanged.
+    let there: HashMap<PathBuf, Option<Stamp>> = list(to).into_iter().collect();
     let programs = Path::new("bin").join("win64");
     if let Ok(entries) = fs::read_dir(from.join(&programs)) {
         for entry in entries.flatten() {
             let name = entry.file_name();
             let is_library = Path::new(&name).extension().is_some_and(|extension| extension.eq_ignore_ascii_case("dll"));
             if is_library && entry.path().is_file() {
-                files.push(programs.join(name));
+                files.push((programs.join(name), None));
             }
         }
     }
-    files.push(Path::new("bin").join("version.txt"));
-    for relative in files {
+    files.push((Path::new("bin").join("version.txt"), None));
+    for (relative, stamp) in files {
+        let looked_at = relative.extension().is_some_and(|ending| LOOKED_AT.iter().any(|known| ending.eq_ignore_ascii_case(known)));
+        if !looked_at && stamp.is_some() && there.get(&relative) == Some(&stamp) {
+            done.unchanged += 1;
+            continue;
+        }
         let (source, target) = (from.join(&relative), to.join(&relative));
         if !source.is_file() {
             continue;
@@ -119,8 +138,9 @@ pub fn mirror(from: &Path, to: &Path) -> Mirrored {
 }
 
 /// Every file below `folder`, as paths below `relative`, leaving out the
-/// folders in `skip` at the top.
-fn collect(folder: &Path, relative: &Path, skip: &[&str], files: &mut Vec<PathBuf>) {
+/// folders in `skip` at the top, with what the listing says about each.  That
+/// can be old for a file with several names, so only two that agree count.
+fn collect(folder: &Path, relative: &Path, skip: &[&str], files: &mut Vec<(PathBuf, Option<Stamp>)>) {
     let Ok(entries) = fs::read_dir(folder) else { return };
     for entry in entries.flatten() {
         let name = entry.file_name();
@@ -131,7 +151,7 @@ fn collect(folder: &Path, relative: &Path, skip: &[&str], files: &mut Vec<PathBu
         if kind.is_dir() {
             collect(&entry.path(), &relative.join(&name), &[], files);
         } else if kind.is_file() {
-            files.push(relative.join(name));
+            files.push((relative.join(name), entry.metadata().ok().and_then(|meta| stamp_of(&meta))));
         }
     }
 }
@@ -143,8 +163,13 @@ enum Brought {
 }
 
 /// Size and time of change of a file.
-fn stamp(path: &Path) -> Option<(u64, SystemTime)> {
-    let meta = fs::metadata(path).ok()?;
+type Stamp = (u64, SystemTime);
+
+fn stamp(path: &Path) -> Option<Stamp> {
+    stamp_of(&fs::metadata(path).ok()?)
+}
+
+fn stamp_of(meta: &fs::Metadata) -> Option<Stamp> {
     Some((meta.len(), meta.modified().ok()?))
 }
 
@@ -221,6 +246,18 @@ mod tests {
         put(&steamvr.join("drivers/null/bin/win64/driver_null.dll"), "newer null");
         let updated = mirror(&steamvr, &copy);
         assert_eq!(updated.changed(), 1);
+        assert_eq!(fs::read_to_string(copy.join("drivers/null/bin/win64/driver_null.dll")).unwrap(), "newer null");
+
+        // Somebody changes a driver where it is, and later puts the file back
+        // that they had set aside.  The copy was a link to the changed one.
+        let (driver, aside) = (steamvr.join("drivers/null/bin/win64/driver_null.dll"), dir.join("aside.dll"));
+        let before = fs::metadata(&driver).unwrap().modified().unwrap();
+        fs::copy(&driver, &aside).unwrap();
+        fs::File::options().write(true).open(&aside).unwrap().set_modified(before).unwrap();
+        fs::write(&driver, "changed in place").unwrap();
+        fs::remove_file(&driver).unwrap();
+        fs::rename(&aside, &driver).unwrap();
+        mirror(&steamvr, &copy);
         assert_eq!(fs::read_to_string(copy.join("drivers/null/bin/win64/driver_null.dll")).unwrap(), "newer null");
 
         // SteamVR is gone: the copy stays whole.

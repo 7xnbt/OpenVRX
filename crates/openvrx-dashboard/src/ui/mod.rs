@@ -40,7 +40,7 @@ pub use keyboard::keyboard;
 pub use library::SHELF;
 pub use notice::notice;
 pub use popover::popover;
-pub use rail::{rail, rail_icon};
+pub use rail::rail;
 
 use crate::placement::PANEL;
 use crate::state::{Action, Page, State};

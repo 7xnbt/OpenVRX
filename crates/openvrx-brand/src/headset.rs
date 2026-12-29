@@ -11,7 +11,7 @@ use crate::{styled, theme};
 /// Least contrast of small text in the color of a state.
 const TEXT: f32 = 4.5;
 /// Least contrast that lets a color the user picked for one element stay.
-const SEEN: f32 = 3.0;
+pub(crate) const SEEN: f32 = 3.0;
 
 /// Whether a color is worked out again for light and dark, unlike one that
 /// was picked.

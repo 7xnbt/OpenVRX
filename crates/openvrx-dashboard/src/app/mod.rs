@@ -262,7 +262,7 @@ impl App {
             ended: false,
             link,
         };
-        app.read_recent();
+        app.read_memory();
         Ok(app)
     }
 
@@ -323,6 +323,8 @@ impl App {
                     probe.write(|seen| seen.stages += 1);
                 }
                 self.read_programs();
+                // It may have begun before anybody listened.
+                self.worker.order(Order::WhatRuns);
             }
             Err(error) => self.lose(error.to_string()),
         }
@@ -422,7 +424,7 @@ impl App {
             self.choose_first_page();
         }
         match self.state.page {
-            Page::Playing if self.state.running().is_none() => self.state.page = Page::Library,
+            Page::Playing if !self.has_game() => self.state.page = Page::Library,
             Page::Other(_) if self.state.other().is_none() => self.state.page = Page::Library,
             _ => {}
         }
@@ -451,6 +453,7 @@ impl App {
     /// What was looked for, and where the user has been, belongs to one visit.
     fn end_visit(&mut self) {
         self.state.popover = None;
+        self.state.ending = None;
         self.state.search.clear();
         self.state.back.clear();
         self.stop_room_work();
@@ -484,6 +487,7 @@ impl App {
             timing: self.state.page == Page::Settings(crate::state::Section::Status),
             room: self.state.page == Page::Room,
             drivers: self.state.page == Page::Settings(crate::state::Section::SteamVr),
+            headset_tracker: self.state.advanced && self.state.page == Page::Settings(crate::state::Section::Tracking),
             starting: self.state.starting.is_some(),
         };
         if watch != self.watch {

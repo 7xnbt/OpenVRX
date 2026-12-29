@@ -24,6 +24,11 @@
 //!
 //! [`Host::is_game`]: super::Host::is_game
 //!
+//! A program that the user makes quit is only asked, whatever it does then:
+//! nothing ends it by itself.  The user sees that it is still there
+//! ([`SessionManager::closing_by_user`]), and may have its process ended when
+//! it has had its time ([`SessionManager::end_by_user`]).
+//!
 //! Only programs that draw the world are closed, never overlays and tools.
 //! The new game's own family is left alone, since a launcher may be a VR
 //! program too.  That a game started the runtime, and the runtime the next
@@ -39,7 +44,7 @@ use std::time::{Duration, Instant};
 use openvrx_core::events::{NotificationLevel, RuntimeEvent};
 use openvrx_ipc::server::ClientIdentity;
 use openvrx_ipc::session::{AppKind, AppResponse};
-use openvrx_ipc::switching::ClosingStep;
+use openvrx_ipc::switching::{self, ClosingStep};
 
 use super::sessions::{go_on, stop, Session};
 use super::{Answer, Inner, SessionManager};
@@ -64,12 +69,14 @@ pub struct Patience {
     /// So long after its last session, a program that was only asked to quit
     /// still counts as a game that might have to go.
     pub remembered: Duration,
+    /// So long after the user asked one to quit, they may have it ended.
+    pub before_user_ends: Duration,
 }
 
 impl Default for Patience {
     fn default() -> Self {
         let s = Duration::from_secs;
-        Self { before_windows: s(5), before_end: s(10), quitting: s(20), asks_user: s(45), longest: s(90), remembered: s(30) }
+        Self { before_windows: s(5), before_end: s(10), quitting: s(20), asks_user: s(45), longest: s(90), remembered: s(30), before_user_ends: s(8) }
     }
 }
 
@@ -138,8 +145,8 @@ pub(super) struct Leaving {
     name: String,
     /// The key it had, if that is known.
     key: String,
-    /// The user made it quit, no other game.
-    by_user: bool,
+    /// When the user asked it to quit, if it was the user and no other game.
+    by_user: Option<Instant>,
     /// It was started and hasn't been in VR since.
     starting: bool,
     /// When it was asked to quit, or was to go before it could be asked.
@@ -310,7 +317,7 @@ fn note(inner: &mut Inner, process: &Arc<RunningProcess>, name: &str, key: &str,
             process: Arc::clone(process),
             name: name.to_owned(),
             key: key.to_owned(),
-            by_user: false,
+            by_user: None,
             out_of_vr: None,
             closing,
         }),
@@ -321,13 +328,26 @@ fn note(inner: &mut Inner, process: &Arc<RunningProcess>, name: &str, key: &str,
 /// until another game starts.
 pub(super) fn note_asked(inner: &mut Inner, session: u32) {
     let Some(record) = inner.sessions.get(&session).filter(|s| s.request.kind == AppKind::Scene && !s.trusted) else { return };
+    // Asking again doesn't give it more time, but one that the user came back
+    // to begins anew.
+    let again = record.stopping;
     if let Some(process) = record.running.clone() {
         let (name, key) = (record.request.name.clone(), record.request.app_key.clone());
         note(inner, &process, &name, &key, None);
-        if let Some(leaving) = inner.leaving.iter_mut().find(|l| l.process.pid() == process.pid()) {
-            leaving.by_user |= leaving.closing.is_none();
+        if let Some(leaving) = inner.leaving.iter_mut().find(|l| l.process.pid() == process.pid() && l.closing.is_none()) {
+            leaving.by_user = leaving.by_user.filter(|_| again).or(Some(Instant::now()));
         }
     }
+}
+
+/// Since when a program should be gone because the user asked it to quit.
+/// `None` for all others: those that go on because the user came back to
+/// them, that make room for another game, that have ended, and this process.
+fn user_waits_since(inner: &Inner, leaving: &Leaving) -> Option<Instant> {
+    let pid = leaving.process.pid();
+    let goes_on = inner.sessions.values().any(|s| s.pid == pid && s.request.kind == AppKind::Scene && !s.stopping);
+    let waits = leaving.closing.is_none() && !goes_on && pid != std::process::id() && !leaving.process.has_ended();
+    leaving.by_user.filter(|_| waits)
 }
 
 /// Whether a process is being closed.
@@ -336,12 +356,16 @@ fn is_being_closed(inner: &Inner, pid: u32) -> bool {
 }
 
 /// A program opens the session `id`.  One that is being closed doesn't get
-/// the user back with that, unless what it makes room for is taken back.
+/// the user back with that, unless what it makes room for is taken back.  One
+/// that was only asked to quit does, and that they asked is over: when it
+/// leaves VR later, it does so by itself.
 pub(super) fn keep_out(inner: &mut Inner, id: u32, session: &mut Session) {
-    let leaving = inner.leaving.iter_mut().find(|l| l.process.pid() == session.pid);
-    if let Some(closing) = leaving.and_then(|l| l.closing.as_mut()) {
+    let Some(leaving) = inner.leaving.iter_mut().find(|l| l.process.pid() == session.pid) else { return };
+    if let Some(closing) = &mut leaving.closing {
         stop(session);
         closing.stopped.push(id);
+    } else if session.request.kind == AppKind::Scene && !session.trusted {
+        leaving.by_user = None;
     }
 }
 
@@ -383,6 +407,48 @@ impl SessionManager {
         leaving
     }
 
+    /// The programs that the user asked to quit and that are still there, the
+    /// last one first.
+    pub fn closing_by_user(&self) -> Vec<switching::Closing> {
+        let inner = lock(&self.inner);
+        let waits = inner.leaving.iter().filter_map(|l| Some((user_waits_since(&inner, l)?, l)));
+        let mut all: Vec<(Instant, &Leaving)> = waits.collect();
+        all.sort_by_key(|(since, _)| std::cmp::Reverse(*since));
+        let describe = |(since, leaving): (Instant, &Leaving)| {
+            let pid = leaving.process.pid();
+            switching::Closing {
+                pid,
+                key: leaving.key.clone(),
+                name: leaving.name.clone(),
+                seconds: since.elapsed().as_secs().try_into().unwrap_or(u32::MAX),
+                in_vr: inner.sessions.values().any(|s| s.pid == pid),
+                can_end: since.elapsed() >= inner.patience.before_user_ends,
+            }
+        };
+        all.into_iter().map(describe).collect()
+    }
+
+    /// End the process of a program that the user asked to quit, because they
+    /// want that now.  Any other process is refused, and so is one that has
+    /// only just been asked.
+    pub fn end_by_user(&self, pid: u32) -> Result<(), String> {
+        let (process, name) = {
+            let inner = lock(&self.inner);
+            let asked = inner.leaving.iter().filter(|l| l.process.pid() == pid).find_map(|l| Some((user_waits_since(&inner, l)?, l)));
+            let Some((since, leaving)) = asked else { return Err("It isn't being closed any more, so it wasn't ended.".into()) };
+            if since.elapsed() < inner.patience.before_user_ends {
+                return Err(format!("{} was only just asked to quit. Give it a few seconds.", leaving.name));
+            }
+            (Arc::clone(&leaving.process), leaving.name.clone())
+        };
+        process.end().map_err(|error| {
+            tracing::warn!(app = name, pid, %error, "the user wants it ended, but its process can't be");
+            format!("Windows doesn't let OpenVRX end {name} ({error}). Close it on the PC.")
+        })?;
+        tracing::warn!(app = name, pid, "it didn't quit, so the user had its process ended");
+        Ok(())
+    }
+
     /// Close a program that was started and hasn't used VR yet, because the
     /// user wants the game `room_for` instead.  Returns whether it runs.
     pub fn close_started(&self, pid: u32, name: &str, room_for: &str) -> bool {
@@ -408,7 +474,7 @@ impl SessionManager {
         let stopped: Vec<u32> = going_on.map(|(id, session)| (*id, stop(session)).0).collect();
         if let Some(leaving) = inner.leaving.iter_mut().find(|l| l.process.pid() == old.pid && !stopped.is_empty()) {
             // The user has come back to it since they made it quit.
-            leaving.by_user = false;
+            leaving.by_user = None;
             leaving.closing.iter_mut().for_each(|closing| closing.stopped.extend(&stopped));
         }
     }
@@ -569,7 +635,6 @@ impl SessionManager {
             Ok(0) => tracing::info!(app = name, pid = process.pid(), "it hasn't closed, and has no window that could be asked to"),
             Ok(windows) => {
                 tracing::info!(app = name, pid = process.pid(), windows, "it hasn't closed, so its windows are asked to");
-                self.tell_user(NotificationLevel::Info, format!("{name} is still open. Closing its window to make room for {room_for}."));
             }
             Err(error) => tracing::warn!(app = name, pid = process.pid(), %error, "its windows can't be asked to close"),
         }
@@ -577,7 +642,7 @@ impl SessionManager {
 
     fn tell_it_asks(&self, process: &RunningProcess, name: &str, room_for: &str) {
         tracing::info!(app = name, pid = process.pid(), "it shows another window instead of closing, so the user gets time to answer it");
-        self.tell_user(NotificationLevel::Info, format!("{name} asks something on the PC before it closes to make room for {room_for}."));
+        self.tell_user(NotificationLevel::Warning, format!("{name} asks something on the PC before it closes to make room for {room_for}."), true);
     }
 
     /// Look at a process that is being closed, if it still is.
@@ -603,7 +668,7 @@ impl SessionManager {
                 closing.timetable.put_off(Instant::now());
                 return Next::Wait;
             }
-            let stays = asks || leaving.by_user || may_ask && !leaving.starting;
+            let stays = asks || leaving.by_user.is_some() || may_ask && !leaving.starting;
             if leaving.out_of_vr.is_some() && stays { Next::Spare } else { Next::End }
         });
         match next {
@@ -612,7 +677,7 @@ impl SessionManager {
             Some(Next::Spare) => {
                 tracing::info!(app = name, pid = process.pid(), "it is still open, but it has left VR, so it stays");
                 self.give_up(process.pid());
-                self.tell_user(NotificationLevel::Info, format!("{name} has left VR and is still open on the PC."));
+                self.tell_user(NotificationLevel::Warning, format!("{name} has left VR and is still open on the PC."), false);
             }
             // Somebody took it back meanwhile.
             None => {}
@@ -624,23 +689,26 @@ impl SessionManager {
         if !self.may_end(process, name, room_for) {
             return;
         }
-        let text = match process.end() {
+        let (text, needs_the_user) = match process.end() {
             Ok(()) => {
                 tracing::warn!(app = name, pid = process.pid(), "it still hasn't closed, so its process was ended");
-                format!("{name} didn't close and was ended to make room for {room_for}.")
+                (format!("{name} didn't close and was ended to make room for {room_for}."), false)
             }
             Err(error) => {
                 tracing::warn!(app = name, pid = process.pid(), %error, "its process can't be ended");
                 self.give_up(process.pid());
-                format!("{name} didn't close, and Windows doesn't let OpenVRX end it ({error}). Close it on the PC.")
+                (format!("{name} didn't close, and Windows doesn't let OpenVRX end it ({error}). Close it on the PC."), true)
             }
         };
-        self.tell_user(NotificationLevel::Warning, text);
+        self.tell_user(NotificationLevel::Warning, text, needs_the_user);
     }
 
-    /// Tell the user something, on the PC and in the headset.
-    fn tell_user(&self, level: NotificationLevel, text: String) {
-        self.passing_notice("OpenVRX", &text);
+    /// Tell the user something on the PC, and in the headset too if they
+    /// have to do something: they are about to enter a game there.
+    fn tell_user(&self, level: NotificationLevel, text: String, needs_the_user: bool) {
+        if needs_the_user {
+            self.passing_notice("OpenVRX", &text);
+        }
         self.runtime.events().publish(RuntimeEvent::Notification { level, text });
     }
 }

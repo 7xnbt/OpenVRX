@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use glam::Vec3;
 use openvrx_core::camera::Lens;
 use openvrx_core::display::Fov;
 use openvrx_ipc::shared::Placement;
@@ -124,6 +125,25 @@ pub struct Drawn {
     pub shape: Shape,
 }
 
+/// Which frame of its program the world is, for motion smoothing
+/// ([`super::paint::motion`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Motion {
+    /// The program.
+    pub session: u32,
+    /// Another number for every frame of it.
+    pub frame: u64,
+    /// The moment it was drawn for.
+    pub drawn_ns: u64,
+    /// The poses its views were drawn for, left and right.  The user can have
+    /// them shown elsewhere.
+    pub drawn_for: [Placement; 2],
+    /// The moment it is shown.
+    pub lights_up_ns: u64,
+    /// How much of the movement goes on until then, 0 to 1.
+    pub strength: f32,
+}
+
 /// One camera of the headset in the picture.
 #[derive(Clone)]
 pub struct CameraPicture {
@@ -162,6 +182,9 @@ pub enum CameraPlace {
         /// Where the camera was when it took the first and the last row of
         /// the picture.
         taken_at: [Placement; 2],
+        /// Where the things are that it saw.  Without it they are infinitely
+        /// far away, and only how the camera was turned matters.
+        room: Option<RoomShape>,
     },
     /// On a flat screen that faces +z.
     Screen {
@@ -173,6 +196,19 @@ pub enum CameraPlace {
         /// the picture as it is.
         lens: Option<(Lens, Fov)>,
     },
+}
+
+/// The room around the head, as simple as it gets: a round wall that stands on
+/// the floor, and above the head goes over into a dome.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RoomShape {
+    /// The middle of the wall, at the height of the head.
+    pub middle: Vec3,
+    /// How far away the wall is, in metres.
+    pub distance: f32,
+    /// Height of the floor in the tracking space.  Without one the dome goes
+    /// all around.
+    pub floor: Option<f32>,
 }
 
 /// Colours of the surroundings without a picture, in linear light.
@@ -222,11 +258,15 @@ pub struct ModelLook {
     pub tint: [f32; 3],
     /// Opacity, 1 is as the driver made it.
     pub opacity: f32,
+    /// How strongly it reflects the light that falls on it, on shiny parts
+    /// and on all others.  1 is all of it; at 0 a little of the light from
+    /// around is left.
+    pub reflections: f32,
 }
 
 impl Default for ModelLook {
     fn default() -> Self {
-        Self { tint: [1.0; 3], opacity: 1.0 }
+        Self { tint: [1.0; 3], opacity: 1.0, reflections: 1.0 }
     }
 }
 
@@ -408,6 +448,8 @@ pub struct Picture {
     pub surroundings: Option<Surroundings>,
     /// What the scene application drew, on black, lowest first.
     pub world: Vec<Drawn>,
+    /// What moves in its lowest layer moves on.
+    pub motion: Option<Motion>,
     /// How much of the world is seen instead of the surroundings, 0 to 1.
     pub world_weight: f32,
     /// Colours over the world, each multiplied by its alpha.
@@ -436,6 +478,7 @@ impl Picture {
         self.eyes = None;
         self.surroundings = None;
         self.world.clear();
+        self.motion = None;
         self.world_weight = 0.0;
         self.fades.clear();
         self.overlays.clear();

@@ -7,7 +7,7 @@ use openvrx_brand::widgets::{self, Btn};
 use openvrx_core::hardware::{DriverMatch, HardwareItem, HardwareKind};
 
 use super::PageCtx;
-use crate::live::{headset_troubles, panel_text, Fix, Trouble};
+use crate::live::{headset_troubles, is_unused, panel_text, Fix, Trouble};
 
 fn icon(kind: HardwareKind) -> &'static str {
     match kind {
@@ -46,18 +46,20 @@ pub fn card(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
             if i > 0 {
                 ui.separator();
             }
-            row(ui, ctx, item, troubles.iter().find(|t| t.key == item.key));
+            let unused = is_unused(item, model, config.as_ref());
+            row(ui, ctx, item, troubles.iter().find(|t| t.key == item.key), unused);
         }
     });
 }
 
-fn row(ui: &mut Ui, ctx: &mut PageCtx<'_>, item: &HardwareItem, trouble: Option<&Trouble>) {
+fn row(ui: &mut Ui, ctx: &mut PageCtx<'_>, item: &HardwareItem, trouble: Option<&Trouble>, unused: bool) {
     let p = palette();
     ui.horizontal(|ui| {
         widgets::icon_badge(ui, icon(item.kind), p.accent);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if item.kind == HardwareKind::Headset {
                 let (text, tone) = match trouble.map(|t| t.tone) {
+                    None if unused => ("Not in use", Tone::Neutral),
                     None => ("Usable", Tone::Ok),
                     Some(Tone::Neutral) => ("Starting", Tone::Neutral),
                     Some(Tone::Info) => ("Not in use", Tone::Info),
@@ -84,14 +86,26 @@ fn row(ui: &mut Ui, ctx: &mut PageCtx<'_>, item: &HardwareItem, trouble: Option<
     });
     let Some(trouble) = trouble.filter(|t| t.tone != Tone::Neutral) else { return };
     widgets::callout(ui, icons::INFO, trouble.tone, &trouble.text);
-    let label = match &trouble.fix {
-        None => return,
-        Some(Fix::AllowDrivers) => "Use SteamVR's drivers",
-        Some(Fix::TurnOn(_)) => "Turn the driver on",
-    };
-    if ui.add(Btn::secondary(label).small()).clicked() {
-        fix(ctx, trouble);
+    let label = trouble.fix.as_ref().map(|fix| match fix {
+        Fix::AllowDrivers => "Use SteamVR's drivers",
+        Fix::TurnOn(_) => "Turn the driver on",
+    });
+    if label.is_none() && !unused {
+        return;
     }
+    ui.horizontal_wrapped(|ui| {
+        if label.is_some_and(|label| ui.add(Btn::secondary(label).small()).clicked()) {
+            fix(ctx, trouble);
+        }
+        // Drivers has the switch that brings it back.
+        let hint = "Settings → Drivers can turn it on again";
+        if unused && ui.add(Btn::ghost("Don't tell me again").small()).on_hover_text(hint).clicked() {
+            if let Some(mut config) = ctx.config() {
+                config.drivers.tell_when_off = false;
+                ctx.set_config(config);
+            }
+        }
+    });
 }
 
 fn fix(ctx: &mut PageCtx<'_>, trouble: &Trouble) {

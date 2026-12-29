@@ -190,6 +190,25 @@ fn everybody_can_ask_what_is_running() {
 }
 
 #[test]
+fn a_game_is_being_started_until_it_draws_and_a_tool_is_not() {
+    let test = TestRuntime::start();
+    assert!(!test.manager.is_launching());
+    test.manager.launch_asked("app.1", "App 1");
+    assert!(test.manager.is_launching(), "from the click on");
+    test.manager.launch_started("app.1", 4_000_000_005);
+    // It turns out to be a tool.
+    let _tool = Caller::new(&test, 1, AppKind::Overlay);
+    assert!(!test.manager.is_launching());
+
+    test.manager.launch_started("app.2", 4_000_000_009);
+    let game = Caller::new(&test, 2, AppKind::Scene);
+    game.leave();
+    assert!(test.manager.is_launching(), "games leave VR and come back while they load");
+    let _game = Caller::new(&test, 2, AppKind::Scene);
+    assert!(test.manager.is_launching(), "it hasn't drawn yet");
+}
+
+#[test]
 fn the_dashboard_knows_what_can_be_pointed_at() {
     let test = TestRuntime::start();
     let mut dashboard = Caller::dashboard(&test);
@@ -271,6 +290,51 @@ fn a_page_says_what_belongs_around_it() {
     assert_eq!(dashboard.events(events::DASHBOARD_PAGES_CHANGED).len(), 1, "the page has another shape");
     let AppResponse::DashboardPages { pages } = dashboard.ask(AppRequest::GetDashboardPages) else { panic!() };
     assert_eq!(pages[0].aspect, Some(0.375));
+}
+
+/// Counts the warnings of this thread.
+#[derive(Default, Clone)]
+struct Warnings(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl tracing::Subscriber for Warnings {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        *metadata.level() <= tracing::Level::WARN
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, _: &tracing::Event<'_>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+#[test]
+fn placing_a_page_that_was_just_taken_away_is_no_reason_for_a_warning() {
+    let test = TestRuntime::start();
+    let dashboard = Caller::dashboard(&test);
+    let game = Caller::new(&test, 2, AppKind::Scene);
+    let page = game.overlay("game.page", OverlayPurpose::DashboardPage);
+    let icon = game.overlay("game.icon", OverlayPurpose::DashboardIcon { page });
+    let place = |overlay| AppRequest::SetOverlay { overlay, state: OverlayState { visible: true, ..Default::default() } };
+    dashboard.tell(place(icon));
+    // The game takes it away before the dashboard has heard of it.
+    game.tell(AppRequest::DestroyOverlay { overlay: page });
+    let counted = Warnings::default();
+    let warnings = |request: AppRequest, by: &Caller| {
+        let before = counted.0.load(Ordering::Relaxed);
+        let code = tracing::subscriber::with_default(counted.clone(), || by.refused(request));
+        assert_eq!(code, AppErrorCode::NotFound, "it is still told");
+        counted.0.load(Ordering::Relaxed) - before
+    };
+    assert_eq!(warnings(place(icon), &dashboard), 0);
+    assert_eq!(warnings(AppRequest::SendOverlayEvent { overlay: page, kind: events::FOCUS_LEAVE, data: [0; 8] }, &dashboard), 0);
+    // There never was such an overlay, and programs have to know their own.
+    assert_eq!(warnings(place(4000), &dashboard), 1);
+    assert_eq!(warnings(place(page), &game), 1);
 }
 
 #[test]

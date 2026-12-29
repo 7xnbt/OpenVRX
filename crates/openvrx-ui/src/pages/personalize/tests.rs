@@ -5,6 +5,7 @@ use super::*;
 use openvrx_brand::color::{Mode, Rgb, Swatches};
 use openvrx_brand::elements::Element;
 use openvrx_brand::look::{Corners, Density, FontChoice, StatusColors};
+use openvrx_brand::own_icon::{IconPlace, OwnIcon};
 
 fn found(query: &str) -> Vec<&'static str> {
     GROUPS.iter().filter(|group| group.matches(&query.to_lowercase())).map(|group| group.title).collect()
@@ -26,6 +27,7 @@ fn settings_are_found_by_what_people_call_them() {
         ("export", "Your themes"),
         ("laser", "Dashboard in the headset"),
         ("tooltip", "Settings and controls"),
+        ("power button picture", "Buttons and pages"),
     ] {
         assert!(found(query).contains(&title), "{query}: {:?}", found(query));
     }
@@ -59,6 +61,9 @@ fn changed() -> Prefs {
     prefs.skin.corner_radius = 3.0;
     prefs.skin.logo.size = 25.0;
     prefs.skin.icons.size = 60.0;
+    let icon = openvrx_assets::tint::DeviceIcon { scale: Some(1.5), ..Default::default() };
+    prefs.skin.icons.kinds.insert(openvrx_assets::IconKind::Headset, icon.clone());
+    prefs.skin.icons.devices.insert("LHR-00000001".into(), icon);
     prefs.notices.seconds = 12.0;
     prefs.notices.sound = crate::prefs::NoticeSound::All;
     prefs.environment.brightness = 0.6;
@@ -67,6 +72,7 @@ fn changed() -> Prefs {
     prefs.look.elements.edit(Element::Card, |s| s.corner = Some(3.0));
     prefs.look.elements.edit(Element::Toast, |s| s.size = Some(1.5));
     prefs.look.elements.edit(Element::DashBeam, |s| s.size = Some(1.5));
+    prefs.look.icons.set(IconPlace::DashPower, OwnIcon { scale: 1.2, ..OwnIcon::default() });
     prefs
 }
 
@@ -101,4 +107,32 @@ fn a_search_that_finds_one_element_opens_it() {
     let mut state = State::default();
     state.search("button");
     assert_eq!(state.elements.open, None, "more than one is found");
+}
+
+#[test]
+fn the_picture_chosen_last_for_an_icon_counts_and_the_page_waits_for_it() {
+    use editors::Pick;
+    let ctx = egui::Context::default();
+    let delay = |state: &State| {
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| editors::keep_awake(ui, state));
+        });
+        output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+    };
+    let mut state = State::default();
+    // egui's first frames ask for more by themselves.
+    for _ in 0..3 {
+        delay(&state);
+    }
+    let soon = std::time::Duration::from_millis(100);
+    assert!(delay(&state) > soon);
+    let (slow, first) = std::sync::mpsc::channel();
+    let (_quick, second) = std::sync::mpsc::channel();
+    editors::wait_for(&mut state, Pick::ButtonIcon(IconPlace::DashRoom), first);
+    editors::wait_for(&mut state, Pick::ButtonIcon(IconPlace::DashRoom), second);
+    assert!(slow.send(Ok("C:/icons/large.png".into())).is_err(), "nobody waits for the first one any more");
+    let (_other, third) = std::sync::mpsc::channel();
+    editors::wait_for(&mut state, Pick::ButtonIcon(IconPlace::PageRoom), third);
+    assert_eq!(state.importing.len(), 2, "another icon has a picture of its own");
+    assert!(delay(&state) <= soon, "the window doesn't sleep until the mouse moves");
 }

@@ -395,13 +395,15 @@ impl Panel {
         self.taken.present(surface).map_err(|e| self.lost(e))?;
         let now_ns = shared_now_ns();
         self.showing_ns = now_ns - before_ns;
-        locked(&counter.queue).given(parcel.number, before_ns, self.showing_ns);
         if !filled {
             counter.way.note(now_ns.saturating_sub(parcel.handed_ns));
         }
         // Whether it came before a refresh that happened meanwhile, nobody
         // knows. So it counts from the next one.
         let after = self.taken.refreshes().map_err(|e| self.lost(e))?.number;
+        // Asking may have taken until after the refresh as well. Then being late
+        // says nothing about the driver.
+        locked(&counter.queue).given(parcel.number, before_ns, now_ns, shared_now_ns());
         self.flight = Some(Flight { number: parcel.number, after, noticed: 0 });
         Ok(())
     }

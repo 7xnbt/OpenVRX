@@ -29,7 +29,7 @@ use super::picture::Picture;
 use super::plan::Head;
 use super::reports::{try_lock, Journal, Note, Reports};
 use super::schedule::{Schedule, Turn, DEFAULT_REFRESH_NS};
-use super::sessions::Timing;
+use super::sessions::{Timing, Took};
 use super::settings::Settings;
 use super::summary::{Start, Summary};
 use super::wait::{Precedence, Signal, Sleeper};
@@ -265,9 +265,12 @@ impl FrameLoop {
         self.without += turn.skipped;
         if outcome.left_out {
             // Counted with the next picture, which has what this one had.
-            self.unseen |= self.world.shown(now_ns).is_some_and(|(_, fresh, _)| fresh);
+            if let Some(doing) = self.world.shown(now_ns) {
+                self.unseen |= doing.fresh;
+                self.summary.finished(&doing);
+            }
         } else if self.panel.is_some() {
-            self.write_down(turn.vsync, now_ns, lights_up_ns, &outcome);
+            self.write_down(turn.vsync, [planned_ns, now_ns, lights_up_ns], &outcome);
         }
         self.report();
     }
@@ -359,27 +362,33 @@ impl FrameLoop {
     }
 
     /// Note what the refresh was like.
-    fn write_down(&mut self, vsync: Vsync, now_ns: u64, lights_up_ns: u64, outcome: &Outcome) {
+    fn write_down(&mut self, vsync: Vsync, [planned_ns, now_ns, lights_up_ns]: [u64; 3], outcome: &Outcome) {
         let milliseconds = |ns: u64| ns as f32 / 1e6;
         let shown = self.world.shown(now_ns);
-        let [app_cpu, app_gpu] = shown.map_or([0; 2], |(_, _, took)| took);
+        let took = shown.map_or_else(Took::default, |doing| doing.took);
         let without = std::mem::take(&mut self.without);
         let timing = RefreshTiming {
             seq: 0,
             at_ms: self.clock.from_shared_ns(vsync.time_ns).as_secs_f64() * 1000.0,
-            session: shown.map_or(0, |(session, _, _)| session),
-            fresh: shown.is_some_and(|(_, fresh, _)| fresh | self.unseen),
+            session: shown.map_or(0, |doing| doing.session),
+            fresh: shown.is_some_and(|doing| doing.fresh | self.unseen),
             missed: self.repeated.as_mut().map_or(without, std::mem::take),
             mistimed: std::mem::take(&mut self.mistimed),
-            app_cpu_ms: milliseconds(app_cpu),
-            app_gpu_ms: milliseconds(app_gpu),
+            app_cpu_ms: milliseconds(took.processor_ns),
+            app_gpu_ms: milliseconds(took.card_ns),
             compositor_cpu_ms: milliseconds(shared_now_ns().saturating_sub(now_ns)),
             compositor_gpu_ms: 0.0,
             pose_age_ms: outcome.head.map_or(0.0, |head| milliseconds(lights_up_ns.saturating_sub(head.read_ns))),
         };
         self.unseen = false;
-        let start = Start { lead_ns: self.schedule.lead_ns(), refresh_ns: self.schedule.period_ns(), early: self.schedule.pictures_under_way() > 1, closes_ns: self.schedule.budget().closes_ns() };
-        if let Some(line) = self.summary.add(&timing, &start) {
+        let start = Start {
+            lead_ns: self.schedule.lead_ns(),
+            refresh_ns: self.schedule.period_ns(),
+            early: self.schedule.pictures_under_way() > 1,
+            closes_ns: self.schedule.budget().closes_ns(),
+            handed_ns: outcome.head.is_some().then(|| outcome.handed_ns.saturating_sub(planned_ns)),
+        };
+        if let Some(line) = self.summary.add(&timing, &start, shown.as_ref()) {
             self.note(Note::Summary(line));
         }
         self.journal.write(outcome.work, timing);

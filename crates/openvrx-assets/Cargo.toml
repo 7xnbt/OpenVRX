@@ -17,16 +17,27 @@ name = "openvrx_assets"
 test-models = []
 # Which icon shows a device, from the runtime's description of it.
 devices = ["dep:openvrx-core"]
+# Any picture of the user's in place of an icon.
+own-pictures = ["dep:resvg", "dep:windows"]
 # Icons in the colors the user chose, for programs that draw with egui.
-tint = ["dep:egui", "dep:openvrx-brand"]
+tint = ["dep:egui", "openvrx-brand/egui"]
 
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tga", "bmp"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tga", "bmp", "gif", "webp", "tiff", "ico"] }
 flate2 = "1"
 egui = { workspace = true, optional = true }
-openvrx-brand = { workspace = true, optional = true, features = ["egui"] }
+openvrx-brand.workspace = true
 openvrx-core = { workspace = true, optional = true }
+# Drawings (SVG) as icons.
+resvg = { version = "0.50", optional = true, default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+# Pictures only Windows can read, such as HEIC.
+windows = { workspace = true, optional = true, features = ["Win32_Foundation", "Win32_Graphics_Imaging", "Win32_System_Com"] }
+
+[dev-dependencies]
+toml.workspace = true

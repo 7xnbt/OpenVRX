@@ -17,6 +17,7 @@ pub mod dashboard;
 pub mod frame_limit;
 pub mod games;
 pub mod headset;
+pub mod headset_tracker;
 pub mod models;
 pub mod power;
 pub mod refresh_rate;
@@ -33,7 +34,8 @@ pub use dashboard::{Covers, DashboardLayout, OpensOn, RailButton, RailSide, Tile
 pub use games::GamesConfig;
 pub use ipd::IpdConfig;
 pub use headset::{BoundaryConfig, BoundaryStyle, DashboardColors, DashboardConfig, EnvironmentConfig, HexColor, OutputChoice};
-pub use models::DeviceModelsConfig;
+pub use headset_tracker::{HeadsetTrackerCalibration, HeadsetTrackerConfig};
+pub use models::{light_around, DeviceModelsConfig};
 pub use power::{BaseStationPower, ControllerConfig, PowerConfig};
 
 /// Top level runtime configuration.
@@ -74,6 +76,8 @@ pub struct RuntimeConfig {
     pub camera: CameraConfig,
     /// The distance between the eyes the headset is drawn for.
     pub ipd: IpdConfig,
+    /// The lighthouse device that is fixed to a headset which tracks itself.
+    pub headset_tracker: HeadsetTrackerConfig,
     /// Per-application overrides, keyed by application key.
     pub applications: BTreeMap<String, ApplicationProfile>,
 }
@@ -86,8 +90,15 @@ pub struct CompositorConfig {
     pub render_scale: f32,
     /// Enable asynchronous reprojection when frames are late.
     pub asynchronous_reprojection: bool,
-    /// Enable motion smoothing (extended reprojection) when frames are late.
+    /// Motion smoothing: in a picture for which an application has no new
+    /// frame, what moved between its last two moves on.
     pub motion_smoothing: bool,
+    /// With motion smoothing, applications draw only every second frame, not
+    /// just when they are late.
+    pub motion_smoothing_half_rate: bool,
+    /// How much of a movement motion smoothing makes up for, 1 is all of it.
+    /// Less makes its mistakes smaller, and movements less smooth.
+    pub motion_smoothing_strength: f32,
     /// Force a specific refresh rate (0 = auto / headset default).
     pub forced_refresh_hz: u32,
     /// Fix foveated rendering (0 = off, >0 = strength).
@@ -152,11 +163,14 @@ pub struct DriverConfig {
     /// Look for drivers in `Program Files` and Steam's game folders, for
     /// those that only SteamVR's installer would have registered.
     pub search: bool,
+    /// Say so when a headset is plugged in whose driver is turned off.  Off
+    /// for those who leave one of their headsets unused on purpose.
+    pub tell_when_off: bool,
 }
 
 impl Default for DriverConfig {
     fn default() -> Self {
-        Self { disabled: Vec::new(), enabled: Vec::new(), allow_native_drivers: true, several: None, folders: Vec::new(), search: true }
+        Self { disabled: Vec::new(), enabled: Vec::new(), allow_native_drivers: true, several: None, folders: Vec::new(), search: true, tell_when_off: true }
     }
 }
 
@@ -168,6 +182,8 @@ pub struct ApplicationProfile {
     pub render_scale: Option<f32>,
     /// Motion smoothing override for this app.
     pub motion_smoothing: Option<bool>,
+    /// Whether this app then draws only every second frame.
+    pub motion_smoothing_half_rate: Option<bool>,
     /// Asynchronous reprojection override.
     pub asynchronous_reprojection: Option<bool>,
     /// World scale override for this app.
@@ -180,12 +196,98 @@ pub struct ApplicationProfile {
     pub fixed_foveated: Option<f32>,
     /// Action manifest path for input bindings.
     pub action_manifest: Option<PathBuf>,
+    /// A picture of the user's that stands for this app wherever it is shown.
+    /// It is no setting; see [`ApplicationProfile::has_settings`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture: Option<PathBuf>,
     /// Binding files the user chose for this app, by controller type
     /// (`knuckles`, `vive_controller`, ...), in place of the app's own.
     pub bindings: BTreeMap<String, PathBuf>,
     /// Unknown keys preserved for forward compatibility.
     #[serde(flatten)]
     pub extra: BTreeMap<String, toml::Value>,
+}
+
+/// When motion smoothing makes pictures, as the settings offer it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MotionSmoothing {
+    /// Never.
+    Off,
+    /// For refreshes an application has no new frame for.
+    WhenLate,
+    /// For every second one: the application only draws the others.
+    HalfRate,
+}
+
+impl MotionSmoothing {
+    /// All of them, in the order they are offered.
+    pub const ALL: [Self; 3] = [Self::Off, Self::WhenLate, Self::HalfRate];
+
+    fn from_parts(on: bool, half_rate: bool) -> Self {
+        match (on, half_rate) {
+            (false, _) => Self::Off,
+            (true, false) => Self::WhenLate,
+            (true, true) => Self::HalfRate,
+        }
+    }
+
+    /// What it is called.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::WhenLate => "Late frames",
+            Self::HalfRate => "Half rate",
+        }
+    }
+
+    /// What it does, in a few words.
+    pub fn explain(self) -> &'static str {
+        match self {
+            Self::Off => "Late frames are only turned with your head",
+            Self::WhenLate => "Fills in for frames that come late",
+            Self::HalfRate => "Games draw every 2nd frame, OpenVRX the others",
+        }
+    }
+}
+
+impl CompositorConfig {
+    /// When motion smoothing makes pictures.
+    pub fn smoothing(&self) -> MotionSmoothing {
+        MotionSmoothing::from_parts(self.motion_smoothing, self.motion_smoothing_half_rate)
+    }
+
+    /// Change that.
+    pub fn set_smoothing(&mut self, smoothing: MotionSmoothing) {
+        self.motion_smoothing = smoothing != MotionSmoothing::Off;
+        self.motion_smoothing_half_rate = smoothing == MotionSmoothing::HalfRate;
+    }
+}
+
+impl ApplicationProfile {
+    /// When motion smoothing makes pictures for this app, if it has a choice of
+    /// its own.  `global`: what counts for what it leaves open.
+    pub fn smoothing(&self, global: &CompositorConfig) -> Option<MotionSmoothing> {
+        let (on, half_rate) = (self.motion_smoothing, self.motion_smoothing_half_rate);
+        (on.is_some() || half_rate.is_some()).then(|| {
+            MotionSmoothing::from_parts(on.unwrap_or(global.motion_smoothing), half_rate.unwrap_or(global.motion_smoothing_half_rate))
+        })
+    }
+
+    /// Change that; `None` follows the setting for all.
+    pub fn set_smoothing(&mut self, smoothing: Option<MotionSmoothing>) {
+        self.motion_smoothing = smoothing.map(|s| s != MotionSmoothing::Off);
+        self.motion_smoothing_half_rate = smoothing.map(|s| s == MotionSmoothing::HalfRate);
+    }
+
+    /// What is left of it without its settings: the picture.
+    fn without_settings(&self) -> Self {
+        Self { picture: self.picture.clone(), ..Self::default() }
+    }
+
+    /// Whether anything but the picture is chosen for this app.
+    pub fn has_settings(&self) -> bool {
+        *self != self.without_settings()
+    }
 }
 
 impl Default for RuntimeConfig {
@@ -208,6 +310,7 @@ impl Default for RuntimeConfig {
             games: GamesConfig::default(),
             camera: CameraConfig::default(),
             ipd: IpdConfig::default(),
+            headset_tracker: HeadsetTrackerConfig::default(),
             applications: BTreeMap::new(),
         }
     }
@@ -219,6 +322,8 @@ impl Default for CompositorConfig {
             render_scale: 1.0,
             asynchronous_reprojection: true,
             motion_smoothing: false,
+            motion_smoothing_half_rate: false,
+            motion_smoothing_strength: 1.0,
             forced_refresh_hz: 0,
             fixed_foveated: 0.0,
             reprojection_threshold_frames: 1.0,
@@ -338,6 +443,11 @@ impl RuntimeConfig {
         check_world_scale(None, self.compositor.world_scale)?;
         check_field_of_view(None, self.compositor.field_of_view)?;
         check_frame_rate_cap(None, self.compositor.frame_rate_cap)?;
+        let strength = self.compositor.motion_smoothing_strength;
+        if !SMOOTHING_STRENGTH_RANGE.contains(&strength) {
+            let (least, most) = (SMOOTHING_STRENGTH_RANGE.start(), SMOOTHING_STRENGTH_RANGE.end());
+            return Err(ConfigError::Invalid(format!("motion smoothing strength {strength} is outside {least}..={most}")));
+        }
         self.tracking.validate().map_err(ConfigError::Invalid)?;
         self.environment.validate().map_err(ConfigError::Invalid)?;
         self.boundary.validate().map_err(ConfigError::Invalid)?;
@@ -346,6 +456,7 @@ impl RuntimeConfig {
         self.power.validate().map_err(ConfigError::Invalid)?;
         self.camera.validate().map_err(ConfigError::Invalid)?;
         self.ipd.validate().map_err(ConfigError::Invalid)?;
+        self.headset_tracker.validate().map_err(ConfigError::Invalid)?;
         self.controllers.validate().map_err(ConfigError::Invalid)?;
         for (key, profile) in &self.applications {
             if let Some(scale) = profile.render_scale {
@@ -375,6 +486,28 @@ impl RuntimeConfig {
         Ok(())
     }
 
+    /// Let an application use the settings of all again.  Its picture stays.
+    pub fn remove_settings_of(&mut self, app_key: &str) {
+        let left = self.applications.get(app_key).map(ApplicationProfile::without_settings).unwrap_or_default();
+        self.keep_profile(app_key, left);
+    }
+
+    /// Show an application with a picture of the user's, or with `None` with
+    /// its own again.
+    pub fn set_picture_of(&mut self, app_key: &str, picture: Option<PathBuf>) {
+        let profile = self.applications.get(app_key).cloned().unwrap_or_default();
+        self.keep_profile(app_key, ApplicationProfile { picture, ..profile });
+    }
+
+    /// A profile that says nothing goes.
+    fn keep_profile(&mut self, app_key: &str, profile: ApplicationProfile) {
+        if profile == ApplicationProfile::default() {
+            self.applications.remove(app_key);
+        } else {
+            self.applications.insert(app_key.to_owned(), profile);
+        }
+    }
+
     /// Merge a per-application profile over the runtime defaults.
     ///
     /// Returns the effective configuration for that application; the base
@@ -388,6 +521,9 @@ impl RuntimeConfig {
             motion_smoothing: profile
                 .and_then(|p| p.motion_smoothing)
                 .unwrap_or(self.compositor.motion_smoothing),
+            motion_smoothing_half_rate: profile
+                .and_then(|p| p.motion_smoothing_half_rate)
+                .unwrap_or(self.compositor.motion_smoothing_half_rate),
             asynchronous_reprojection: profile
                 .and_then(|p| p.asynchronous_reprojection)
                 .unwrap_or(self.compositor.asynchronous_reprojection),
@@ -418,6 +554,7 @@ impl RuntimeConfig {
 pub struct EffectiveConfig {
     pub render_scale: f32,
     pub motion_smoothing: bool,
+    pub motion_smoothing_half_rate: bool,
     pub asynchronous_reprojection: bool,
     pub world_scale: f32,
     pub field_of_view: f32,
@@ -425,6 +562,9 @@ pub struct EffectiveConfig {
     pub fixed_foveated: f32,
     pub forced_refresh_hz: u32,
 }
+
+/// How much of a movement motion smoothing can make up for.
+pub const SMOOTHING_STRENGTH_RANGE: std::ops::RangeInclusive<f32> = 0.25..=1.0;
 
 /// Allowed world-scale range.
 pub const WORLD_SCALE_RANGE: std::ops::RangeInclusive<f32> = 0.1..=10.0;
@@ -605,6 +745,31 @@ mod tests {
     }
 
     #[test]
+    fn motion_smoothing_of_an_older_file_still_counts() {
+        let config = parse("[compositor]\nmotion_smoothing = true\n[applications.\"a.b\"]\nmotion_smoothing = false\n").unwrap();
+        assert_eq!((config.compositor.smoothing(), config.compositor.motion_smoothing_strength), (MotionSmoothing::WhenLate, 1.0));
+        assert_eq!(config.applications["a.b"].smoothing(&config.compositor), Some(MotionSmoothing::Off));
+        assert!(!config.effective_for("a.b").motion_smoothing && config.effective_for("c.d").motion_smoothing);
+        assert!(parse("[compositor]\nmotion_smoothing_strength = 0.0\n").is_err());
+    }
+
+    #[test]
+    fn motion_smoothing_is_one_choice() {
+        let (mut all, mut one) = (CompositorConfig::default(), ApplicationProfile::default());
+        assert_eq!((all.smoothing(), one.smoothing(&all)), (MotionSmoothing::Off, None));
+        for choice in MotionSmoothing::ALL {
+            all.set_smoothing(choice);
+            assert_eq!((all.smoothing(), one.smoothing(&all)), (choice, None));
+        }
+        for choice in MotionSmoothing::ALL {
+            one.set_smoothing(Some(choice));
+            assert_eq!(one.smoothing(&all), Some(choice), "whatever counts for all");
+        }
+        one.set_smoothing(None);
+        assert!(!one.has_settings());
+    }
+
+    #[test]
     fn missing_file_yields_defaults() {
         let path = std::env::temp_dir().join("openvrx-missing-config-test.toml");
         let _ = std::fs::remove_file(&path);
@@ -691,6 +856,30 @@ mod tests {
         assert!(config.applications["game"].extra.contains_key("tracking"));
         assert_eq!(config.effective_for("game").world_scale, 2.0);
         assert_eq!(parse(&toml::to_string_pretty(&config).unwrap()).unwrap(), config);
+    }
+
+    #[test]
+    fn a_picture_is_no_setting_and_outlives_the_settings() {
+        let picture = Some(PathBuf::from("C:/OpenVRX/covers/cat.png"));
+        let mut config = RuntimeConfig::default();
+        config.set_picture_of("game", picture.clone());
+        assert!(!config.applications["game"].has_settings());
+        let profile = config.applications.get_mut("game").unwrap();
+        profile.world_scale = Some(2.0);
+        profile.bindings.insert("knuckles".into(), "C:/mine.json".into());
+        assert!(profile.has_settings());
+        assert_eq!(parse(&toml::to_string_pretty(&config).unwrap()).unwrap(), config);
+        config.remove_settings_of("game");
+        assert_eq!(config.applications["game"], ApplicationProfile { picture, ..Default::default() });
+        // Nothing is left of an application that has neither.
+        config.set_picture_of("game", None);
+        config.set_picture_of("other", None);
+        config.remove_settings_of("another");
+        assert_eq!(config, RuntimeConfig::default());
+        // Settings stay when the picture goes.
+        config.applications.entry("game".into()).or_default().world_scale = Some(2.0);
+        config.set_picture_of("game", None);
+        assert_eq!(config.effective_for("game").world_scale, 2.0);
     }
 
     #[test]

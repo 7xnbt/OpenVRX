@@ -2,8 +2,6 @@
 
 use std::time::Instant;
 
-use openvrx_brand::icons;
-use openvrx_brand::theme::Tone;
 use openvrx_config::RuntimeConfig;
 use openvrx_ipc::session::AppRequest;
 use openvrx_room_setup::{RoomSetup, TOO_CLOSE_TO_CENTER};
@@ -26,7 +24,7 @@ impl App {
                 // Pages of programs that have ended are skipped.
                 while let Some(page) = self.state.back.pop() {
                     let there = match page {
-                        Page::Playing => self.state.running().is_some(),
+                        Page::Playing => self.has_game(),
                         Page::Other(overlay) => self.state.others.iter().any(|p| p.overlay == overlay),
                         _ => true,
                     };
@@ -54,7 +52,16 @@ impl App {
             Action::Close => self.close(),
             Action::Launch(key) => self.launch(key),
             Action::CancelLaunch(key) => self.worker.order(Order::CancelLaunch(key)),
+            Action::Favorite(key) => self.switch_favorite(key),
+            Action::Order(order) => self.choose_order(order),
             Action::Quit(session) => self.worker.order(Order::Quit(session)),
+            Action::AskToEnd(pid) => self.state.ending = pid,
+            Action::End(pid) => {
+                // Only what the user was asked about.
+                if self.state.ending.take() == Some(pid) {
+                    self.worker.order(Order::EndApplication(pid));
+                }
+            }
             Action::Shutdown => self.worker.order(Order::Shutdown),
             Action::Recenter => self.recenter(),
             Action::Configure(edit) => self.configure(edit),
@@ -74,6 +81,7 @@ impl App {
             Action::Identify(device) => self.worker.order(Order::Identify(device)),
             Action::TurnOff(device) => self.worker.order(Order::TurnOff(device)),
             Action::ShowCamera(visible) => self.worker.order(Order::ShowCamera(visible)),
+            Action::HeadsetTracker(request) => self.worker.order(Order::HeadsetTracker(request)),
             Action::MeasureFloor(start) => self.measure_floor(start),
             Action::ConfirmFloor => self.confirm_floor(),
             Action::SetUpRoom(step) => self.set_up_room(step),
@@ -116,8 +124,17 @@ impl App {
     /// Show a page.  The keyboard belongs to the old one.
     pub(super) fn show_page(&mut self, page: Page) {
         self.state.popover = None;
+        self.state.ending = None;
         self.page_asked = !self.view.open;
         if self.state.page == page {
+            // The way home leads to the whole library again.
+            if page == Page::Library && !self.state.search.is_empty() {
+                if self.typing == typing::For::Search {
+                    self.close_keyboard(false);
+                }
+                self.state.search.clear();
+                self.view.dirty = true;
+            }
             return;
         }
         if matches!(self.typing, typing::For::Desktop | typing::For::Page(_) | typing::For::Search) {
@@ -150,7 +167,6 @@ impl App {
         }
         let name = self.name_of(&key);
         self.state.problem = None;
-        self.notices.add(icons::ROCKET_LAUNCH, Tone::Info, &name, "Starting. This can take a moment.");
         self.state.starting = Some(Starting { key: key.clone(), name, since: Instant::now() });
         self.worker.order(Order::Launch(key));
     }

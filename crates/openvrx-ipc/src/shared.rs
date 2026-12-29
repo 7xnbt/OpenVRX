@@ -32,7 +32,7 @@ use openvrx_core::pose::{Pose, TrackingResult};
 /// First word of a block that is completely set up ("OVRX").
 pub const MAGIC: u32 = u32::from_le_bytes(*b"OVRX");
 /// Changes whenever anything in this file changes shape.
-pub const LAYOUT_VERSION: u32 = 1;
+pub const LAYOUT_VERSION: u32 = 2;
 /// Devices in the runtime block, OpenVR's `k_unMaxTrackedDeviceCount`.
 pub const MAX_DEVICES: usize = 64;
 /// Components per device whose values are shared.
@@ -506,6 +506,10 @@ pub struct RuntimeBlock {
     pub flags: AtomicU32,
     /// Session that receives input; 0 for none.
     pub focused_session: AtomicU32,
+    /// Goes up when the answer to `GetDisplay` is another one.  It is long,
+    /// so programs keep it: reading it again because any property of the
+    /// headset has changed made them miss frames.
+    pub display_generation: AtomicU32,
     /// The display's clock.
     pub display: Seq<DisplayClock>,
     /// Room origins.
@@ -557,7 +561,8 @@ pub struct FrameTicket {
     /// When the frame is expected to light up, on the shared clock.
     pub display_time_ns: u64,
     /// Time until the frame after it; a multiple of the refresh interval
-    /// when the application is throttled.
+    /// when the application is throttled, and a part of it while it loads and
+    /// nobody sees its frames.
     pub period_ns: u64,
     /// When the ticket was handed out.
     pub issued_ns: u64,
@@ -581,7 +586,8 @@ pub struct SharedLimits {
     pub field_of_view: f32,
     /// Most frames per second, 0 for no limit.
     pub frame_rate_cap: f32,
-    /// Bit 0: motion smoothing.  Bit 1: asynchronous reprojection.
+    /// Bit 0: motion smoothing.  Bit 1: asynchronous reprojection.  Bit 2: motion
+    /// smoothing makes every second picture.
     pub flags: u32,
     /// Strength of fixed foveated rendering, 0 (off) to 1.  The program's
     /// own process does it, see `openvrx_client::foveation`.
@@ -625,6 +631,9 @@ pub const LAYER_UNPREMULTIPLIED: u32 = 2;
 pub const LAYER_HEAD_LOCKED: u32 = 4;
 /// [`Layer::flags`]: the image is stored bottom row first.
 pub const LAYER_FLIPPED: u32 = 8;
+/// [`SharedLimits::flags`]: the compositor lets what moves in a program's
+/// frames move on where it has no new one.
+pub const LIMIT_MOTION_SMOOTHING: u32 = 1;
 /// [`Layer::flags`]: the values are already gamma-encoded although the
 /// texture's format would suggest linear ones.
 pub const LAYER_GAMMA: u32 = 16;
@@ -1065,7 +1074,10 @@ mod mapping {
         CreateFileMappingW, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, VirtualQuery, FILE_MAP_ALL_ACCESS, FILE_MAP_READ,
         MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS, PAGE_READWRITE,
     };
-    use windows_sys::Win32::System::Threading::{CreateEventW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE, SYNCHRONIZATION_SYNCHRONIZE};
+    use windows_sys::Win32::System::Threading::{
+        CreateEventW, CreateWaitableTimerExW, OpenEventW, SetEvent, SetWaitableTimer, WaitForMultipleObjects, WaitForSingleObject,
+        CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, EVENT_MODIFY_STATE, SYNCHRONIZATION_SYNCHRONIZE, TIMER_ALL_ACCESS,
+    };
 
     use super::{AtomicU32, MirrorBlock, RuntimeBlock, SessionBlock, LAYOUT_VERSION, MAGIC};
 
@@ -1293,6 +1305,30 @@ mod mapping {
             let ms = timeout.as_millis().min(u32::MAX as u128 - 1) as u32;
             // SAFETY: the handle is valid until drop.
             unsafe { WaitForSingleObject(self.handle, ms) == WAIT_OBJECT_0 }
+        }
+
+        /// The same for a timeout of a few milliseconds.  Windows ends other waits
+        /// only at the next tick of its clock, which may be 15.6 ms away.
+        pub fn wait_briefly(&self, timeout: Duration) -> bool {
+            // Negative means from now on, in steps of 100 ns.
+            let due = -((timeout.as_nanos() / 100).min(i64::MAX as u128) as i64);
+            // SAFETY: plain Win32 calls; both handles are valid until the timer is
+            // closed, after the wait.
+            unsafe {
+                let timer = CreateWaitableTimerExW(std::ptr::null(), std::ptr::null(), CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+                if timer.is_null() {
+                    // Windows before 2018 has no such timers.
+                    return self.wait(timeout);
+                }
+                let woken = if SetWaitableTimer(timer, &due, 0, None, std::ptr::null(), 0) != 0 {
+                    let ms = timeout.as_millis().min(u32::MAX as u128 - 2) as u32 + 1;
+                    WaitForMultipleObjects(2, [self.handle, timer].as_ptr(), 0, ms) == WAIT_OBJECT_0
+                } else {
+                    self.wait(timeout)
+                };
+                CloseHandle(timer);
+                woken
+            }
         }
 
         /// Its name.
@@ -1560,5 +1596,17 @@ mod tests {
         ours.set();
         assert!(theirs.wait(Duration::from_millis(100)));
         assert!(!theirs.wait(Duration::from_millis(1)));
+        ours.set();
+        assert!(theirs.wait_briefly(Duration::from_millis(10)));
+        // A busy PC may make any of them late, but not most.
+        let mut times: Vec<Duration> = (0..21)
+            .map(|_| {
+                let began = std::time::Instant::now();
+                assert!(!theirs.wait_briefly(Duration::from_millis(5)));
+                began.elapsed()
+            })
+            .collect();
+        times.sort();
+        assert!((Duration::from_micros(4_900)..Duration::from_millis(8)).contains(&times[10]), "{times:?}");
     }
 }

@@ -13,16 +13,20 @@ use openvrx_core::hardware::{DriverMatch, HardwareItem, HardwareKind, HardwareRe
 use openvrx_core::pose::{Pose, TrackingResult};
 use openvrx_core::runtime::RuntimeState;
 use openvrx_core::time::Timestamp;
+use openvrx_ipc::headset_tracker::sample::headset_tracker;
 use openvrx_ipc::server::{ServerHub, Service};
 use openvrx_ipc::session::{AppApi, AppKind};
 use openvrx_ipc::shared::SessionState;
 use openvrx_ipc::switching::{ClosingStep, WaitingStart};
+use openvrx_ipc::tools::{HeadMovement, HeadsetTrackerCalibration, HeadsetTrackerDisagreement, HeadsetTrackerState, HeadsetTrackerStatus, ToolRequest, ToolResponse};
 use openvrx_ipc::status::{ApplicationEntry, ApplicationSource, CompositorStatus, RefreshTiming, SessionSummary};
 use openvrx_ipc::{BenchmarkLine, NativeDriverSummary, ProviderSummary, RuntimeInfo, TimingSample};
 use openvrx_room_setup::RoomSetup;
 use openvrx_sim::HardwareProfile;
 
 const HZ: f64 = 90.0;
+/// How long the calibration of the headset tracker takes, in seconds.
+const CALIBRATION: f32 = 12.0;
 
 /// A runtime that only answers.
 pub struct SampleRuntime {
@@ -47,6 +51,35 @@ struct State {
     launched: Vec<String>,
     /// What waits until the game that runs has quit.
     waiting: Option<WaitingStart>,
+    tracker: HeadsetTrackerStatus,
+    /// The device that is calibrated, and since when.
+    calibrating: Option<(String, Instant)>,
+}
+
+impl State {
+    /// The headset tracker now.  A calibration always succeeds.
+    fn headset_tracker(&mut self) -> HeadsetTrackerStatus {
+        if let Some((serial, since)) = &self.calibrating {
+            let seconds = since.elapsed().as_secs_f32();
+            if seconds < CALIBRATION {
+                let done = (seconds / CALIBRATION * 4.0) as usize;
+                let missing = HeadMovement::ALL.into_iter().skip(done).collect();
+                let state = HeadsetTrackerState::Calibrating { progress: seconds / CALIBRATION, missing, waiting_for: None };
+                return HeadsetTrackerStatus { state, enabled: true, device: Some(serial.clone()), ..self.tracker.clone() };
+            }
+            self.tracker.device = Some(serial.clone());
+            let made = HeadsetTrackerCalibration { headset_system: "sample".into(), error_mm: 1.7, error_degrees: 0.2, made_at: 1_800_000_000 };
+            (self.tracker.calibration, self.tracker.enabled, self.calibrating) = (Some(made), true, None);
+        }
+        let mut status = self.tracker.clone();
+        status.state = match (status.enabled, status.calibration.is_some()) {
+            (false, _) => HeadsetTrackerState::Off,
+            (true, false) => HeadsetTrackerState::NeedsDevice,
+            (true, true) => HeadsetTrackerState::Working,
+        };
+        status.disagreement = (status.state == HeadsetTrackerState::Working).then_some(HeadsetTrackerDisagreement { mm: 2.4, degrees: 0.3 });
+        status
+    }
 }
 
 impl SampleRuntime {
@@ -60,6 +93,8 @@ impl SampleRuntime {
             sessions: if filled { sessions() } else { Vec::new() },
             launched: Vec::new(),
             waiting: None,
+            tracker: if filled { headset_tracker("new") } else { HeadsetTrackerStatus::default() },
+            calibrating: None,
         };
         SampleRuntime { filled, pictures, started: Instant::now(), hub, state: Mutex::new(state), process: 0, ended: tokio::sync::watch::channel(false).0 }
     }
@@ -156,6 +191,8 @@ fn drivers() -> Vec<NativeDriverSummary> {
         interfaces: if loaded { vec!["IServerTrackedDeviceProvider_004".into()] } else { Vec::new() },
         refused: refused.iter().map(|name| (*name).to_owned()).collect(),
         error: error.map(str::to_owned),
+        needs_restart: false,
+        unused: false,
     };
     vec![
         driver("lighthouse", true, true, &["IVRExample_001"], None),
@@ -382,6 +419,31 @@ impl Service for SampleRuntime {
         let event = if visible { RuntimeEvent::DashboardOpened { at } } else { RuntimeEvent::DashboardClosed { at } };
         self.hub.subscribers.publish(event).await;
         Ok(())
+    }
+
+    /// Only the headset tracker.
+    async fn tool(&self, request: ToolRequest) -> Result<Option<ToolResponse>, String> {
+        let mut state = self.state();
+        match request {
+            ToolRequest::HeadsetTracker => {}
+            ToolRequest::CalibrateHeadsetTracker { serial } => {
+                let device = state.tracker.devices.iter().find(|device| device.serial == serial).ok_or(format!("There is no {serial}."))?;
+                if !device.connected {
+                    return Err(format!("{serial} is off. Turn it on first."));
+                }
+                state.calibrating = Some((serial, Instant::now()));
+            }
+            ToolRequest::CancelHeadsetTrackerCalibration => state.calibrating = None,
+            ToolRequest::ForgetHeadsetTrackerCalibration => (state.tracker.calibration, state.tracker.enabled) = (None, false),
+            ToolRequest::UseHeadsetTracker { on, serial } => {
+                let serial = serial.or(state.tracker.device.clone());
+                let is_known = state.tracker.calibration.is_some() && serial == state.tracker.device;
+                state.calibrating = serial.filter(|_| on && !is_known).map(|serial| (serial, Instant::now()));
+                state.tracker.enabled = on;
+            }
+            _ => return Err("the sample has no such tool".into()),
+        }
+        Ok(Some(ToolResponse::HeadsetTracker { status: state.headset_tracker() }))
     }
 
     async fn identify_device(&self, device: u32) -> Result<(), String> {

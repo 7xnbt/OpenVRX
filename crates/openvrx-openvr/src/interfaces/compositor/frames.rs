@@ -17,7 +17,7 @@ use super::timing::{History, Record};
 use super::CompositorError;
 use crate::abi::{In, Out};
 use crate::program::{lock, ApplicationType, Program};
-use crate::textures::{flags, Canvas, Device, Given, Painted, Problem, Slice};
+use crate::textures::{flags, Canvas, Device, Given, Painted, Problem, Slice, PATIENCE};
 use crate::types::{Matrix34, Texture, TextureBounds, TrackedPose, DEVICE_COUNT, NO_DEVICE};
 
 /// How long `WaitGetPoses` takes in a program that isn't shown: it shouldn't
@@ -28,6 +28,10 @@ const SLICE: Duration = Duration::from_millis(20);
 /// A frame is due every few milliseconds, whether or not there is a display.
 /// If none is for this long, the compositor has a problem, and the program
 /// should at least go on.
+///
+/// This is for a program that has started.  One that loads
+/// ([`Session::is_hurried`]) does so a little with every frame, so it never
+/// waits longer than for a refresh.
 const LONGEST_WAIT: Duration = Duration::from_secs(1);
 /// Time between two frames while there is no display.
 const DEFAULT_PERIOD_NS: u64 = 1_000_000_000 / 90;
@@ -76,6 +80,17 @@ impl Moment {
         }
     }
 
+    /// The same, but later than one that lit up at `last_ns`: time never goes back
+    /// for a program that draws.
+    fn after(program: &Program, last_ns: u64) -> Self {
+        let now = Self::now(program);
+        if now.shown_ns > last_ns {
+            return now;
+        }
+        let period_ns = now.next_ns - now.shown_ns;
+        Self::new(program, last_ns + period_ns / 4, period_ns)
+    }
+
     fn time(&self, purpose: Purpose) -> u64 {
         match purpose {
             Purpose::Render => self.shown_ns,
@@ -116,11 +131,24 @@ struct Picture {
     head: Option<Placement>,
 }
 
+/// How many pictures in a row a program that loads may lose without waiting
+/// for a free image: about those of one refresh.  Then it waits, because
+/// nothing else holds it to the speed of its graphics card.
+const MOST_LOST: u32 = 4;
+
 struct Drawing {
+    /// The program has asked for poses, which is how it gets the focus.
+    asked: bool,
+    /// The last ticket.  Its number is 0 if none came in time.
     ticket: FrameTicket,
+    /// The program loads, and gets its tickets faster than the display
+    /// refreshes.
+    hurried: bool,
     /// Where the headset really is when the picture lights up.
     head: Placement,
     canvases: [Canvas; 2],
+    /// Pictures in a row for which no image was free, of each eye.
+    lost: [u32; 2],
     /// `Submit` was called for this eye, whatever came of it.
     submitted: [bool; 2],
     pictures: [Option<Picture>; 2],
@@ -133,9 +161,13 @@ struct Drawing {
 impl Default for Drawing {
     fn default() -> Self {
         Self {
+            asked: false,
             ticket: FrameTicket::default(),
+            // Until the compositor knows better.
+            hurried: true,
             head: Placement::default(),
             canvases: [Canvas::for_frames(), Canvas::for_frames()],
+            lost: [0; 2],
             submitted: [false; 2],
             pictures: [None, None],
             problem: None,
@@ -199,19 +231,27 @@ fn pause(program: &Program, time: Duration) {
     }
 }
 
-/// Wait until the program should begin its next picture.
-fn wait_for_ticket(program: &Program, session: &Session) -> Result<FrameTicket, CompositorError> {
-    let deadline = Instant::now() + LONGEST_WAIT;
+/// The time between two refreshes.
+fn refresh_ns(program: &Program) -> u64 {
+    Some(program.link().block().display.load().refresh_ns).filter(|refresh_ns| *refresh_ns != 0).unwrap_or(DEFAULT_PERIOD_NS)
+}
+
+/// Wait until the program should begin its next picture.  `None` if it loads and
+/// should rather go on without a ticket.
+fn wait_for_ticket(program: &Program, session: &Session) -> Result<Option<FrameTicket>, CompositorError> {
+    let hurried = lock(&program.states.compositor.frames.drawing).hurried;
+    let deadline = Instant::now() + if hurried { Duration::from_nanos(refresh_ns(program)) } else { LONGEST_WAIT };
     loop {
         if program.is_ending() {
             return Err(CompositorError::DO_NOT_HAVE_FOCUS);
         }
-        match session.wait_frame(SLICE) {
+        match session.wait_frame(SLICE.min(deadline.saturating_duration_since(Instant::now()))) {
             Ok(ticket) => {
                 session.begin_frame(ticket.index);
-                return Ok(ticket);
+                return Ok(Some(ticket));
             }
             Err(ClientError::Timeout) if Instant::now() < deadline => {}
+            Err(ClientError::Timeout) if hurried => return Ok(None),
             Err(error) => {
                 tracing::warn!("no frame is due: {error}");
                 return Err(CompositorError::REQUEST_FAILED);
@@ -240,26 +280,29 @@ pub(super) fn wait_get_poses(
         Err(CompositorError::DO_NOT_HAVE_FOCUS)
     } else {
         let wait = || wait_for_ticket(program, &session);
-        // The program may want the compositor to fill in every other picture.
-        if state.every_other.load(Ordering::Acquire) {
-            wait().and_then(|_| wait())
-        } else {
-            wait()
+        match wait() {
+            // The program may want the compositor to fill in every other picture.
+            Ok(Some(ticket)) if state.every_other.load(Ordering::Acquire) && !session.is_hurried(&ticket) => wait(),
+            ticket => ticket,
         }
     };
     let moment = Arc::new(match &ticket {
-        Ok(ticket) => Moment::new(program, ticket.display_time_ns, ticket.period_ns),
+        Ok(Some(ticket)) => Moment::new(program, ticket.display_time_ns, ticket.period_ns),
+        Ok(None) => Moment::after(program, lock(&state.frames.last).as_ref().map_or(0, |last| last.shown_ns)),
         Err(_) => Moment::now(program),
     });
     *lock(&state.frames.last) = Some(Arc::clone(&moment));
     moment.write(program, render, renders, Purpose::Render);
     moment.write(program, game, games, Purpose::Game);
     let ticket = match ticket {
-        Ok(ticket) => ticket,
+        // Nobody has planned this picture, so it has no number.
+        Ok(ticket) => ticket.unwrap_or(FrameTicket { display_time_ns: moment.shown_ns, ..FrameTicket::default() }),
         Err(code) => return code,
     };
     {
         let mut drawing = lock(&state.frames.drawing);
+        drawing.asked = true;
+        drawing.hurried = ticket.index == 0 || session.is_hurried(&ticket);
         drawing.ticket = ticket;
         drawing.head = moment.head();
         drawing.submitted = [false; 2];
@@ -376,8 +419,8 @@ fn hand_in(
         return CompositorError::DO_NOT_HAVE_FOCUS;
     };
     let mut drawing = lock(&state.frames.drawing);
-    if drawing.ticket.index == 0 {
-        // It has never asked for poses, which is how programs get the focus.
+    if !drawing.asked {
+        // That is how programs get the focus.
         return CompositorError::DO_NOT_HAVE_FOCUS;
     }
     if state.suspended.load(Ordering::Acquire) {
@@ -434,10 +477,16 @@ fn picture_of(
     if !is_seen(session) {
         return Ok(None);
     }
-    match drawing.canvases[eye].paint(session, &given, bounds) {
-        Ok(painted) => Ok(Some(Picture { painted, head })),
+    // Nobody misses a picture of a program that loads, but it should go on.
+    let patience = if drawing.hurried && drawing.lost[eye] < MOST_LOST { Duration::ZERO } else { PATIENCE };
+    match drawing.canvases[eye].paint_within(patience, session, &given, bounds) {
+        Ok(painted) => {
+            drawing.lost[eye] = 0;
+            Ok(Some(Picture { painted, head }))
+        }
         // The compositor shows the last picture a little longer.
         Err(Problem::Busy) => {
+            drawing.lost[eye] = drawing.lost[eye].saturating_add(1);
             tracing::debug!(eye, "no image was free");
             Ok(None)
         }

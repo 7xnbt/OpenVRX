@@ -9,8 +9,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::{Color32, TextureOptions};
-use openvrx_assets::tint::{IconArt, IconColors, IconSkin};
+use openvrx_assets::tint::{DeviceIcon, IconArt, IconColors, IconSkin};
 use openvrx_assets::{AssetLibrary, IconRequest, Slot};
+use openvrx_brand::gradient::Rgba8;
 use openvrx_brand::icons;
 use openvrx_brand::theme::{palette, Tone};
 
@@ -31,9 +32,10 @@ pub(super) struct DeviceArt {
     library: Option<Arc<AssetLibrary>>,
     /// Of the library, when the textures were made.
     generation: u64,
-    /// Icons that were read, or that nobody has, and what they are recolored
-    /// to ([`openvrx_assets::tint::Tint::key`]).
-    textures: HashMap<IconRequest, (Option<u64>, Picture)>,
+    /// Icons that were read, or that nobody has, and how they are painted
+    /// ([`openvrx_assets::tint::Coat::key`]), by what is shown and its own
+    /// colors.
+    textures: HashMap<(IconRequest, (Option<Rgba8>, bool)), (u64, Picture)>,
 }
 
 /// How the device icons look, from the app's settings (`ui.toml`).  A value
@@ -57,6 +59,7 @@ fn icon_skin(text: &str) -> IconSkin {
         good.try_into().unwrap_or_default()
     });
     skin.gradient.sanitize();
+    skin.tidy();
     skin
 }
 
@@ -90,8 +93,9 @@ impl DeviceArt {
     }
 
     /// The picture for an icon in these colors, as far as it is known now.
-    /// `role` is the color of the device's role.
-    fn picture(&mut self, ctx: &egui::Context, request: &IconRequest, colors: &IconColors<'_>, role: Color32) -> Picture {
+    /// `role` is the color of the device's role, and `own` what its icon has
+    /// for itself.
+    fn picture(&mut self, ctx: &egui::Context, request: &IconRequest, colors: &IconColors<'_>, role: Color32, own: &DeviceIcon) -> Picture {
         let library = self.library.get_or_insert_with(|| {
             let art = openvrx_assets::source::installed_art(&openvrx_core::logging::runtime_dir(), None);
             Arc::new(AssetLibrary::new(art))
@@ -100,12 +104,14 @@ impl DeviceArt {
             self.generation = library.generation();
             self.textures.clear();
         }
-        let tint = colors.tint(request.state, role);
-        let wanted = tint.as_ref().map(|tint| tint.key());
-        let known = self.textures.get(request);
-        if let Some((_, picture)) = known.filter(|(painted, picture)| *painted == wanted || matches!(picture, Picture::Missing)) {
+        let request = own.request(request.clone());
+        let key = (request, own.paint_key());
+        let request = &key.0;
+        let known = self.textures.get(&key);
+        if let Some((_, picture @ Picture::Missing)) = known {
             return picture.clone();
         }
+        let mut wanted = 0;
         let picture = match library.icon(request, ICON_PIXELS) {
             // Asked again in the next frame.
             Slot::Loading => return known.map_or(Picture::Loading, |(_, old)| old.clone()),
@@ -114,12 +120,17 @@ impl DeviceArt {
                 Picture::Missing
             }
             Slot::Ready(icon) => {
-                let image = IconArt::new(&icon.image).painted(tint.as_ref());
+                let coat = colors.coat(request.state, role, own, icon.own);
+                wanted = coat.key();
+                if let Some((_, picture)) = known.filter(|(painted, _)| *painted == wanted) {
+                    return picture.clone();
+                }
+                let image = IconArt::new(&icon.image).coated(&coat);
                 let texture = ctx.load_texture("device-icon", image, TextureOptions::LINEAR);
                 Picture::Ready { texture, average: Color32::TRANSPARENT }
             }
         };
-        self.textures.insert(request.clone(), (wanted, picture.clone()));
+        self.textures.insert(key, (wanted, picture.clone()));
         picture
     }
 }
@@ -137,7 +148,8 @@ impl App {
         let palette = palette();
         let colors = self.state.icon_colors(&palette);
         for device in &self.state.devices {
-            let picture = self.device_art.picture(ctx, &device.icon, &colors, device.role.color(&palette));
+            let own = self.state.icon_skin.own(device.icon.kind, &device.serial);
+            let picture = self.device_art.picture(ctx, &device.icon, &colors, device.role.color(&palette), &own);
             let changed = match (&picture, self.state.device_icons.get(&device.id)) {
                 (Picture::Ready { texture, .. }, Some(Picture::Ready { texture: old, .. })) => texture.id() != old.id(),
                 (Picture::Missing, Some(Picture::Missing)) | (Picture::Loading, Some(Picture::Loading)) => false,
@@ -201,7 +213,6 @@ impl App {
 mod tests {
     use openvrx_assets::{IconKind, IconState, Rgba, SteamVrInstall};
     use openvrx_brand::color::{Mode, Swatches};
-    use openvrx_brand::gradient::Rgba8;
     use openvrx_brand::theme::Palette;
 
     use super::*;
@@ -231,7 +242,7 @@ mod tests {
     fn wait(art: &mut DeviceArt, ctx: &egui::Context, request: &IconRequest, state: &State, palette: &Palette) -> egui::TextureHandle {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            match art.picture(ctx, request, &state.icon_colors(palette), palette.hmd) {
+            match art.picture(ctx, request, &state.icon_colors(palette), palette.hmd, &DeviceIcon::default()) {
                 Picture::Ready { texture, .. } => return texture,
                 _ if Instant::now() > deadline => panic!("no picture"),
                 _ => std::thread::sleep(Duration::from_millis(5)),
@@ -261,7 +272,7 @@ mod tests {
         let library = Arc::new(AssetLibrary::new(SteamVrInstall::from_locations(Some(folder.clone()), &[])));
         let mut art = DeviceArt { generation: library.generation(), library: Some(library), ..DeviceArt::default() };
         let ctx = egui::Context::default();
-        let request = IconRequest { driver: None, key: None, kind: IconKind::Headset, state: IconState::Ready, named: Vec::new() };
+        let request = IconRequest { driver: None, key: None, kind: IconKind::Headset, state: IconState::Ready, named: Vec::new(), own: None };
         let palette = Palette::new(Swatches::COASTAL, Mode::Dark);
 
         let mut state = State { icon_skin: IconSkin { tint: IconTint::Original, ..IconSkin::default() }, ..State::default() };
@@ -280,6 +291,57 @@ mod tests {
         assert!(painted(&ctx, gradient.id()).is_none(), "painted once");
         let _ = std::fs::remove_dir_all(&folder);
     }
+
+    #[test]
+    fn a_picture_of_the_users_stands_in_for_the_drivers_icon() {
+        let folder = std::env::temp_dir().join(format!("openvrx-dash-own-icon-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let icons = folder.join("resources").join("icons");
+        std::fs::create_dir_all(&icons).unwrap();
+        let png = |color: [u8; 4]| Rgba { width: 8, height: 8, pixels: color.repeat(64) }.to_png().unwrap();
+        std::fs::write(icons.join("headset_status_ready.png"), png([0, 200, 0, 255])).unwrap();
+        let own = folder.join("own.png");
+        std::fs::write(&own, png([200, 40, 90, 255])).unwrap();
+        let text = format!(
+            "[skin.icons]\ntint = \"original\"\n[skin.icons.kinds.headset]\npicture = '{}'\n[skin.icons.kinds.toaster]\nscale = 2.0\n\
+             [skin.icons.devices.LHR-00000002]\npicture = 'C:/gone/picture.png'\n",
+            own.display()
+        );
+        let mut state = State { icon_skin: icon_skin(&text), ..State::default() };
+        assert_eq!(state.icon_skin.kinds.len(), 1, "a kind of a newer version costs only itself");
+        let library = Arc::new(AssetLibrary::new(SteamVrInstall::from_locations(Some(folder.clone()), &[])));
+        let mut art = DeviceArt { generation: library.generation(), library: Some(library), ..DeviceArt::default() };
+        let (ctx, palette) = (egui::Context::default(), Palette::new(Swatches::COASTAL, Mode::Dark));
+        let mut device = crate::sample::devices().remove(0);
+        device.icon = IconRequest { driver: None, key: None, kind: IconKind::Headset, state: IconState::Ready, named: Vec::new(), own: None };
+        let mut other = device.clone();
+        (other.id, other.serial) = (9, "LHR-00000002".into());
+        let ids = [device.id, other.id];
+        state.devices = vec![device, other];
+        let mut shown = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while shown.len() < 2 {
+            assert!(Instant::now() < deadline, "no pictures");
+            shown.clear();
+            for device in &state.devices {
+                let own = state.icon_skin.own(device.icon.kind, &device.serial);
+                if let Picture::Ready { texture, .. } = art.picture(&ctx, &device.icon, &state.icon_colors(&palette), palette.hmd, &own) {
+                    shown.push(texture);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut delta = ctx.tex_manager().write().take_delta();
+        let mut middle = |id| {
+            let index = delta.set.iter().rposition(|(texture, _)| *texture == id).unwrap();
+            let egui::ImageData::Color(image) = delta.set.swap_remove(index).1.image else { panic!() };
+            image.pixels[image.pixels.len() / 2 + image.size[0] / 2]
+        };
+        assert_eq!(middle(shown[0].id()), Color32::from_rgb(200, 40, 90), "device {}", ids[0]);
+        assert_eq!(middle(shown[1].id()), Color32::from_rgb(0, 200, 0), "a picture that is gone: device {} has its driver's", ids[1]);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
     /// Saves pictures of the devices' settings with the icons of the SteamVR
     /// on this PC, to look at them:
     /// `OVX_ICON_PICTURES=<folder> cargo test -p openvrx-dashboard --lib icon_pictures -- --ignored`
@@ -308,13 +370,13 @@ mod tests {
                 let mut art = DeviceArt { generation: library.generation(), library: Some(Arc::new(library)), ..DeviceArt::default() };
                 let palette = palette();
                 for (index, device) in state.devices.iter_mut().enumerate() {
-                    device.icon = IconRequest { driver: Some(drivers[index].into()), key: None, kind: kinds[index], state: states[index], named: Vec::new() };
+                    device.icon = IconRequest { driver: Some(drivers[index].into()), key: None, kind: kinds[index], state: states[index], named: Vec::new(), own: None };
                 }
                 let [width, height] = Panel::Main.pixels();
                 let canvas = Canvas::new(&gpu, width, height).unwrap();
                 for pass in 0..40 {
                     let colors = state.icon_colors(&palette);
-                    let pictures = state.devices.iter().map(|d| (d.id, art.picture(easel.context(), &d.icon, &colors, d.role.color(&palette))));
+                    let pictures = state.devices.iter().map(|d| (d.id, art.picture(easel.context(), &d.icon, &colors, d.role.color(&palette), &DeviceIcon::default())));
                     state.device_icons = pictures.collect();
                     easel.draw(&gpu, &canvas, Panel::Main, 1.0 + f64::from(pass) * 0.1, Vec::new(), &state, &mut Vec::new()).unwrap();
                     std::thread::sleep(Duration::from_millis(20));

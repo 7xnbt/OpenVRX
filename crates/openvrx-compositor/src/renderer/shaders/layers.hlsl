@@ -2,6 +2,8 @@
 // viewer.  The result is always multiplied by its alpha already.
 
 Texture2DArray<float4> picture : register(t0);
+// How far beside a place of a view the image has what belongs there now.
+Texture2D<float2> shift : register(t1);
 SamplerState smooth_sampler : register(s0);
 SamplerState mip_sampler : register(s1);
 
@@ -32,6 +34,7 @@ static const uint HOW_OPAQUE = 1;        // ignore alpha
 static const uint HOW_STRAIGHT = 2;      // not yet multiplied by alpha
 static const uint HOW_ENCODED = 4;       // gamma-encoded, and the view doesn't know
 static const uint HOW_HARD = 8;          // edges meet those of other images
+static const uint HOW_MOVED = 16;        // `shift` counts
 static const float PI = 3.14159265;
 
 float4 decoded(float4 c) {
@@ -108,6 +111,9 @@ float4 view_ps(Full input) : SV_Target {
     float2 dx = ddx(at), dy = ddy(at);
     if (cover <= 0.0) {
         discard;
+    }
+    if (how.x & HOW_MOVED) {
+        at += shift.SampleLevel(smooth_sampler, saturate(at), 0.0);
     }
     float2 span = bounds.zw - bounds.xy;
     return finished(covered(bounds.xy + at * span, dx * span, dy * span), cover);

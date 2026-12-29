@@ -130,17 +130,18 @@ impl Layout {
     }
 }
 
-const VERTEX_PROGRAMS: [(Program, Layout); 7] = [
+const VERTEX_PROGRAMS: [(Program, Layout); 8] = [
     (Program::FullVs, Layout::None),
     (Program::PanelVs, Layout::None),
     (Program::CameraScreenVs, Layout::None),
+    (Program::MovedVs, Layout::None),
     (Program::BoundaryVs, Layout::Boundary),
     (Program::ModelVs, Layout::Model),
     (Program::LensVs, Layout::Lens),
     (Program::HiddenVs, Layout::Hidden),
 ];
 
-const PIXEL_PROGRAMS: [Program; 16] = [
+const PIXEL_PROGRAMS: [Program; 23] = [
     Program::CameraPs,
     Program::CameraScreenPs,
     Program::ViewPs,
@@ -157,6 +158,13 @@ const PIXEL_PROGRAMS: [Program; 16] = [
     Program::CopyPs,
     Program::BlendPs,
     Program::ColorPs,
+    Program::BrightnessPs,
+    Program::PairPs,
+    Program::HalfPs,
+    Program::SearchPs,
+    Program::TrustPs,
+    Program::AgreedPs,
+    Program::MovedPs,
 ];
 
 impl Tools {
@@ -359,6 +367,27 @@ impl Tools {
         unsafe { self.gpu.context.PSSetShaderResources(0, Some(&[Some(image.clone())])) };
     }
 
+    /// Choose three images, or none, so that they can be drawn to.
+    pub fn images(&self, images: [Option<&ID3D11ShaderResourceView>; 3]) {
+        // SAFETY: as in `begin`.
+        unsafe { self.gpu.context.PSSetShaderResources(0, Some(&images.map(|image| image.cloned()))) };
+    }
+
+    /// Choose where the image that [`Self::image`] shows has moved from.
+    pub fn shift(&self, shift: Option<&ID3D11ShaderResourceView>) {
+        // SAFETY: as in `begin`.
+        unsafe { self.gpu.context.PSSetShaderResources(1, Some(&[shift.cloned()])) };
+    }
+
+    /// Choose the second and the third image for vertex programs, or none.
+    pub fn vertex_images(&self, images: [Option<&ID3D11ShaderResourceView>; 2]) {
+        // SAFETY: as in `begin`.
+        unsafe {
+            self.gpu.context.VSSetShaderResources(1, Some(&images.map(|image| image.cloned())));
+            self.gpu.context.VSSetSamplers(0, Some(&[Some(self.smooth.clone())]));
+        }
+    }
+
     /// Stop reading images, so that they can be drawn to.
     pub fn no_image(&self) {
         // SAFETY: as in `begin`.
@@ -380,6 +409,12 @@ impl Tools {
     pub fn draw(&self, count: u32) {
         // SAFETY: as in `begin`.
         unsafe { self.gpu.context.Draw(count, 0) };
+    }
+
+    /// The same for several strips.
+    pub fn draw_rows(&self, count: u32, rows: u32) {
+        // SAFETY: as in `begin`.
+        unsafe { self.gpu.context.DrawInstanced(count, rows, 0, 0) };
     }
 
     /// Draw a mesh.

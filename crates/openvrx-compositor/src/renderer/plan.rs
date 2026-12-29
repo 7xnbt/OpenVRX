@@ -15,11 +15,12 @@ use super::overlays::{self, Overlay};
 use super::paint::boundary::{distance_to_edge, BoundaryMesh};
 use super::paint::models::GpuModel;
 use super::picture::{
-    Backdrop, BoundaryLook, EyeView, Markers, ModelInstance, Picture, Sampled, Surroundings, Walls, MAX_BOUNDARY_DEVICES,
+    Backdrop, BoundaryLook, EyeView, Markers, ModelInstance, Motion, Picture, Sampled, Surroundings, Walls, MAX_BOUNDARY_DEVICES,
 };
+use super::presence::FROZEN_NS;
 use super::sessions::Session;
 use super::settings::{Settings, WallSettings};
-use super::stage::{Stage, FROZEN_NS};
+use super::stage::Stage;
 use crate::api::OverlayLayer;
 
 /// Height of the eyes while no headset has ever reported a pose.
@@ -116,12 +117,11 @@ pub fn eyes_of(geometry: &DisplayGeometry, head: &Placement) -> [EyeView; 2] {
     })
 }
 
-/// The scene application to show: the chosen one, if it has delivered a
-/// frame, and with `fade_on_hang` not too long ago.
-pub fn wanted(sessions: &BTreeMap<u32, Session>, scene: Option<u32>, now_ns: u64, fade_on_hang: bool) -> Option<u32> {
-    let session = sessions.get(&scene?)?;
-    let fresh = !fade_on_hang || now_ns.saturating_sub(session.fresh_ns) < FROZEN_NS;
-    let alive = session.frame.is_some() && fresh;
+/// The scene application to show: the chosen one, if it delivers frames
+/// ([`super::presence`]).
+pub fn wanted(sessions: &mut BTreeMap<u32, Session>, scene: Option<u32>, now_ns: u64, fade_on_hang: bool) -> Option<u32> {
+    let session = sessions.get_mut(&scene?)?;
+    let alive = session.presence.is_here(now_ns, fade_on_hang) && session.frame.is_some();
     (alive && !session.ledger.is_lost()).then_some(session.id())
 }
 
@@ -218,6 +218,11 @@ impl Scenery<'_> {
                 Some(session) => {
                     if let Some(frame) = &session.frame {
                         frame.place(head, cameras, turned(session), &mut picture.world);
+                        if let Some(drawn_for) = frame.moves_on().filter(|_| session.ledger.limits.motion_smoothing) {
+                            let (frame, drawn_ns) = session.frame_is;
+                            let (lights_up_ns, strength) = (self.lights_up_ns, self.settings.smoothing);
+                            picture.motion = Some(Motion { session: session.id(), frame, drawn_ns, drawn_for, lights_up_ns, strength });
+                        }
                     }
                 }
                 None => {

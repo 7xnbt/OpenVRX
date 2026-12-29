@@ -83,6 +83,8 @@ pub(super) fn steamvr(ui: &mut Ui, state: &State, act: &mut Vec<Action>) {
         if let Some(index) = rows.choice(ui, "drivers-several", "Several at once", detail, &["Like SteamVR", "Off", "On"], selected) {
             act.push(configure("drivers-several", options[index], |c, v| c.drivers.several = v));
         }
+        let detail = "Off: a headset you leave unused isn't mentioned";
+        switch!(ui, rows, state, act, "drivers-tell", "Tell me when a headset's driver is off", detail, drivers.tell_when_off);
     });
     if config.drivers.allow_native_drivers {
         drivers(ui, state, act);

@@ -19,10 +19,11 @@ use openvrx_core::device::DeviceClass;
 use openvrx_core::DeviceSnapshot;
 use openvrx_ipc::setting::SettingValue;
 
+use super::personalize::Section;
 use super::{runtime_required, PageCtx};
-use crate::app::Page;
+use crate::app::{AppAction, Page};
 use crate::backend::Command;
-use crate::devicon::{self, DeviceIcons, DevicePicture};
+use crate::devicon::{self, DeviceIcons};
 use crate::model::{device_color, device_icon, device_order, display_name, role_name, tracking_status};
 
 /// Devices page state.
@@ -267,6 +268,16 @@ fn detail(ui: &mut Ui, ctx: &mut PageCtx<'_>, dev: &DeviceSnapshot, slot: usize)
         if openvrx_ipc::turn_off::offered_for(dev.descriptor.class) {
             turn_off(ui, ctx, dev);
         }
+        let serial = &dev.descriptor.serial;
+        if !serial.is_empty() {
+            let change = widgets::setting_row(ui, "Icon", "A picture, color or size of its own", |ui| {
+                ui.add(widgets::Btn::secondary("Change…").icon(icons::IMAGE).small()).clicked()
+            });
+            if change {
+                ctx.actions.push(AppAction::Personalize(Section::Icons));
+                ctx.state.personalize.go_to_icon(serial);
+            }
+        }
     });
 
     // Live stats.
@@ -335,14 +346,8 @@ fn paint_icon(ui: &Ui, ctx: &mut PageCtx<'_>, dev: &DeviceSnapshot, boxed: Rect,
     let icons = ctx.state.devices.icons.get_or_insert_with(|| DeviceIcons::new(ctx.library.clone()));
     // At its height in the bigger of the two boxes, so that one texture
     // serves both: the smaller box shrinks it.
-    let picture = icons.get(ui.ctx(), dev, 44.0, &colors, role);
-    let state = devicon::state_of(dev);
-    let moving = matches!(picture, DevicePicture::Icon(_)) && colors.tint(state, role).is_some_and(|tint| tint.is_moving());
-    if let Some(wait) = colors.repaint_after().filter(|_| moving) {
-        ui.ctx().request_repaint_after(wait);
-    }
-    let shift = devicon::movement(ui, dev, skin, slot as f32, now);
-    picture.paint(ui, boxed.shrink(6.0 * ratio), device_icon(dev), 28.0 * ratio, colors.glyph(state, role), shift);
+    let shown = devicon::Shown { height: 44.0, slot: slot as f32, now, glyph: device_icon(dev), glyph_size: 28.0 * ratio };
+    icons.paint(ui, dev, boxed.shrink(6.0 * ratio), &colors, role, shown);
 }
 
 /// The headset's distance between the lenses, as it reports it: it follows
@@ -834,7 +839,7 @@ mod tests {
         page.model.devices[0].battery = Some(openvrx_core::device::BatteryStatus { level: Some(0.05), charging: false });
         let warning = page.icon(&mut prefs);
         let p = palette();
-        let expected = IconColors::adapted(&p, &prefs.skin.icons, Ground::of(p.tint(p.hmd, 0.16)), None).glyph(IconState::ReadyLow, p.hmd);
+        let expected = IconColors::adapted(&p, &prefs.skin.icons, Ground::of(p.tint(p.hmd, 0.16)), None).glyph(IconState::ReadyLow, p.hmd, &Default::default());
         assert!(warning.iter().all(|pixel| *pixel == expected), "{:?}", warning[0]);
         assert!((0..5).all(|_| page.frame(&mut prefs).is_empty()));
         let _ = std::fs::remove_dir_all(&folder);

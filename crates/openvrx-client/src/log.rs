@@ -20,7 +20,7 @@ pub fn path(identity: &AppIdentity) -> PathBuf {
         .map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_' | ' ' | '.') { c } else { '_' })
         .take(80)
         .collect();
-    openvrx_core::logging::log_dir().join("apps").join(format!("{name}.log"))
+    openvrx_core::logging::app_log_dir().join(format!("{name}.log"))
 }
 
 /// Start logging, once per process.  Without a place to write to there is

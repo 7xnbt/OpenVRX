@@ -56,11 +56,12 @@ impl Skin {
     }
 
     /// `style`, with what suits this window's place rather than its look
-    /// left as it is: how large the icons and the logo are, whose icons they
-    /// are, whether there is a title and whether it stays on top.
+    /// left as it is: how large the icons and the logo are, which devices have
+    /// an icon of their own, whether there is a title and whether it stays on top.
     pub fn restyled(&self, mut style: Skin) -> Skin {
         let IconSkin { size, spacing, blink, .. } = self.icons;
-        style.icons = IconSkin { size, spacing, blink, ..style.icons };
+        let (kinds, devices) = (self.icons.kinds.clone(), self.icons.devices.clone());
+        style.icons = IconSkin { size, spacing, blink, kinds, devices, ..style.icons };
         style.logo.size = self.logo.size;
         Skin { show_title: self.show_title, always_on_top: self.always_on_top, ..style }
     }

@@ -150,7 +150,7 @@ mod tests {
     }
 
     fn frame(size: [u32; 2], shade: u8) -> CameraFrame {
-        CameraFrame { size, rgba: vec![shade; (size[0] * size[1] * 4) as usize], sequence: 1, received_ns: 1, taken_ns: 1, heads: None }
+        CameraFrame { size, rgba: vec![shade; (size[0] * size[1] * 4) as usize], sequence: 1, received_ns: 1, taken_ns: 1, heads: None, distance: None }
     }
 
     #[test]

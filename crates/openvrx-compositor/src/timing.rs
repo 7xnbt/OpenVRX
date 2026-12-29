@@ -225,19 +225,28 @@ impl Recent {
 }
 
 /// When the display's driver was given a picture: the call began and ended at
-/// these times, seen from the refresh the picture was meant for.
+/// these times, seen from the refresh the picture was meant for.  Less than 0
+/// is before it, more than 0 after it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Given {
-    /// Less than 0 before the refresh.
+    /// When the call began.
     pub begun_ns: i64,
-    /// More than 0 after it.
+    /// When it ended.
     pub returned_ns: i64,
+    /// When the driver had said after that which refresh was the last.  The
+    /// picture counts from there, so if that was after the refresh it was meant
+    /// for, it may have been shown in time all the same.
+    pub counted_ns: i64,
 }
 
 /// How early the compositor starts before anything was measured.
 const FIRST_LEAD_NS: u64 = 4_000_000;
 /// Added to the measured times for what varies: waking up, other programs.
 const MARGIN_NS: u64 = 600_000;
+/// The same once it is known that the display's driver wants pictures at least
+/// so long before the refresh: most of the margin was there for that.
+const SURE_MARGIN_NS: u64 = 300_000;
+const SURE_CLOSES_NS: u64 = 1_000_000;
 /// Never start later than this before the refresh.
 const LEAST_LEAD_NS: u64 = 1_200_000;
 /// What one missed refresh adds, and the most they add together.
@@ -256,9 +265,14 @@ const MOST_CLOSES_NS: u64 = 3_000_000;
 /// what is known of the refresh seldom earlier than this before it.
 const AWAKE_NS: i64 = 2_000_000;
 const TOO_SOON_NS: i64 = 200_000;
-/// Refreshes over which it is forgotten that a driver wanted that: a few
-/// minutes.
-const CLOSES_FADES: u64 = 16_384;
+/// One that ended at least this long before it surely didn't wait for it.
+const NOT_WAITED_NS: i64 = 500_000;
+/// Refreshes over which it is forgotten that a driver wanted that: some minutes.
+/// Until it is seen again, pictures get ever closer to being late.
+const CLOSES_FADES: u64 = 32_768;
+/// So many late pictures in a row that a driver kept waiting show that it does
+/// wait after all.
+const SURELY_WAITS: u32 = 4;
 
 /// Refreshes the compositor learns from, about two seconds, and the part of
 /// them that may take longer than it plans for.
@@ -343,6 +357,8 @@ impl Took {
 ///
 /// Some displays' drivers want a picture a while before the refresh.  They
 /// don't say so, but it shows: a picture that they had in time comes too late.
+/// Some of them keep the one who brings it waiting until the refresh, others
+/// just take it and show it at the one after.
 ///
 /// If the card is so busy that the way to the display doesn't fit into a
 /// refresh, starting right after the last one isn't enough: every picture
@@ -361,8 +377,14 @@ pub struct WakeBudget {
     way: Took,
     caution_ns: u64,
     /// The two longest times before a refresh at which the display's driver
-    /// had a picture and still showed it late, longest first.
-    closes_ns: [u64; 2],
+    /// had a picture and still showed it late, longest first: from the end of
+    /// calls that ended before the refresh, and from the beginning of those that
+    /// waited for it.
+    taken_ns: [u64; 2],
+    waited_ns: [u64; 2],
+    /// Calls that waited although the driver had the picture longer before the
+    /// refresh than `taken_ns` says it has to, since one that didn't wait.
+    waited: u32,
     /// A picture was late since the last refresh.
     late: bool,
     /// 1 for each refresh with a late picture while more was needed than a
@@ -387,7 +409,9 @@ impl WakeBudget {
             gpu: Took::new(),
             way: Took::new(),
             caution_ns: 0,
-            closes_ns: [0; 2],
+            taken_ns: [0; 2],
+            waited_ns: [0; 2],
+            waited: 0,
             late: false,
             in_vain: Again::new(),
             most_ns: u64::MAX,
@@ -403,7 +427,7 @@ impl WakeBudget {
         self.cpu.push(ns);
         let fades = if self.way.last.is_empty() { FADES } else { FADES_WHEN_MEASURED };
         self.caution_ns -= self.caution_ns / fades;
-        for ns in &mut self.closes_ns {
+        for ns in self.taken_ns.iter_mut().chain(&mut self.waited_ns) {
             *ns -= ns.div_ceil(CLOSES_FADES);
         }
     }
@@ -433,28 +457,56 @@ impl WakeBudget {
     }
 
     /// A picture came too late for its refresh although the display's driver
-    /// was given it before: in a call that began and ended at these times,
-    /// seen from the refresh.
+    /// was given it before.
     ///
     /// So the driver takes pictures only until some time before a refresh, and
-    /// that is at least as long as it had this one.  Such a call waits for a
-    /// refresh.  One that ends anywhere else was held up by something.
+    /// that is at least as long as it had this one.  Where the call ended before
+    /// the refresh, that is since its end: it is part of the way to the display
+    /// ([`way_took`](Self::way_took)).  Any other call has waited for a refresh,
+    /// and nobody knows since when the driver had the picture, only that it was
+    /// too late when the call began.  A call that ends anywhere else was held up
+    /// by something.
     pub fn refused(&mut self, given: Given, refresh_ns: u64) {
         let returned_ns = given.returned_ns + TOO_SOON_NS;
-        let waited = returned_ns >= 0 && returned_ns % refresh_ns.max(1) as i64 <= AWAKE_NS + TOO_SOON_NS;
-        let before_ns = given.begun_ns.saturating_neg();
-        if before_ns <= 0 || before_ns as u64 > MOST_CLOSES_NS || !waited {
+        let (longest, ns) = if given.returned_ns <= -NOT_WAITED_NS && given.counted_ns < -TOO_SOON_NS {
+            (&mut self.taken_ns, given.returned_ns.unsigned_abs())
+        } else if given.begun_ns < 0 && returned_ns >= 0 && returned_ns % refresh_ns.max(1) as i64 <= AWAKE_NS + TOO_SOON_NS {
+            (&mut self.waited_ns, given.begun_ns.unsigned_abs())
+        } else {
+            return;
+        };
+        if ns > MOST_CLOSES_NS {
             return;
         }
-        let [first, second] = self.closes_ns;
-        let ns = before_ns as u64;
-        self.closes_ns = [first.max(ns), second.max(ns.min(first))];
+        let [first, second] = *longest;
+        *longest = [first.max(ns), second.max(ns.min(first))];
+        if given.returned_ns <= -NOT_WAITED_NS {
+            self.waited = 0;
+        } else if ns > self.taken_ns[1] {
+            self.waited += 1;
+            if self.waited >= SURELY_WAITS {
+                // Those that didn't wait were late by chance.
+                self.taken_ns = [0; 2];
+            }
+        }
     }
 
     /// How long before a refresh the display's driver wants a picture.  What
     /// was seen only once may have been chance.
     pub fn closes_ns(&self) -> u64 {
-        self.closes_ns[1]
+        // A driver that takes late pictures without waiting never waits, so its
+        // calls that ended after a refresh were only slow, unless there are many.
+        match self.taken_ns[1] {
+            0 => self.waited_ns[1],
+            ns => ns,
+        }
+    }
+
+    /// The same with the margin for everything: never more than the usual one
+    /// on top of it, and never less the longer it is.
+    fn closes_with_margin_ns(&self) -> u64 {
+        let closes_ns = self.closes_ns();
+        (closes_ns + MARGIN_NS).min(SURE_CLOSES_NS + SURE_MARGIN_NS).max(closes_ns + SURE_MARGIN_NS)
     }
 
     /// The longest time before a refresh that leaves the pictures one after
@@ -471,7 +523,7 @@ impl WakeBudget {
         // late doubles what the eyes follow.
         let cpu = self.cpu.high.filter(|_| self.cpu.last.len() >= 10)?;
         let card = self.way.high.or(self.gpu.high);
-        Some(cpu + card.unwrap_or(0) + self.closes_ns() + MARGIN_NS)
+        Some(cpu + card.unwrap_or(0) + self.closes_with_margin_ns())
     }
 
     /// Decide whether pictures may start more than one refresh ahead.  Once
@@ -785,7 +837,7 @@ mod tests {
 
     /// A picture that came too late although the driver had it so long before.
     fn given(before_ns: i64, returned_ns: i64) -> Given {
-        Given { begun_ns: -before_ns, returned_ns }
+        Given { begun_ns: -before_ns, returned_ns, counted_ns: returned_ns }
     }
 
     #[test]
@@ -796,8 +848,9 @@ mod tests {
         pass(&mut budget, refresh, SAMPLES, MS);
         let usual = budget.lead_ns(refresh);
         // Given after the refresh, much too early to be refused, in calls that
-        // were held up, and in one that ended before the refresh.
-        for given in [given(-ms, 2 * ms), given(5 * ms, 0), given(ms, 3 * ms), given(ms, 14 * ms), given(1_200_000, -1_100_000)] {
+        // were held up, and in one that ended so shortly before the refresh that
+        // it may have been after it.
+        for given in [given(-ms, 2 * ms), given(5 * ms, 0), given(ms, 3 * ms), given(ms, 14 * ms), given(ms, -300_000)] {
             (0..3).for_each(|_| budget.refused(given, refresh));
             assert_eq!(budget.lead_ns(refresh), usual, "{given:?}");
         }
@@ -806,15 +859,68 @@ mod tests {
         assert_eq!(budget.lead_ns(refresh), usual);
         // The call came back a while after the refresh, or at the next one.
         budget.refused(given(1_200_000, 1_800_000), refresh);
-        assert_eq!(budget.lead_ns(refresh), usual + 1_200_000);
+        let less_margin = MARGIN_NS - SURE_MARGIN_NS;
+        assert_eq!(budget.lead_ns(refresh), usual + 1_200_000 - less_margin);
         budget.refused(given(1_500_000, 11_200_000), refresh);
-        assert_eq!(budget.lead_ns(refresh), usual + 1_500_000);
+        assert_eq!(budget.lead_ns(refresh), usual + 1_500_000 - less_margin);
         assert!(budget.least_ns(refresh) >= 1_500_000 + 1_500_000, "a picture begun later would be refused");
         // It is kept for a while, but not for good.
-        pass(&mut budget, refresh, 2_700, MS);
-        assert!(budget.lead_ns(refresh) > usual + 1_200_000);
+        pass(&mut budget, refresh, 5_400, MS);
+        assert!(budget.lead_ns(refresh) > usual + 1_200_000 - less_margin);
         pass(&mut budget, refresh, 5 * CLOSES_FADES as usize, MS);
         assert!(budget.lead_ns(refresh) < usual + 50_000);
+    }
+
+    #[test]
+    fn a_driver_that_takes_late_pictures_without_waiting_wants_them_since_the_call_ended() {
+        let refresh = 11_111_111;
+        let mut budget = WakeBudget::new(2);
+        pass(&mut budget, refresh, SAMPLES, MS);
+        let usual = budget.lead_ns(refresh);
+        // The driver's count came only after the refresh, so the picture may
+        // have been in time.
+        let unsure = Given { counted_ns: 50_000, ..given(1_600_000, -1_400_000) };
+        (0..3).for_each(|_| budget.refused(unsure, refresh));
+        // No display wants them that early.
+        (0..3).for_each(|_| budget.refused(given(3_500_000, -3_300_000), refresh));
+        // Once may be chance.
+        budget.refused(given(1_700_000, -1_500_000), refresh);
+        assert_eq!((budget.lead_ns(refresh), budget.closes_ns()), (usual, 0));
+        // The time in the call is part of the way already.
+        budget.refused(given(3_500_000, -1_300_000), refresh);
+        assert_eq!(budget.closes_ns(), 1_300_000);
+        assert_eq!(budget.lead_ns(refresh), usual + 1_300_000 - (MARGIN_NS - SURE_MARGIN_NS));
+        // It never waits, so these were only slow.
+        (0..3).for_each(|_| budget.refused(given(2_600_000, 1_100_000), refresh));
+        assert_eq!(budget.closes_ns(), 1_300_000);
+        // Nor does it say anything that a picture came later than it wants them.
+        (0..9).for_each(|_| budget.refused(given(100_000, 100_000), refresh));
+        assert_eq!(budget.closes_ns(), 1_300_000);
+        // Another one that didn't wait, so counting starts again.
+        budget.refused(given(1_400_000, -1_200_000), refresh);
+        (0..3).for_each(|_| budget.refused(given(2_600_000, 1_100_000), refresh));
+        assert_eq!(budget.closes_ns(), 1_300_000);
+        // Too many for chance: it does wait.
+        budget.refused(given(2_600_000, 1_100_000), refresh);
+        assert_eq!(budget.closes_ns(), 2_600_000);
+    }
+
+    #[test]
+    fn a_known_deadline_takes_the_place_of_a_part_of_the_margin() {
+        let margin = |closes_ns| {
+            let budget = WakeBudget { waited_ns: [closes_ns; 2], ..WakeBudget::new(2) };
+            budget.closes_with_margin_ns()
+        };
+        // As it always was where little or nothing is known of one.
+        for closes_ns in [0, 100_000, 300_000, 600_000] {
+            assert_eq!(margin(closes_ns), closes_ns + MARGIN_NS);
+        }
+        for closes_ns in (0..MOST_CLOSES_NS).step_by(50_000) {
+            assert!(margin(closes_ns) <= closes_ns + MARGIN_NS, "pictures are begun earlier than with the whole margin: {closes_ns}");
+            assert!(margin(closes_ns) <= margin(closes_ns + 50_000), "a longer deadline makes them begin later: {closes_ns}");
+        }
+        assert_eq!(margin(SURE_CLOSES_NS), SURE_CLOSES_NS + SURE_MARGIN_NS);
+        assert_eq!(margin(1_500_000), 1_500_000 + SURE_MARGIN_NS);
     }
 
     #[test]

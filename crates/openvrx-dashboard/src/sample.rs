@@ -10,9 +10,11 @@ use openvrx_ipc::protocol::{NativeDriverSummary, ProviderSummary, RuntimeInfo};
 use openvrx_ipc::session::{AppApi, AppKind, DashboardPage, PageOptions};
 use openvrx_ipc::shared::SessionState;
 use openvrx_ipc::status::{ApplicationEntry, ApplicationSource, CompositorStatus, RefreshTiming, SessionSummary};
+use openvrx_ipc::headset_tracker::sample::headset_tracker;
+use openvrx_ipc::switching::Closing;
 use openvrx_room_setup::{HeadsetTracking, RoomSetup, Seen};
 
-use crate::state::{Device, Endpoint, Monitor, Notice, Picture, Role, Room, Sound, Starting, State};
+use crate::state::{Device, Endpoint, Monitor, Notice, Page, Picture, Role, Room, Sound, Starting, State};
 
 /// Applications with all kinds of names; some have no picture, and some
 /// can't be started.
@@ -126,6 +128,7 @@ pub fn devices() -> Vec<Device> {
         id,
         role,
         model: model.into(),
+        serial: format!("LHR-{id:08}"),
         connected: true,
         tracked,
         battery,
@@ -138,6 +141,7 @@ pub fn devices() -> Vec<Device> {
             kind: openvrx_assets::IconKind::Other,
             state: openvrx_assets::IconState::Ready,
             named: Vec::new(),
+            own: None,
         },
     };
     vec![
@@ -202,6 +206,7 @@ pub fn state(ctx: &egui::Context) -> State {
     };
     state.refresh_rates = vec![72, 80, 90, 120, 144];
     state.runtime = Some(runtime());
+    state.headset_tracker = Some(Ok(headset_tracker("working")));
     state.refreshes = refreshes().collect();
     state.desktop.monitors = vec![
         Monitor { device: "1".into(), area: [0, 0, 2560, 1440], primary: true },
@@ -265,6 +270,18 @@ pub fn starting(state: &mut State) {
     if let Some(entry) = state.applications.iter().flatten().nth(2) {
         state.starting = Some(Starting { key: entry.key.clone(), name: entry.name.clone(), since: Instant::now() });
     }
+}
+
+/// The same after the user made the application quit, which still uses VR or
+/// has left it, and has had its time to quit or not.
+pub fn closing(state: &mut State, in_vr: bool, can_end: bool) {
+    let mut session = session();
+    session.state = SessionState::Stopping;
+    let name = state.applications.iter().flatten().find(|e| e.key == session.app_key).map_or(session.name.clone(), |e| e.name.clone());
+    let seconds = if can_end { 12 } else { 3 };
+    state.closing = vec![Closing { pid: session.pid, key: session.app_key.clone(), name, seconds, in_vr, can_end }];
+    state.sessions = if in_vr { vec![session] } else { Vec::new() };
+    state.page = Page::Playing;
 }
 
 /// A message.

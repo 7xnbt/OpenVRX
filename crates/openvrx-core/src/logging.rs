@@ -8,7 +8,17 @@
 //!
 //! Configuration lives next to the logs; the `openvrxctl` tool exposes both.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+/// Most logs of programs that are kept.
+const MOST_APP_LOGS: usize = 40;
+/// Most bytes that all of them may have together.
+const MOST_APP_LOG_BYTES: u64 = 32 * 1024 * 1024;
+/// Logs of programs that weren't written to for longer than this go.
+const OLDEST_APP_LOG: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// Those written to within this time stay, however many there are.
+const RECENT_APP_LOG: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Directory OpenVRX keeps state, logs and config in for the current user.
 pub fn runtime_dir() -> PathBuf {
@@ -33,6 +43,62 @@ pub fn runtime_dir() -> PathBuf {
 /// Sub-directory for logs.
 pub fn log_dir() -> PathBuf {
     runtime_dir().join("logs")
+}
+
+/// Sub-directory for the logs of the programs that use VR.
+pub fn app_log_dir() -> PathBuf {
+    log_dir().join("apps")
+}
+
+/// Remove logs of programs that nobody needs any more from `folder`, which is
+/// [`app_log_dir`]: old ones, and the oldest ones when there are too many.
+/// Returns how many are gone.
+///
+/// Only ordinary files `*.log` directly in the folder are touched.  Links,
+/// folders and whatever was written to in the last 24 hours stay, and so does
+/// everything about which something can't be found out.
+pub fn tidy_app_logs(folder: &Path, now: SystemTime) -> usize {
+    // A link in its place would lead to files that aren't OpenVRX's.
+    if !std::fs::symlink_metadata(folder).is_ok_and(|about| about.is_dir()) {
+        return 0;
+    }
+    let Ok(entries) = std::fs::read_dir(folder) else { return 0 };
+    let about = |path: PathBuf| {
+        if !path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("log")) {
+            return None;
+        }
+        // Asked for each file: Windows' listing of a folder is behind for
+        // files that are being written.
+        let about = std::fs::symlink_metadata(&path).ok().filter(|about| about.is_file())?;
+        Some((about.modified().ok()?, about.len(), path))
+    };
+    let mut logs: Vec<_> = entries.flatten().filter_map(|entry| about(entry.path())).collect();
+    logs.sort_by(|a, b| b.0.cmp(&a.0));
+    let (mut bytes, mut removed) = (0, 0);
+    for (newer, (written, length, path)) in logs.into_iter().enumerate() {
+        bytes += length;
+        // One from the future is there because the clock was changed.
+        let Ok(age) = now.duration_since(written) else { continue };
+        let surplus = age > OLDEST_APP_LOG || newer >= MOST_APP_LOGS || bytes > MOST_APP_LOG_BYTES;
+        if surplus && age > RECENT_APP_LOG && !in_use(&path) && std::fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// Whether a program has the file open: one that has been running for days
+/// may not have written anything for as long.
+pub fn in_use(path: &Path) -> bool {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Fails if anybody else has it open.
+        options.share_mode(0);
+    }
+    options.open(path).is_err()
 }
 
 /// The support report; each new one replaces the last.
@@ -69,12 +135,11 @@ pub fn openxr_runtime_dir() -> PathBuf {
 
 /// Make sure the standard directories exist.
 pub fn ensure_runtime_dirs() -> std::io::Result<()> {
-    std::fs::create_dir_all(runtime_dir())?;
-    std::fs::create_dir_all(log_dir())?;
-    std::fs::create_dir_all(driver_dir())?;
-    std::fs::create_dir_all(openvr_shim_dir())?;
-    std::fs::create_dir_all(openxr_runtime_dir())?;
-    Ok(())
+    create_folders([runtime_dir(), log_dir(), driver_dir(), openvr_shim_dir(), openxr_runtime_dir()])
+}
+
+fn create_folders(folders: impl IntoIterator<Item = PathBuf>) -> std::io::Result<()> {
+    folders.into_iter().try_for_each(std::fs::create_dir_all)
 }
 
 /// File name of the rolling log for the daemon.
@@ -100,7 +165,7 @@ pub fn init_tracing(default_filter: &str) {
 /// a terminal) and to `path` (for the control panel's log viewer and support
 /// bundles).  The previous session's log is kept beside it as
 /// `<name>.previous.log`, so a crash log survives the restart that follows.
-pub fn init_tracing_with_file(default_filter: &str, path: &std::path::Path) -> std::io::Result<()> {
+pub fn init_tracing_with_file(default_filter: &str, path: &Path) -> std::io::Result<()> {
     use tracing_subscriber::layer::SubscriberExt;
     use tracing_subscriber::util::SubscriberInitExt;
 
@@ -187,9 +252,135 @@ mod tests {
         assert!(!host_description().is_empty());
     }
 
+    /// A folder of its own for a test, which goes with it.
+    struct Temp(PathBuf);
+
+    impl Temp {
+        fn new(name: &str) -> Self {
+            let folder = std::env::temp_dir().join(format!("openvrx-logging-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            Self(folder)
+        }
+
+        /// A file that was last written to so many hours before `now`.
+        fn file(&self, name: &str, now: SystemTime, hours: u64, bytes: u64) -> PathBuf {
+            let path = self.0.join(name);
+            let file = std::fs::File::create(&path).unwrap();
+            file.set_len(bytes).unwrap();
+            file.set_modified(now - Duration::from_secs(hours * 60 * 60)).unwrap();
+            path
+        }
+
+        fn names(&self) -> Vec<String> {
+            let mut names: Vec<_> = std::fs::read_dir(&self.0).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+            names.sort();
+            names
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const DAY: u64 = 24;
+
     #[test]
-    fn ensure_dirs_creates_paths() {
-        ensure_runtime_dirs().unwrap();
-        assert!(log_dir().exists());
+    fn missing_folders_are_created() {
+        // Not the real ones: those are the user's.
+        let temp = Temp::new("folders");
+        let folders = ["a", "a/b", "c"].map(|name| temp.0.join(name));
+        create_folders(folders.clone()).unwrap();
+        create_folders(folders.clone()).expect("it doesn't matter that they are there");
+        assert!(folders.iter().all(|folder| folder.is_dir()));
+    }
+
+    #[test]
+    fn only_logs_that_are_old_are_removed() {
+        let temp = Temp::new("old");
+        let now = SystemTime::now();
+        temp.file("a month.log", now, 31 * DAY, 10);
+        temp.file("LOUD.LOG", now, 31 * DAY, 10);
+        temp.file("weeks.log", now, 29 * DAY, 10);
+        temp.file("notes.txt", now, 400 * DAY, 10);
+        temp.file("log", now, 400 * DAY, 10);
+        std::fs::create_dir(temp.0.join("folder.log")).unwrap();
+        temp.file("folder.log/inside.log", now, 400 * DAY, 10);
+        assert_eq!(tidy_app_logs(&temp.0, now), 2);
+        assert_eq!(temp.names(), ["folder.log", "log", "notes.txt", "weeks.log"]);
+        assert!(temp.0.join("folder.log/inside.log").is_file());
+        assert_eq!(tidy_app_logs(&temp.0, now), 0);
+        assert_eq!(tidy_app_logs(&temp.0.join("nothing"), now), 0);
+    }
+
+    #[test]
+    fn the_oldest_logs_go_when_there_are_too_many() {
+        let temp = Temp::new("many");
+        let now = SystemTime::now();
+        for n in 0..45 {
+            temp.file(&format!("{n:02}.log"), now, 2 * DAY + n, 10);
+        }
+        assert_eq!(tidy_app_logs(&temp.0, now), 5);
+        let names = temp.names();
+        assert_eq!((names.len(), names.last().unwrap().as_str()), (40, "39.log"));
+    }
+
+    #[test]
+    fn the_oldest_logs_go_when_they_are_too_large() {
+        let temp = Temp::new("large");
+        let now = SystemTime::now();
+        for n in 1..=4 {
+            temp.file(&format!("{n}.log"), now, n * 2 * DAY, 15 * 1024 * 1024);
+        }
+        assert_eq!(tidy_app_logs(&temp.0, now), 2);
+        assert_eq!(temp.names(), ["1.log", "2.log"]);
+    }
+
+    #[test]
+    fn a_log_of_the_last_day_stays_beyond_every_limit() {
+        let temp = Temp::new("recent");
+        let now = SystemTime::now();
+        for n in 0..45 {
+            temp.file(&format!("{n:02}.log"), now, 23, 1024 * 1024);
+        }
+        temp.file("yesterday.log", now, 25, 10);
+        let future = temp.file("future.log", now, 0, 10);
+        std::fs::File::options().write(true).open(future).unwrap().set_modified(now + Duration::from_secs(60 * 60)).unwrap();
+        assert_eq!(tidy_app_logs(&temp.0, now), 1);
+        assert_eq!(temp.names().len(), 46);
+        assert!(!temp.0.join("yesterday.log").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_log_that_a_program_has_open_stays() {
+        let temp = Temp::new("open");
+        let now = SystemTime::now();
+        let path = temp.file("running.log", now, 40 * DAY, 10);
+        // As the libraries in programs open theirs.
+        let open = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        assert_eq!(tidy_app_logs(&temp.0, now), 0);
+        drop(open);
+        assert_eq!(tidy_app_logs(&temp.0, now), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn links_are_neither_followed_nor_removed() {
+        let (temp, elsewhere) = (Temp::new("links"), Temp::new("elsewhere"));
+        let now = SystemTime::now();
+        let target = elsewhere.file("target.log", now, 400 * DAY, 10);
+        // Every user may create a link to a folder, unlike one to a file.
+        let link = temp.0.join("linked.log");
+        let made = std::process::Command::new("cmd.exe").args(["/c", "mklink", "/J"]).args([&link, &elsewhere.0]).output().unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let to_file = std::os::windows::fs::symlink_file(&target, temp.0.join("file.log")).is_ok();
+        assert_eq!(tidy_app_logs(&temp.0, now), 0);
+        assert_eq!(temp.names().len(), 1 + usize::from(to_file));
+        assert_eq!(tidy_app_logs(&link, now), 0, "the folder itself is a link");
+        assert!(target.is_file());
+        std::fs::remove_dir(&link).unwrap();
     }
 }

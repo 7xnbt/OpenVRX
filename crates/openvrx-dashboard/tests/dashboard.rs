@@ -502,11 +502,78 @@ fn an_application_is_started_and_the_dashboard_makes_way_for_it() {
     wait_until("the list is shown", || bench.seen().marks.iter().any(|(_, m)| m.places.contains_key("app:one")));
     bench.click("app:one");
     wait_until("it is started", || bench.test().asked().started == ["one"]);
-    wait_until("the dashboard tells", || bench.seen().notice.is_some_and(|(title, _)| title == "One"));
     let memory = bench.folder.join("dashboard.toml");
     wait_until("it is remembered", || std::fs::read_to_string(&memory).is_ok_and(|text| text.contains("one")));
     let _game = Program::start("one", AppKind::Scene);
     wait_until("the dashboard closes", || !bench.seen().open);
+    assert_eq!(bench.seen().notice, None, "a game that starts is no news");
+}
+
+/// Whether the first thing is left of the second one.
+fn is_before(bench: &Bench, first: &str, second: &str) -> bool {
+    let marks = bench.seen().marks;
+    let left = |name: &str| marks.iter().find_map(|(_, marks)| marks.places.get(name)).map(|place| place.left());
+    left(first).zip(left(second)).is_some_and(|(first, second)| first < second)
+}
+
+#[test]
+fn a_game_that_was_started_elsewhere_is_first_in_the_library() {
+    let bench = Bench::start();
+    let entries = ["one", "two", "three"].map(|key| application(key, key, None));
+    bench.test().set_library(Ok(entries.into()));
+    // The dashboard is closed all the while.
+    let memory = bench.folder.join("dashboard.toml");
+    let game = Program::start("three", AppKind::Scene);
+    wait_until("it is remembered", || std::fs::read_to_string(&memory).is_ok_and(|text| text.contains("three")));
+    // Neither a tool nor a program that isn't in the library is played.
+    let _tool = Program::start("two", AppKind::Overlay);
+    drop(game);
+    let _stranger = Program::start("stranger", AppKind::Scene);
+    bench.open();
+    bench.find("app:one");
+    assert!(is_before(&bench, "app:three", "app:one") && is_before(&bench, "app:one", "app:two"));
+    let text = std::fs::read_to_string(&memory).unwrap();
+    assert!(!text.contains("two") && !text.contains("stranger"), "{text}");
+}
+
+#[test]
+fn favorites_and_the_order_are_kept_and_home_shows_the_whole_library() {
+    let bench = Bench::start();
+    let entries = ["a", "b", "c", "d", "e", "f"].map(|key| application(key, key, None));
+    bench.test().set_library(Ok(entries.into()));
+    bench.open();
+    let has = |name: &str| bench.seen().marks.iter().any(|(_, marks)| marks.places.contains_key(name));
+    bench.click("star:app:b");
+    wait_until("favorites can be listed", || has("order:favorites"));
+    bench.click("order:favorites");
+    wait_until("only they are listed", || has("all:b") && !has("all:a"));
+    let text = std::fs::read_to_string(bench.folder.join("dashboard.toml")).unwrap();
+    assert!(text.contains("favorites = [\"b\"]") && text.contains("order = \"favorites\""), "{text}");
+    assert!(bench.test().asked().started.is_empty(), "a star starts nothing");
+
+    bench.click("search");
+    bench.click("key:16");
+    wait_until("nothing has a Q", || !has("app:b"));
+    // The keyboard is where the bar was, so the way home is on the rail.
+    bench.click("library");
+    wait_until("all of it is there again", || has("app:a") && has("app:b"));
+    wait_until("the keyboard is gone", || !bench.visible().iter().any(|o| o == "keyboard"));
+}
+
+#[test]
+fn a_game_that_was_asked_to_quit_is_shown_until_it_is_gone() {
+    let bench = Bench::start();
+    let game = Program::start("one", AppKind::Scene);
+    bench.open();
+    bench.click("playing");
+    bench.click("quit");
+    wait_until("the game is asked to quit", || game.session.should_quit());
+    let has = |name: &str| bench.seen().marks.iter().any(|(_, marks)| marks.places.contains_key(name));
+    wait_until("nothing more can be done with it", || !has("quit") && !has("resume"));
+    assert_eq!(bench.seen().page, Page::Playing);
+    assert!(has("playing"), "it still has its place on the bar");
+    drop(game);
+    wait_until("the library is shown", || bench.seen().page == Page::Library && !has("playing"));
 }
 
 #[test]
@@ -554,6 +621,27 @@ fn settings_count_at_once_and_stay() {
     bench.click("size+");
     wait_until("the panel has another size", || (bench.overlay("main").state.width_m - before).abs() > 0.01);
     wait_until("it is saved", || bench.test().config().dashboard.scale != 1.0);
+}
+
+#[test]
+fn the_headset_tracker_is_calibrated_with_the_headset_on() {
+    use openvrx_ipc::tools::ToolRequest;
+    let bench = Bench::start();
+    bench.test().set_headset_tracker(openvrx_ipc::headset_tracker::sample::headset_tracker("new"));
+    // The section is for the advanced settings.
+    std::fs::write(bench.folder.join("ui.toml"), "advanced = true").unwrap();
+    bench.open();
+    bench.click("settings");
+    bench.click("section:7");
+    assert_eq!(bench.seen().page, Page::Settings(Section::Tracking));
+    bench.click("headset-tracker-device:1");
+    bench.click("headset-tracker-on");
+    let turn_on = ToolRequest::UseHeadsetTracker { on: true, serial: Some("LHR-00000002".into()) };
+    wait_until("it is turned on and calibrates itself", || bench.test().asked().headset_tracker == [turn_on.clone()]);
+    // The runtime says that it goes on, and the page follows.
+    bench.click("headset-tracker-cancel");
+    wait_until("it is given up", || bench.test().asked().headset_tracker.last() == Some(&ToolRequest::CancelHeadsetTrackerCalibration));
+    bench.find("headset-tracker-on");
 }
 
 #[test]

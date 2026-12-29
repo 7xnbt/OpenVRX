@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use common::{written, Form, Interface, Library, BACKGROUND, OVERLAY, SCENE, UTILITY};
 use openvrx_compositor::api::CompositorApi;
 use openvrx_compositor::gpu::{AdapterChoice, Gpu};
+use openvrx_compositor::headless::Tickets;
 use openvrx_core::display::HeadsetDisplay;
 use openvrx_ipc::room::SkyLayout;
 use openvrx_ipc::shared::{FrameSubmission, LayerView, SessionState, LAYER_GAMMA, LAYER_PROJECTION};
@@ -534,6 +535,55 @@ fn a_game_can_leave_while_it_waits() {
     }
 }
 
+/// It loads a little with every picture, so a compositor that is late or stuck
+/// must not hold it up.  One that has started waits longer.
+#[test]
+fn a_game_that_loads_never_waits_longer_than_a_refresh() {
+    let library = Library::load();
+    let test = TestRuntime::start();
+    let game = library.start(SCENE).expect("VR");
+    let compositor = game.object(CURRENT);
+    let picture = Painter::new().paint([16, 16], RGBA8, &[&[RED]]);
+    let shown = || {
+        let (mut render, mut later) = (0u32, 0u32);
+        call!(compositor, GetLastPosePredictionIDs(&mut render, &mut later) -> i32);
+        render
+    };
+    let draw = |pictures: usize| -> Vec<Duration> {
+        let turn = |_| {
+            let began = Instant::now();
+            assert_eq!(wait(&compositor), 0);
+            for eye in 0..2 {
+                assert_eq!(submit(&compositor, eye, &picture, WHOLE), 0);
+            }
+            began.elapsed()
+        };
+        let mut times: Vec<Duration> = (0..pictures).map(turn).collect();
+        times.sort();
+        times
+    };
+    test.compositor.set_tickets(Tickets::Hurried);
+    draw(10);
+    test.compositor.set_tickets(Tickets::Missing);
+    let first = shown();
+    let times = draw(40);
+    // Not at once either: the game would only spin.
+    assert!((Duration::from_millis(8)..Duration::from_millis(14)).contains(&times[20]), "{times:?}");
+    let passed = shown().wrapping_sub(first);
+    assert!((30..=120).contains(&passed), "time goes on: {passed} refreshes");
+
+    test.compositor.set_tickets(Tickets::Steady);
+    draw(10);
+    test.compositor.set_tickets(Tickets::Missing);
+    // The last ticket may still be there.
+    std::thread::sleep(Duration::from_millis(30));
+    let began = Instant::now();
+    while wait(&compositor) == 0 {}
+    assert!(began.elapsed() > Duration::from_millis(900), "{:?}", began.elapsed());
+    test.compositor.set_tickets(Tickets::Steady);
+    draw(10);
+}
+
 /// The other game of the next test, in a process of its own.
 #[test]
 #[ignore = "another test starts it"]
@@ -783,7 +833,7 @@ fn programs_ask_a_lot_before_they_draw() {
     let game = library.start(SCENE).expect("VR");
     let compositor = game.object(CURRENT);
     assert!(call!(compositor, IsFullscreen() -> bool));
-    assert!(!call!(compositor, IsMotionSmoothingEnabled() -> bool) && !call!(compositor, IsMotionSmoothingSupported() -> bool));
+    assert!(!call!(compositor, IsMotionSmoothingEnabled() -> bool) && call!(compositor, IsMotionSmoothingSupported() -> bool));
     let mut needs_flush = true;
     let none = std::ptr::null::<c_void>();
     let no_texture = std::ptr::null_mut::<Texture>();

@@ -12,9 +12,11 @@ use egui::{
 };
 
 use crate::elements::{Element, Weight};
+use crate::icon_paint;
 use crate::inputs::{fills_column, paint_focus};
 use crate::metrics;
 use crate::motion::{self, easing};
+use crate::own_icon::IconPlace;
 use crate::styled::{self, Styled};
 use crate::theme::{font, mix, palette, with_alpha, Palette, Tone};
 
@@ -23,6 +25,7 @@ pub use crate::inputs::{control_line, segmented, setting_row, slider, toggle, Sl
 pub use charts::{meter, paint_meter, paint_ring, paint_series, plot, spinner, stat, trim_number, Series};
 
 mod charts;
+pub mod spot;
 
 // ---------------------------------------------------------------------------
 // Containers
@@ -54,7 +57,8 @@ pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> 
 pub fn card_header(ui: &mut Ui, icon: &str, title: &str, subtitle: Option<&str>, right: impl FnOnce(&mut Ui)) {
     let p = palette();
     let (title_style, sub_style, badge) = (styled::of(Element::CardTitle), styled::of(Element::CardSubtitle), styled::of(Element::CardIcon));
-    ui.horizontal(|ui| {
+    let marked = spot::before_card(ui, title);
+    let drawn = ui.horizontal(|ui| {
         if badge.shown() {
             icon_badge(ui, icon, badge.accent(p.accent));
             ui.add_space(2.0);
@@ -72,6 +76,7 @@ pub fn card_header(ui: &mut Ui, icon: &str, title: &str, subtitle: Option<&str>,
             });
         });
     });
+    spot::mark(ui, marked, drawn.response.rect);
 }
 
 /// A rounded square with a tinted background and an icon.
@@ -413,12 +418,19 @@ pub fn swatch(ui: &mut Ui, color: Color32, selected: bool, tooltip: &str) -> Res
 
 /// A sidebar entry, as wide as the sidebar, with a bar on the selected one.
 pub fn nav_item(ui: &mut Ui, icon: &str, label: &str, selected: bool, badge: Option<(&str, Tone)>) -> Response {
-    nav_item_in(ui, &palette(), icon, label, selected, badge)
+    nav_item_in(ui, &palette(), (icon, None), label, selected, badge)
 }
 
 /// A sidebar entry in the colors of `p`, for a sidebar with a background of
-/// its own.
-pub fn nav_item_in(ui: &mut Ui, p: &Palette, icon: &str, label: &str, selected: bool, badge: Option<(&str, Tone)>) -> Response {
+/// its own.  The icon has its place when the user can change it.
+pub fn nav_item_in(
+    ui: &mut Ui,
+    p: &Palette,
+    (icon, place): (&str, Option<IconPlace>),
+    label: &str,
+    selected: bool,
+    badge: Option<(&str, Tone)>,
+) -> Response {
     let s = styled::with(Element::NavItem, p);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), s.height(37.0)), Sense::click());
     resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, selected, label));
@@ -444,7 +456,9 @@ pub fn nav_item_in(ui: &mut Ui, p: &Palette, icon: &str, label: &str, selected: 
         let text = s.text(p.text_strong);
         let icon_c = mix(mix(p.text_dim, p.text, hover), accent, sel);
         let text_c = if s.style.text.is_some() { text } else { mix(mix(p.text_dim, p.text, hover), p.text_strong, sel) };
-        painter.text(pos2(rect.left() + 29.0, rect.center().y), Align2::CENTER_CENTER, icon, font::icon(s.size(18.0).min(rect.height())), icon_c);
+        let own = place.map(icon_paint::of).unwrap_or_default();
+        let button = icon_paint::Button { ink: icon_c, back: p.bg1.blend(fill), lit: hover.max(sel) };
+        icon_paint::paint_as(painter, &own, pos2(rect.left() + 29.0, rect.center().y), icon, s.size(18.0).min(rect.height()), button);
         let size = s.text_size(15.0);
         let label_font = if selected { s.font(Weight::Semibold, size) } else { s.font(Weight::Regular, size) };
         let galley = elided(ui, label, label_font, text_c, rect.width() - 56.0);

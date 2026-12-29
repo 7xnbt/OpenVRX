@@ -7,7 +7,7 @@ use egui::{RichText, Ui};
 use openvrx_brand::icons;
 use openvrx_brand::theme::{font, palette};
 use openvrx_brand::widgets::{self, Btn};
-use openvrx_config::models::{MODEL_OPACITY_RANGE, MODEL_TINT_RANGE};
+use openvrx_config::models::{MODEL_OPACITY_RANGE, MODEL_REFLECTIONS_RANGE, MODEL_TINT_RANGE};
 use openvrx_config::DeviceModelsConfig;
 
 use super::editors;
@@ -50,5 +50,8 @@ fn controls(ui: &mut Ui, models: &mut DeviceModelsConfig) {
     models.tint = hex(tint);
     widgets::setting_row(ui, "Tint strength", "None leaves them as their drivers made them", |ui| {
         ui.add(widgets::slider(&mut models.tint_strength, MODEL_TINT_RANGE).percent())
+    });
+    widgets::setting_row(ui, "Reflections", "How much of the light that falls on them they reflect", |ui| {
+        ui.add(widgets::slider(&mut models.reflections, MODEL_REFLECTIONS_RANGE).percent())
     });
 }

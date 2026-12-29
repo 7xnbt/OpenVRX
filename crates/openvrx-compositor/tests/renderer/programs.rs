@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use glam::{Quat, Vec3};
 use openvrx_compositor::api::CompositorApi;
-use openvrx_config::{OutputChoice, RuntimeConfig};
+use openvrx_config::{MotionSmoothing, OutputChoice, RuntimeConfig};
 use openvrx_core::pose::Pose;
 use openvrx_ipc::session::SwapchainRequest;
 use openvrx_ipc::shared::{FrameSubmission, FrameTicket};
@@ -85,6 +85,17 @@ fn a_program_gets_a_ticket_for_every_refresh_and_none_beyond_its_limit() {
     let hz = rate(&tickets);
     assert!((35.0..45.5).contains(&hz), "{hz} frames per second with a limit of 45");
     assert!(tickets.iter().all(|t| t.period_ns.abs_diff(22_222_222) < 200_000), "{:?}", tickets[0]);
+
+    // Motion smoothing at half the rate is such a limit too, and makes the
+    // pictures in between.
+    config.compositor.frame_rate_cap = 0.0;
+    config.compositor.set_smoothing(MotionSmoothing::HalfRate);
+    room.test.manager.set_config(&config);
+    wait_until("motion smoothing is in force", || program.session.limits().frame_rate_cap == 0.0);
+    run(10);
+    let tickets = run(45);
+    let hz = rate(&tickets);
+    assert!((30.0..45.5).contains(&hz), "{hz} frames per second at half the rate");
 }
 
 #[test]

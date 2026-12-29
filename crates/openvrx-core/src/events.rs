@@ -89,6 +89,8 @@ pub enum RuntimeEvent {
     ShuttingDown,
     /// A driver/provider failed; carries enough text to diagnose the device.
     ProviderError { provider: String, message: String },
+    /// A driver isn't needed now, because its headset isn't connected.
+    ProviderUnused { provider: String, message: String },
     /// Play area boundary crossed by a tracked device (chaperone breach).
     BoundaryCrossed {
         device: DeviceId,

@@ -5,10 +5,12 @@ use openvrx_brand::logo::LogoPose;
 use openvrx_brand::theme::{font, palette, Tone};
 use openvrx_brand::widgets::{self, Btn};
 use openvrx_brand::{icons, metrics};
+use openvrx_config::RuntimeConfig;
 use openvrx_room_setup::{headset_tracking, HeadsetTracking, RoomSetup};
 
 use crate::app::{AppAction, Page, RuntimeView, WindowKind};
 use crate::model::Model;
+use crate::pages::apps::{Elsewhere, ACT_AS_STEAMVR};
 use crate::prefs::Prefs;
 use crate::skin::{self, LogoSkin};
 
@@ -38,7 +40,31 @@ fn step(ui: &mut Ui, n: usize, done: bool, title: &str, body: &str, button: Opti
     });
 }
 
-pub fn show(ui: &mut Ui, model: &Model, prefs: &mut Prefs, view: RuntimeView, now: f64, actions: &mut Vec<AppAction>) {
+/// The step about games: whether it is done, what it says, and its button.
+/// `config` is the running runtime's.
+fn games_step(config: Option<&RuntimeConfig>) -> (bool, String, (&'static str, AppAction)) {
+    let library = "Games in OpenVRX's library start with one click.";
+    let Some(config) = config else {
+        let text = format!("{library} For games started from Steam, OpenVRX has to stand in for SteamVR, which you can turn on.");
+        return (false, text, ("Startup settings", AppAction::Navigate(Page::Startup)));
+    };
+    let elsewhere = Elsewhere::of(&config.compat);
+    let text = format!("{library} {}", elsewhere.text());
+    if elsewhere == Elsewhere::OpenVrx {
+        return (true, text, ("Open the library", AppAction::Navigate(Page::Apps)));
+    }
+    (false, format!("{text} {ACT_AS_STEAMVR}"), ("Act as SteamVR", AppAction::ActAsSteamVr(true)))
+}
+
+pub fn show(
+    ui: &mut Ui,
+    model: &Model,
+    config: Option<&RuntimeConfig>,
+    prefs: &mut Prefs,
+    view: RuntimeView,
+    now: f64,
+    actions: &mut Vec<AppAction>,
+) {
     let p = palette();
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         egui::Frame::new().inner_margin(egui::Margin { left: 26, right: 26, top: 22, bottom: 22 }).show(ui, |ui| {
@@ -91,9 +117,11 @@ pub fn show(ui: &mut Ui, model: &Model, prefs: &mut Prefs, view: RuntimeView, no
                 Some(("Open room setup", AppAction::Open(WindowKind::RoomSetup))),
                 actions,
             );
+            let (done, text, button) = games_step(config.filter(|_| model.connected()));
+            step(ui, 4, done, "Play your games", &text, Some(button), actions);
             step(
                 ui,
-                4,
+                5,
                 false,
                 "Look around",
                 "The VR View shows what the headset shows, or your devices from a spectator \
@@ -103,7 +131,7 @@ pub fn show(ui: &mut Ui, model: &Model, prefs: &mut Prefs, view: RuntimeView, no
             );
             step(
                 ui,
-                5,
+                6,
                 false,
                 "Make it yours",
                 "Change the palette, the status window's background (gradients, moving colors or a \
@@ -127,4 +155,28 @@ pub fn show(ui: &mut Ui, model: &Model, prefs: &mut Prefs, view: RuntimeView, no
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_step_about_games_is_done_once_openvrx_acts_as_steamvr() {
+        let mut config = RuntimeConfig::default();
+        let (done, text, (_, action)) = games_step(Some(&config));
+        assert!(!done && text.contains("have no VR at the moment"), "{text}");
+        assert!(matches!(action, AppAction::ActAsSteamVr(true)));
+        config.compat.keep_steamvr_from_starting = false;
+        let (done, text, (_, action)) = games_step(Some(&config));
+        assert!(!done && text.contains("use SteamVR"), "{text}");
+        assert!(matches!(action, AppAction::ActAsSteamVr(true)));
+        config.compat.act_as_steamvr = true;
+        let (done, text, (_, action)) = games_step(Some(&config));
+        assert!(done && text.contains("use OpenVRX"), "{text}");
+        assert!(matches!(action, AppAction::Navigate(Page::Apps)));
+        // Without a runtime only the Startup page can change it.
+        let (done, _, (_, action)) = games_step(None);
+        assert!(!done && matches!(action, AppAction::Navigate(Page::Startup)));
+    }
 }

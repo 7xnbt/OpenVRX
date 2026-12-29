@@ -14,16 +14,17 @@ fn dashboard_open(runtime: &RuntimeBlock) -> bool {
     runtime.flags.load(std::sync::atomic::Ordering::Acquire) & RUNTIME_DASHBOARD_OPEN != 0
 }
 
-use super::camera::{CameraLayer, Showing};
+use super::camera::{self, CameraLayer, Showing};
 use super::command::Change;
 use super::overlays::Overlay;
 use super::paint::boundary::distance_to_edge;
 use super::paint::models::GpuModel;
 use super::picture::{Picture, Sampled};
 use super::plan::{self, Boundary, Head, Scenery};
+use super::presence::Loading;
 use super::reports::{Note, Reports};
 use super::reveal::Reveal;
-use super::sessions::{Session, Timing};
+use super::sessions::{Doing, Session, Timing};
 use super::settings::Settings;
 use super::stage::Stage;
 use crate::api::CompositorEvent;
@@ -49,6 +50,7 @@ pub struct World {
     sessions: BTreeMap<u32, Session>,
     overlays: Vec<Overlay>,
     scene: Option<u32>,
+    loading: Loading,
     notes: Sender<Note>,
 }
 
@@ -66,6 +68,7 @@ impl World {
             sessions: BTreeMap::new(),
             overlays: Vec::new(),
             scene: None,
+            loading: Loading::default(),
             notes,
         }
     }
@@ -193,7 +196,7 @@ impl World {
     pub fn look(&mut self, now_ns: u64, vsync_ns: u64, refresh_ns: u64) {
         for session in self.sessions.values_mut().filter(|s| !s.ledger.is_lost()) {
             session.watch(now_ns);
-            session.look(vsync_ns, refresh_ns);
+            session.look(now_ns, vsync_ns, refresh_ns);
         }
     }
 
@@ -232,8 +235,12 @@ impl World {
     /// Move on to `now_ns`: worlds appear and disappear, and the world gets
     /// darker behind an open dashboard.
     pub fn advance(&mut self, now_ns: u64, dashboard_open: bool) {
-        let wanted = plan::wanted(&self.sessions, self.scene, now_ns, self.settings.fade_on_hang);
+        let wanted = plan::wanted(&mut self.sessions, self.scene, now_ns, self.settings.fade_on_hang);
         self.stage.advance(now_ns, wanted, if dashboard_open { self.settings.dim } else { 0.0 });
+        let loads = |id: &u32| self.sessions.get(id).is_some_and(|s| !s.ledger.is_lost() && s.presence.is_loading());
+        if let Some(session) = self.loading.follow(self.scene.filter(loads), now_ns) {
+            self.note(Note::Event(CompositorEvent::Loading { session }));
+        }
     }
 
     /// Write down what is seen when the picture lights up.  The head pose is
@@ -264,7 +271,8 @@ impl World {
         let head = scenery.plan(&mut self.sessions, picture);
         self.reveal.follow(picture.boundary.as_mut().map(|(_, look)| look), self.settings.walls.speed, now_ns);
         let showing = Showing { shown: self.camera.is_shown(), dashboard: dashboard_open(runtime), near_edge: self.head_near_edge(&head) };
-        self.camera.place(&self.settings.camera, showing, &head.placement, lights_up_ns, &mut picture.camera);
+        let floor = camera::floor(&runtime.room.load());
+        self.camera.place(&self.settings.camera, showing, &head.placement, floor, lights_up_ns, &mut picture.camera);
         head
     }
 
@@ -293,11 +301,10 @@ impl World {
         }
     }
 
-    /// The scene application in the picture, if it can be seen, whether its
-    /// frame is a new one, and the time it needed for its last one.
-    pub fn shown(&self, now_ns: u64) -> Option<(u32, bool, [u64; 2])> {
+    /// How the scene application in the picture is doing, if it can be seen.
+    pub fn shown(&self, now_ns: u64) -> Option<Doing> {
         let session = self.stage.session().filter(|_| self.stage.weight() > 0.0).and_then(|id| self.sessions.get(&id))?;
-        Some((session.id(), session.fresh_ns == now_ns, session.took_ns))
+        Some(session.doing(now_ns))
     }
 
     /// Report how the programs are doing.

@@ -4,7 +4,9 @@
 //! it was taken.  Drivers that know the moment say it.  For the others it is
 //! an even clock through the arrivals ([`ArrivalClock`]) minus the time a
 //! picture is on its way, which the pictures themselves tell while the head
-//! turns ([`DelayFinder`]).  What was found is kept for the next time
+//! turns.  What that needs goes to a thread that has time for it
+//! ([`Study`](super::study::Study)), and what comes back is used step by step,
+//! so that the room doesn't jump.  What was found is kept for the next time
 //! ([`Learned`]).
 //!
 //! Some drivers file a time that isn't that of taking the picture: Oasis
@@ -16,15 +18,17 @@
 //! headset is enough to see where the time goes.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use glam::Affine3A;
 use openvrx_core::camera::{CameraFeed, CameraFrame, CameraInfo};
 use openvrx_core::pose::Pose;
 use openvrx_core::time::{performance_counter_to_ns, shared_now_ns};
 
 use super::clock::ArrivalClock;
-use super::delay::{DelayFinder, Picture};
+use super::delay::Told as Delay;
+use super::distance::{Ground, Usual};
+use super::study::{Learnt, Lesson, Student, CONTRADICTED};
 
 /// A driver's moment counts if it is at most this long before the picture's
 /// arrival, in nanoseconds.
@@ -35,13 +39,15 @@ const PLAUSIBLE_NS: u64 = 300_000_000;
 const HANDED_OVER_NS: [u64; 2] = [8_000_000, 12_000_000];
 /// So many pictures decide what a driver's moments are.
 const JUDGED: usize = 15;
-/// The pictures are compared with a driver's moments as if they were this
-/// many milliseconds on their way, so that moments that are too early show
-/// just as well.
-const SUPPOSED: f64 = 40.0;
-/// A driver whose moments the pictures contradict by more than this
-/// (milliseconds) isn't believed.
-const CONTRADICTED: f64 = 5.0;
+/// What is used changes by so many milliseconds with every picture.  While the
+/// head turns with a hundred degrees a second that moves the room by a
+/// hundredth of a degree, less than a pixel of any headset.
+const GLIDE: f64 = 0.1;
+/// How much of the past the learning needs: longer than any picture is on its
+/// way, in nanoseconds.
+const PAST_NS: u64 = 150_000_000;
+/// The last picture is compared with the next if it isn't older than this.
+const LAST_NS: u64 = 100_000_000;
 /// A delay that changed by less than this (milliseconds) isn't kept anew.
 const SAME: f64 = 0.5;
 /// How often the log tells how it goes.
@@ -79,6 +85,8 @@ pub(crate) struct Learned {
     pub delay: f64,
     /// From its first row to its last.
     pub readout: f64,
+    /// By how much the delay may be off.
+    pub off: f64,
 }
 
 /// Keeps what was learned about a camera for the next time.
@@ -92,9 +100,26 @@ pub(super) struct Taken {
     came_ns: u64,
 }
 
+/// How a picture is numbered, to see whether any are missing.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(super) struct Numbered {
+    /// By the driver.
+    pub by_driver: Option<i64>,
+    /// By the queue it came through.
+    pub by_queue: Option<u64>,
+    /// How many the driver says it sends a second.
+    pub rate: Option<f32>,
+}
+
 /// For the log: numbers since it was written last.
 #[derive(Default)]
 struct Told {
+    /// When the first of them arrived.
+    first_ns: Option<u64>,
+    /// Pictures that the driver numbered and never sent, and those it sent
+    /// before the last one was taken.
+    never_sent: u64,
+    missed: u64,
     /// Milliseconds each picture came after its even moment.
     late: Vec<f32>,
     /// Milliseconds from a picture's arrival until it could be shown.
@@ -112,9 +137,17 @@ struct Told {
 /// See the module.
 pub(super) struct Timing {
     clock: ArrivalClock,
-    finder: DelayFinder,
-    /// The same with the moments a driver says, while they count.
-    check: DelayFinder,
+    /// The delay and the readout that are used, in milliseconds.
+    used: (f64, f64),
+    /// What the pictures have told by now; until then, what is supposed.
+    delay: Delay,
+    /// By how much the driver's moments are off, once the pictures told that.
+    driver_off: Option<f64>,
+    /// How far away things usually are.
+    usual: Usual,
+    numbered: Numbered,
+    /// Nothing was learned from this stream yet.
+    anew: bool,
     source: Option<Source>,
     filed: Filed,
     /// How long before the arrivals the driver's last moments were, in
@@ -136,8 +169,12 @@ impl Timing {
     pub fn new(supposed: Learned, keep: Option<Keep>) -> Self {
         Self {
             clock: ArrivalClock::default(),
-            finder: DelayFinder::new(supposed.delay, supposed.readout),
-            check: DelayFinder::new(SUPPOSED, 0.0),
+            used: (supposed.delay, supposed.readout),
+            delay: Delay { delay: supposed.delay, readout: supposed.readout, found: false },
+            driver_off: None,
+            usual: Usual::default(),
+            numbered: Numbered::default(),
+            anew: true,
             source: None,
             filed: Filed::Taken,
             before: VecDeque::new(),
@@ -150,11 +187,15 @@ impl Timing {
         }
     }
 
+    /// Who learns about the camera of which this is supposed.
+    pub fn student(supposed: Learned) -> Student {
+        Student::new(supposed.delay, supposed.off, supposed.readout)
+    }
+
     /// The camera starts.  What was learned about it still holds.
     pub fn restart(&mut self) {
         self.clock = ArrivalClock::default();
-        self.finder.interrupted();
-        self.check.interrupted();
+        (self.usual, self.numbered, self.anew) = (Usual::default(), Numbered::default(), true);
         self.before.clear();
         (self.source, self.last_ns, self.told, self.since) = (None, None, Told::default(), Instant::now());
     }
@@ -162,7 +203,9 @@ impl Timing {
     /// When the picture that came at `came_ns` was taken.  `ticks`: what the
     /// driver says about that, as a count of the performance counter.
     pub fn taken(&mut self, came_ns: u64, ticks: Option<i64>) -> Taken {
+        self.glide();
         let gap_ns = came_ns.saturating_sub(self.last_ns.replace(came_ns).unwrap_or(came_ns));
+        self.told.first_ns.get_or_insert(came_ns);
         self.told.longest_gap_ns = self.told.longest_gap_ns.max(gap_ns);
         let said = ticks.filter(|ticks| *ticks > 0).map(performance_counter_to_ns);
         let possible = said.filter(|ns| *ns <= came_ns && came_ns - ns <= PLAUSIBLE_NS);
@@ -181,7 +224,7 @@ impl Timing {
         self.told.late.push((came_ns as f64 - even.unwrap_or(came_ns) as f64) as f32 / 1e6);
         if let Some(ns) = possible.filter(|_| self.filed == Filed::Taken) {
             self.switch(Source::Driver);
-            return Taken { ns, came_ns: ns + (SUPPOSED * 1e6) as u64 };
+            return Taken { ns, came_ns: ns + (super::study::SUPPOSED * 1e6) as u64 };
         }
         self.switch(match (even, handed_over) {
             // One picture that doesn't fit an even clock changes nothing.
@@ -190,7 +233,7 @@ impl Timing {
             (_, Some(_)) => Source::HandOvers,
         });
         let came_ns = even.unwrap_or(came_ns);
-        Taken { ns: came_ns.saturating_sub((self.finder.now().0 * 1e6) as u64), came_ns }
+        Taken { ns: came_ns.saturating_sub((self.used.0 * 1e6) as u64), came_ns }
     }
 
     /// Find out whether a driver's moments are those of taking the pictures.
@@ -206,7 +249,7 @@ impl Timing {
         let now = match self.filed {
             Filed::Taken if usual_ns < HANDED_OVER_NS[0] => Filed::HandedOver,
             // Not on the word of the first: that one may have waited.
-            Filed::HandedOver if usual_ns > HANDED_OVER_NS[1] && sorted.len() == JUDGED && !self.check.found() => Filed::Taken,
+            Filed::HandedOver if usual_ns > HANDED_OVER_NS[1] && sorted.len() == JUDGED && self.driver_off.is_none() => Filed::Taken,
             same => same,
         };
         if now != self.filed {
@@ -220,26 +263,61 @@ impl Timing {
         }
     }
 
-    /// The pictures tell the delay from the driver's moments: whether these
-    /// are right.
-    fn compare(&mut self) {
-        let off = self.check.now().0 - SUPPOSED;
-        if !self.check.found() || off.abs() <= CONTRADICTED {
-            return;
+    /// Another picture came: what is used comes closer to what is known.
+    fn glide(&mut self) {
+        let towards = |now: f64, wanted: f64| now + (wanted - now).clamp(-GLIDE, GLIDE);
+        self.used = (towards(self.used.0, self.delay.delay), towards(self.used.1, self.delay.readout));
+    }
+
+    /// Which picture it is of all.  Says how many are missing before it.
+    pub fn numbered(&mut self, now: Numbered) {
+        let last = std::mem::replace(&mut self.numbered, now);
+        // A number that starts over, or jumps far, says nothing.
+        let between = |last: u64, now: u64| now.checked_sub(last + 1).filter(|between| *between < 1000).unwrap_or(0);
+        let by_driver = |of: Numbered| of.by_driver.and_then(|number| u64::try_from(number).ok());
+        let missed = last.by_queue.zip(now.by_queue).map_or(0, |(last, now)| between(last, now));
+        let missing = by_driver(last).zip(by_driver(now)).map_or(0, |(last, now)| between(last, now));
+        self.told.missed += missed;
+        self.told.never_sent += missing.saturating_sub(missed);
+    }
+
+    /// How far away what the cameras see usually is, in metres, for a picture
+    /// that came at this time.
+    pub fn distance(&mut self, came_ns: u64) -> Option<f32> {
+        self.usual.at(came_ns)
+    }
+
+    /// What was learned.
+    pub fn learnt(&mut self, learnt: &Learnt) {
+        self.told.learned.push(learnt.took_ms);
+        if let Some(near) = learnt.near {
+            self.usual.answered(near);
         }
-        tracing::warn!(off_ms = off, "the pictures contradict what the driver says about when they were taken; what they tell counts");
-        if off > 0.0 {
-            // The moments are even, only late.
-            self.filed = Filed::HandedOver;
-            self.finder = DelayFinder::new(off, 0.0);
-        } else {
-            self.filed = Filed::Nonsense;
+        if learnt.told.found && !self.delay.found {
+            tracing::info!(delay_ms = learnt.told.delay, "the pictures tell how long they are on their way; the delay follows that from now on");
+        }
+        self.delay = learnt.told;
+        let first = self.driver_off.is_none();
+        self.driver_off = learnt.driver_off;
+        let Some(off) = learnt.driver_off.filter(|_| self.filed == Filed::Taken) else { return };
+        if off.abs() > CONTRADICTED {
+            tracing::warn!(off_ms = off, "the pictures contradict what the driver says about when they were taken; what they tell counts");
+            // Moments that are only late are even all the same.
+            if off > 0.0 {
+                self.filed = Filed::HandedOver;
+                // By so much, and there is no way to it that was better.
+                self.used.0 = self.delay.delay;
+            } else {
+                self.filed = Filed::Nonsense;
+            }
+        } else if first {
+            tracing::info!(off_ms = off, "the pictures agree with what the driver says about when they were taken");
         }
     }
 
     fn switch(&mut self, source: Source) {
         if self.source.replace(source) != Some(source) {
-            let (delay_ms, found) = (self.finder.now().0, self.finder.found());
+            let (delay_ms, found) = (self.used.0, self.delay.found);
             match source {
                 Source::Driver => tracing::info!("the driver says when the camera's pictures were taken"),
                 Source::HandOvers => tracing::info!(delay_ms, found, "the camera's pictures are timed by when the driver handed them over"),
@@ -252,7 +330,7 @@ impl Timing {
     /// Where the head was at the first and the last row of a picture.
     pub fn heads(&mut self, taken: Taken, feed: &CameraFeed) -> Option<[Pose; 2]> {
         // The driver's moment comes without a word about the rows.
-        let readout = if self.source == Some(Source::Driver) { 0.0 } else { self.finder.now().1 };
+        let readout = if self.source == Some(Source::Driver) { 0.0 } else { self.used.1 };
         let half = (readout * 0.5e6) as i64;
         let heads = [-half, half].map(|early| feed.head_at(taken.ns.saturating_add_signed(early)));
         let heads = heads[0].zip(heads[1]).map(|(first, last)| [first, last]);
@@ -260,33 +338,28 @@ impl Timing {
         heads
     }
 
-    /// Learn from a picture that is already on its way to the user.
-    pub fn learn(&mut self, taken: Taken, frame: &CameraFrame, info: &CameraInfo, feed: &CameraFeed) {
-        let start_ns = shared_now_ns();
-        self.told.prepared.push(start_ns.saturating_sub(frame.received_ns) as f32 / 1e6);
-        // One camera tells it for both: they are in the same picture.
-        let Some(lens) = info.lens[0] else { return };
-        let to_head = info.to_head[0].unwrap_or(Affine3A::IDENTITY);
-        let by_driver = self.source == Some(Source::Driver);
-        let finder = if by_driver { &mut self.check } else { &mut self.finder };
-        let found = finder.found();
-        let picture =
-            Picture { size: frame.size, rgba: &frame.rgba, part: info.layout.part(0), lens, to_head, came_ns: taken.came_ns };
-        finder.look(&picture, |at_ns| feed.head_at(at_ns));
-        self.told.learned.push(shared_now_ns().saturating_sub(start_ns) as f32 / 1e6);
-        if by_driver {
-            self.compare();
-        } else if !found && self.finder.found() {
-            tracing::info!("the pictures tell how long they are on their way; the delay follows that from now on");
+    /// What there is to learn from a picture that is already on its way to
+    /// the user.
+    pub fn lesson(&mut self, taken: Taken, frame: &Arc<CameraFrame>, info: &CameraInfo, feed: &CameraFeed) -> Lesson {
+        self.told.prepared.push(shared_now_ns().saturating_sub(frame.received_ns) as f32 / 1e6);
+        Lesson {
+            frame: Arc::clone(frame),
+            info: info.clone(),
+            came_ns: taken.came_ns,
+            by_driver: self.source == Some(Source::Driver),
+            anew: std::mem::take(&mut self.anew),
+            gap: false,
+            ground: frame.heads.zip(feed.floor()).and_then(|([_, head], floor)| Ground::seen_by(&head, floor)),
+            path: feed.head_between(taken.came_ns.saturating_sub(LAST_NS + PAST_NS), taken.came_ns),
         }
     }
 
     /// Keep what the pictures told, if that is new.
     fn keep(&mut self) {
-        let (delay, readout) = self.finder.now();
+        let Delay { delay, readout, found } = self.delay;
         let new = |kept: Learned| (kept.delay - delay).abs() > SAME || (kept.readout - readout).abs() > SAME;
-        if let Some(keep) = self.keep.as_ref().filter(|_| self.finder.found() && self.kept.is_none_or(new)) {
-            let learned = Learned { delay, readout };
+        if let Some(keep) = self.keep.as_ref().filter(|_| found && self.kept.is_none_or(new)) {
+            let learned = Learned { delay, readout, off: 0.0 };
             keep(learned);
             self.kept = Some(learned);
         }
@@ -310,10 +383,17 @@ impl Timing {
         if pictures == 0 {
             return;
         }
-        let (delay_ms, readout_ms) = self.finder.now();
+        let (delay_ms, readout_ms) = self.used;
+        // From the first arrival to the last there is one less than pictures.
+        let took_ns = self.last_ns.zip(told.first_ns).map_or(0, |(last, first)| last.saturating_sub(first));
+        let a_second = (took_ns > 0).then(|| (pictures - 1) as f64 * 1e9 / took_ns as f64);
         let period_ms = self.clock.rhythm().map(|(period, _)| period / 1e6);
         tracing::info!(
             pictures,
+            a_second,
+            the_driver_says = ?self.numbered.rate,
+            never_sent = told.never_sent,
+            missed = told.missed,
             shown = to_light.len(),
             moments_from = ?self.source,
             period_ms,
@@ -322,9 +402,11 @@ impl Timing {
             as_they_came = told.uneven,
             arrivals_late_ms = %spread(&mut told.late),
             delay_ms,
-            delay_found = self.finder.found(),
+            delay_told = self.delay.delay,
+            delay_found = self.delay.found,
             readout_ms,
-            driver_off_ms = self.check.found().then(|| self.check.now().0 - SUPPOSED),
+            driver_off_ms = ?self.driver_off,
+            distance_m = ?self.usual.now(),
             prepared_ms = %spread(&mut told.prepared),
             learning_ms = %spread(&mut told.learned),
             taken_to_light_ms = %spread(&mut to_light),
@@ -348,10 +430,12 @@ fn spread(values: &mut [f32]) -> String {
 mod tests {
     use std::f32::consts::TAU;
 
-    use glam::{Quat, Vec3};
+    use glam::{Affine3A, Quat, Vec3};
     use openvrx_core::camera::{Bend, FrameLayout, Lens, StreamRequest};
 
     use super::super::clock::tests::Dice;
+    use super::super::room::{Head, Pair, Room};
+    use super::super::study::GUESSED_OFF;
     use super::*;
 
     const S: u64 = 1_000_000_000;
@@ -464,8 +548,8 @@ mod tests {
         before: Vec<f32>,
         delay: f64,
         readout: f64,
-        /// The readout that was used for each picture.
-        readouts: Vec<f64>,
+        /// The delay and the readout that were used for each picture.
+        used: Vec<(f64, f64)>,
         kept: Vec<Learned>,
     }
 
@@ -481,8 +565,10 @@ mod tests {
         feed.set_shown(true);
         let (sender, kept) = std::sync::mpsc::channel();
         let keep: Keep = Box::new(move |learned| sender.send(learned).unwrap());
-        let (mut timing, mut dice) = (Timing::new(Learned { delay: start, readout: 0.0 }, Some(keep)), Dice(11));
-        let (mut now, mut before, mut readouts) = (Vec::new(), Vec::new(), Vec::new());
+        let supposed = Learned { delay: start, readout: 0.0, off: GUESSED_OFF };
+        let (mut timing, mut dice) = (Timing::new(supposed, Some(keep)), Dice(11));
+        let mut student = Timing::student(supposed);
+        let (mut now, mut before, mut used) = (Vec::new(), Vec::new(), Vec::new());
         let mut reported = START;
         for n in 0..seconds * 60 {
             // Some are left out, as `lighthouse` does.
@@ -500,9 +586,10 @@ mod tests {
             let said = files(taken_ns, came_ns).map(|ns| (ns / 100) as i64);
             let taken = timing.taken(came_ns, said);
             let heads = timing.heads(taken, &feed);
-            let frame = CameraFrame { size: camera.size, rgba, sequence: n as u32, received_ns: came_ns, taken_ns: taken.ns, heads };
-            timing.learn(taken, &frame, &camera.info, &feed);
-            readouts.push(timing.finder.now().1);
+            let frame = CameraFrame { size: camera.size, rgba, sequence: n as u32, received_ns: came_ns, taken_ns: taken.ns, heads, distance: None };
+            let lesson = timing.lesson(taken, &Arc::new(frame), &camera.info, &feed);
+            timing.learnt(&student.learn(&lesson));
+            used.push(timing.used);
             let heads = heads.expect("the head's poses are known");
             let rows = [0.0, 1.0].map(|row| head(camera.row_ns(taken_ns, row)));
             let off = |shown: [Quat; 2]| {
@@ -520,8 +607,8 @@ mod tests {
         }
         println!("learning from a picture takes {} ms", spread(&mut timing.told.learned));
         timing.report(&feed);
-        let (delay, readout) = timing.finder.now();
-        Seen { now, before, delay, readout, readouts, kept: kept.try_iter().collect() }
+        let (delay, readout) = timing.used;
+        Seen { now, before, delay, readout, used, kept: kept.try_iter().collect() }
     }
 
     /// Degrees between two turns, also where a cosine is too coarse.
@@ -546,7 +633,7 @@ mod tests {
         assert!(before.0 > 0.5, "the test is a hard one: {before:?}");
         assert!(now.1 < 0.1 && now.0 < 0.05, "{now:?}");
         // The next time it begins with that.
-        assert_eq!(seen.kept, [Learned { delay: seen.delay, readout: 0.0 }]);
+        assert_eq!(seen.kept, [Learned { delay: seen.delay, readout: 0.0, off: 0.0 }]);
     }
 
     #[test]
@@ -556,6 +643,8 @@ mod tests {
         println!("degrees off, average and 95 %: {now:?}; delay {:.2} ms, readout {:.2} ms", seen.delay, seen.readout);
         assert!(now.1 < 0.1 && now.0 < 0.05, "{now:?}");
     }
+
+    const GUESSED: Learned = Learned { delay: 30.0, readout: 0.0, off: GUESSED_OFF };
 
     /// Whether this PC counts as the made-up numbers do.
     fn counts_as_usual() -> bool {
@@ -597,8 +686,8 @@ mod tests {
     fn a_short_readout_does_not_make_the_picture_s_edges_tremble() {
         for readout in [3.0, 4.0] {
             let seen = film(&Camera::new(readout), 43.0, 43.0, 25, |_, _| None);
-            let switched = seen.readouts.windows(2).filter(|pair| (pair[0] == 0.0) != (pair[1] == 0.0)).count();
-            let most = seen.readouts.windows(2).map(|pair| (pair[0] - pair[1]).abs()).fold(0.0, f64::max);
+            let switched = seen.used.windows(2).filter(|pair| (pair[0].1 == 0.0) != (pair[1].1 == 0.0)).count();
+            let most = seen.used.windows(2).map(|pair| (pair[0].1 - pair[1].1).abs()).fold(0.0, f64::max);
             println!("readout {readout} ms: used {:.2} ms in the end, switched {switched} times, {most:.2} ms at once", seen.readout);
             assert!(switched <= 2 && most < 0.3, "{readout} ms: {switched} times, {most} ms at once");
         }
@@ -613,11 +702,103 @@ mod tests {
         assert!(numbers(&seen.now).1 < 0.01, "{:?}", numbers(&seen.now));
         assert_eq!((seen.delay, seen.kept.len()), (30.0, 0), "nothing is learned");
         // A moment after the arrival, or long before it, can't be.
-        let mut timing = Timing::new(Learned { delay: 30.0, readout: 0.0 }, None);
+        let mut timing = Timing::new(GUESSED, None);
         let came_ns = 50 * S;
         for ticks in [510_000_000, 400_000_000, 0, -5] {
             assert_eq!(timing.taken(came_ns, Some(ticks)).ns, came_ns - 30_000_000, "{ticks}");
         }
+    }
+
+    /// Somebody looks around in a room with two cameras that are like those of
+    /// Windows Mixed Reality headsets: 30 pictures a second, 20 ms on their
+    /// way, of which the driver files only when it handed them over.  Returns
+    /// the delay and the distance that were used for each picture.
+    fn two_cameras(seed: u64, supposed: Learned, seconds: u64) -> Vec<(f64, Option<f32>)> {
+        let feed = CameraFeed::default();
+        feed.set_allowed(true, StreamRequest::default());
+        feed.set_shown(true);
+        let (pair, head, mut dice) = (Pair::new(8, 1), Head::new(seed, 0.6), Dice(seed + 50));
+        let room = Room { smooth: true, ..Room::new() };
+        let (mut timing, mut student) = (Timing::new(supposed, None), Timing::student(supposed));
+        student.looks_ns = 9 * S;
+        let mut reported = START;
+        (0..seconds * 30)
+            .map(|n| {
+                let taken_ns = START + S + n * 33_290_000;
+                let came_ns = taken_ns + 20_000_000 + (dice.roll() * 0.8e6) as u64;
+                while reported < came_ns {
+                    feed.head_moved(reported, &head.pose(reported));
+                    reported += 2_000_000;
+                }
+                let rgba = pair.film(&room, &head.pose(taken_ns), &mut dice);
+                let taken = timing.taken(came_ns, Some(((came_ns - 640_000) / 100) as i64));
+                let distance = timing.distance(came_ns);
+                let frame = CameraFrame { size: pair.size, rgba, sequence: n as u32, received_ns: came_ns, taken_ns: taken.ns, heads: None, distance };
+                let lesson = timing.lesson(taken, &Arc::new(frame), &pair.info, &feed);
+                timing.learnt(&student.learn(&lesson));
+                (timing.used.0, distance)
+            })
+            .collect()
+    }
+
+    /// The same for some who look around differently.
+    fn several(supposed: Learned, seconds: u64) -> Vec<Vec<(f64, Option<f32>)>> {
+        std::thread::scope(|scope| {
+            let all: Vec<_> = (1..=2).map(|seed| scope.spawn(move || two_cameras(seed, supposed, seconds))).collect();
+            all.into_iter().map(|one| one.join().unwrap()).collect()
+        })
+    }
+
+    /// From the middle of taking a picture to its even hand-over.
+    const REALLY: f64 = 20.0 + 0.4 - 0.64;
+
+    #[test]
+    fn the_delay_of_two_cameras_is_found_and_stays_without_a_jump() {
+        if !counts_as_usual() {
+            return;
+        }
+        for used in several(GUESSED, 32) {
+            let settled = &used[used.len() * 3 / 4..];
+            let (low, high) = settled.iter().fold((f64::MAX, f64::MIN), |(low, high), (delay, _)| (low.min(*delay), high.max(*delay)));
+            let most = used.windows(2).map(|pair| (pair[0].0 - pair[1].0).abs()).fold(0.0, f64::max);
+            let distance = used[used.len() - 1].1;
+            println!("really {REALLY:.2} ms, used {low:.2} to {high:.2} ms in the last quarter, {most:.3} ms at once; {distance:?} m");
+            assert!((low - REALLY).abs() < 1.5 && (high - REALLY).abs() < 1.5, "{low} to {high}");
+            assert!(most <= GLIDE + 1e-9, "{most}");
+            assert!(distance.is_some_and(|metres| (1.7..3.2).contains(&metres)), "{distance:?}");
+        }
+    }
+
+    #[test]
+    fn a_delay_that_was_remembered_is_right_from_the_first_picture_and_a_wrong_one_not_for_long() {
+        if !counts_as_usual() {
+            return;
+        }
+        for used in several(Learned { delay: REALLY, readout: 0.0, off: 2.0 }, 12) {
+            let most = used.iter().map(|(delay, _)| (delay - REALLY).abs()).fold(0.0, f64::max);
+            println!("remembered: at most {most:.2} ms off");
+            assert!(most < 1.5, "{most}");
+        }
+        for used in several(Learned { delay: REALLY + 10.0, readout: 0.0, off: 2.0 }, 32) {
+            let off = (used[used.len() - 1].0 - REALLY).abs();
+            println!("remembered wrongly: {off:.2} ms off in the end");
+            assert!(off < 2.0, "{off}");
+        }
+    }
+
+    #[test]
+    fn missing_pictures_are_counted_once_and_blamed_on_who_lost_them() {
+        let mut timing = Timing::new(GUESSED, None);
+        // The driver leaves out two, and one came too soon after another.
+        for (by_driver, by_queue) in [(7, 1), (8, 2), (11, 3), (12, 4), (14, 6), (15, 7)] {
+            timing.numbered(Numbered { by_driver: Some(by_driver), by_queue: Some(by_queue), rate: Some(30.0) });
+        }
+        assert_eq!((timing.told.never_sent, timing.told.missed), (2, 1));
+        // Numbers that start over, or none at all.
+        timing.numbered(Numbered { by_driver: Some(0), by_queue: Some(1), rate: None });
+        timing.numbered(Numbered::default());
+        timing.numbered(Numbered { by_driver: Some(-5), by_queue: None, rate: None });
+        assert_eq!((timing.told.never_sent, timing.told.missed), (2, 1));
     }
 
     #[test]
@@ -628,7 +809,8 @@ mod tests {
         let camera = Camera::new(0.0);
         let mut dice = Dice(5);
         for turning in [false, true] {
-            let mut timing = Timing::new(Learned { delay: 30.0, readout: 0.0 }, None);
+            let mut timing = Timing::new(GUESSED, None);
+            let mut student = Timing::student(GUESSED);
             for n in 0..300u64 {
                 let came_ns = START + S + n * 20_000_000;
                 for step in 0..20 {
@@ -638,10 +820,11 @@ mod tests {
                 let rgba = (0..136 * 100).flat_map(|_| [120, 120 + (dice.roll() * 8.0) as u8, 120, 255]).collect();
                 let taken = timing.taken(came_ns, None);
                 let frame =
-                    CameraFrame { size: camera.size, rgba, sequence: 0, received_ns: came_ns, taken_ns: taken.ns, heads: None };
-                timing.learn(taken, &frame, &camera.info, &feed);
+                    CameraFrame { size: camera.size, rgba, sequence: 0, received_ns: came_ns, taken_ns: taken.ns, heads: None, distance: None };
+                let lesson = timing.lesson(taken, &Arc::new(frame), &camera.info, &feed);
+                timing.learnt(&student.learn(&lesson));
             }
-            assert_eq!((timing.finder.now(), timing.finder.found()), ((30.0, 0.0), false), "turning {turning}");
+            assert_eq!((timing.used, timing.delay.found), ((30.0, 0.0), false), "turning {turning}");
         }
     }
 }

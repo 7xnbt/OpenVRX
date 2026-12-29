@@ -23,11 +23,16 @@ impl SessionManager {
         let what = request_name(&request);
         // Programs ask these again and again until there is something.
         let is_search = matches!(request, AppRequest::FindOverlay { .. } | AppRequest::GetOverlay { .. });
+        let placed = overlay_of_dashboard(client, &request);
         match self.answer(client, request) {
             Ok(response) => response,
             Err(error) => {
                 if is_search {
                     tracing::trace!(client = client.connection, app = client.app_key, request = what, %error, "nothing was found");
+                } else if placed.is_some_and(|overlay| self.is_gone(overlay)) {
+                    // Its program may take a page away at any moment, and the
+                    // dashboard hears of it a frame later.  Nothing is wrong.
+                    tracing::debug!(client = client.connection, app = client.app_key, request = what, %error, "an overlay was gone already");
                 } else {
                     tracing::warn!(client = client.connection, app = client.app_key, request = what, %error, "a program's request was refused");
                 }
@@ -279,6 +284,16 @@ impl SessionManager {
             Err(refuse(AppErrorCode::NotFound, format!("device {index} cannot vibrate")))
         }
     }
+}
+
+/// The overlay that the dashboard shows, hides or passes the pointer on to
+/// with a request.
+fn overlay_of_dashboard(client: &ClientIdentity, request: &AppRequest) -> Option<u32> {
+    match request {
+        AppRequest::SetOverlay { overlay, .. } | AppRequest::SendOverlayEvent { overlay, .. } => Some(*overlay),
+        _ => None,
+    }
+    .filter(|_| client.kind != ClientKind::Application)
 }
 
 /// What a request is called in the log.

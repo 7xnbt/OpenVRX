@@ -6,6 +6,10 @@
 //! come is that of a lens without distortion that sees the whole frame of
 //! both cameras, which is wrong by a factor of two for one of them: such
 //! answers are recognised by their pixels, which aren't square.
+//!
+//! Drivers may also have a function that says where the picture without
+//! distortion is in the one that comes.  What was made of their numbers is
+//! compared with it, and the log says how well the two agree.
 
 use glam::{Affine3A, Mat3A, Vec3A};
 use openvrx_core::camera::{Bend, FrameLayout, Lens};
@@ -75,8 +79,9 @@ unsafe fn lens(camera: Pointer<CameraVtable>, index: u32, size: [u32; 2], layout
         tracing::info!(index, frame_type, ?focal, ?center, kind, ?numbers, ?bounds, "the driver's numbers for the camera");
         let undistorted = (frame_type != DISTORTED && bounded).then(|| part([bounds[2], bounds[3]], layout));
         let Some(lens) = from_intrinsics(focal, center, kind, numbers, raw, undistorted) else { continue };
-        if let Some(size) = undistorted {
-            check(camera, index, &lens, raw, size);
+        match undistorted {
+            Some(size) => check(camera, index, &lens, raw, size),
+            None => check_shape(camera, index, &lens, raw),
         }
         return Some(lens);
     }
@@ -107,9 +112,9 @@ fn from_intrinsics(
 ) -> Option<Lens> {
     let bend = match kind {
         0 => Bend::Straight,
-        // `VRDistortionFunctionType_FTheta` and `..._Extended_FTheta`.
-        1 => Bend::Fisheye([0.0; 4]),
-        2 => Bend::Fisheye([0, 1, 2, 3].map(|i| numbers[i] as f32)),
+        // `VRDistortionFunctionType_FTheta` and `..._Extended_FTheta`: by the
+        // angle, corrected.  Without numbers it is the angle itself.
+        1 | 2 => Bend::Fisheye([0, 1, 2, 3].map(|i| numbers[i] as f32)),
         other => {
             tracing::warn!(kind = other, "OpenVRX doesn't know this kind of lens");
             return None;
@@ -118,6 +123,65 @@ fn from_intrinsics(
     let around = undistorted.unwrap_or(raw);
     let center = [0, 1].map(|i| center[i] - (around[i] as f32 - raw[i] as f32) / 2.0);
     Lens::from_pixels(focal, center, raw, bend).filter(|lens| square(lens, raw))
+}
+
+/// Compare the lens with the driver's own function for pictures as they come.
+/// How large the picture without distortion would be isn't known, but in it
+/// straight lines are straight: only a lens that is right makes places that are
+/// evenly spread there evenly spread as tangents.
+unsafe fn check_shape(camera: Pointer<CameraVtable>, index: u32, lens: &Lens, raw: [u32; 2]) {
+    let mut places = Vec::new();
+    for (u, v) in (1..10).flat_map(|x| (1..10).map(move |y| (x as f32 / 10.0, y as f32 / 10.0))) {
+        let (mut x, mut y) = (0f32, 0f32);
+        if call!(camera, get_camera_distortion, index, u, v, &mut x, &mut y) != 0 && x.is_finite() && y.is_finite() {
+            places.push(([u, v], [x, y]));
+        }
+    }
+    let plain = Lens { bend: Bend::Fisheye([0.0; 4]), ..*lens };
+    match (unevenness(lens, &places, raw), unevenness(&plain, &places, raw)) {
+        (None, _) => tracing::info!(index, answers = places.len(), "the driver can't be asked where its lens puts things"),
+        (Some(pixels), plain) if pixels < 3.0 => {
+            tracing::info!(index, pixels, without_numbers = ?plain, "the lens agrees with the driver's own function");
+        }
+        (Some(pixels), plain) => {
+            tracing::warn!(index, pixels, without_numbers = ?plain, places = ?places.iter().step_by(20).collect::<Vec<_>>(), "the lens doesn't agree with the driver's own function");
+        }
+    }
+}
+
+/// How far (pixels of the raw picture, the middle of all) places are from
+/// where they would be if the lens were right.  Each is where something is
+/// without distortion, and where the driver says it is with it.  `None` if
+/// there are too few.
+fn unevenness(lens: &Lens, places: &[([f32; 2], [f32; 2])], raw: [u32; 2]) -> Option<f32> {
+    let inside = places.iter().filter(|(_, at)| at.iter().all(|v| (0.0..=1.0).contains(v)));
+    // Tangents beyond two are mostly stretched corners.
+    let known: Vec<_> = inside
+        .filter_map(|(flat, at)| Some((flat, at, lens.direction(*at).filter(|ray| ray.z < -0.45)?)))
+        .collect();
+    if known.len() < 12 {
+        return None;
+    }
+    // A straight line for each axis from the places to the tangents.
+    let lines = [0, 1].map(|axis| {
+        let points = || known.iter().map(move |(flat, _, ray)| (f64::from(flat[axis]), f64::from(ray[axis] / -ray.z)));
+        let count = known.len() as f64;
+        let (sum_a, sum_b) = points().fold((0.0, 0.0), |sums, (a, b)| (sums.0 + a, sums.1 + b));
+        let (mean_a, mean_b) = (sum_a / count, sum_b / count);
+        let (across, along) = points().fold((0.0, 0.0), |s, (a, b)| (s.0 + (a - mean_a) * (b - mean_b), s.1 + (a - mean_a).powi(2)));
+        let slope = across / along.max(1e-12);
+        (slope, mean_b - slope * mean_a)
+    });
+    let mut off: Vec<f32> = known
+        .iter()
+        .filter_map(|(flat, at, _)| {
+            let [x, y] = [0, 1].map(|axis| (lines[axis].0 * f64::from(flat[axis]) + lines[axis].1) as f32);
+            let ours = lens.project(glam::Vec3::new(x, y, -1.0))?;
+            Some(((ours[0] - at[0]) * raw[0] as f32).hypot((ours[1] - at[1]) * raw[1] as f32))
+        })
+        .collect();
+    let middle = off.len() / 2;
+    (off.len() >= 12).then(|| *off.select_nth_unstable_by(middle, f32::total_cmp).1)
 }
 
 /// Compare the lens with the driver's own function for it, and note how far
@@ -210,6 +274,44 @@ mod tests {
         assert!(from_intrinsics([0.0, 0.0], [0.0, 0.0], 2, [0.1; 8], [100, 100], None).is_none(), "lighthouse for the raw pictures");
         assert!(from_intrinsics([100.0, 100.0], [50.0, 40.0], 9, [0.0; 8], [100, 100], None).is_none(), "an unknown kind");
         assert!(from_intrinsics([100.0, 200.0], [50.0, 50.0], 0, [0.0; 8], [100, 100], None).is_none(), "pixels are square");
+    }
+
+    /// Numbers like those of headsets with Windows Mixed Reality.
+    const NUMBERS: [f64; 8] = [0.19, 0.023, -0.19, 0.07, 0.0, 0.0, 0.0, 0.0];
+
+    fn of_kind_1(numbers: [f64; 8]) -> Lens {
+        from_intrinsics([269.0, 269.4], [321.0, 233.0], 1, numbers, [640, 480], None).unwrap()
+    }
+
+    #[test]
+    fn the_numbers_of_an_f_theta_lens_count() {
+        let (lens, plain) = (of_kind_1(NUMBERS), of_kind_1([0.0; 8]));
+        assert_eq!(plain.bend, Bend::Fisheye([0.0; 4]), "without numbers it goes by the angle alone");
+        for (degrees, percent) in [(10.0f32, 0.6), (34.0, 6.3), (57.0, 9.35)] {
+            let angle = degrees.to_radians();
+            let t = f64::from(angle * angle);
+            let right = f64::from(angle) * (1.0 + 0.19 * t + 0.023 * t.powi(2) - 0.19 * t.powi(3) + 0.07 * t.powi(4));
+            let at = lens.project(Vec3::new(angle.sin(), 0.0, -angle.cos())).unwrap();
+            assert!((f64::from(at[0]) * 640.0 - 321.0 - 269.0 * right).abs() < 0.02, "{degrees} degrees: {at:?}");
+            let farther = (lens.radius(angle) / plain.radius(angle) - 1.0) * 100.0;
+            assert!((farther - percent).abs() < 0.3, "{degrees} degrees: {farther} %");
+        }
+    }
+
+    #[test]
+    fn a_lens_is_told_from_a_wrong_one_by_the_drivers_function() {
+        let (lens, plain) = (of_kind_1(NUMBERS), of_kind_1([0.0; 8]));
+        // A picture without distortion that sees 1.4 to each side, a little
+        // off the middle.
+        let places: Vec<_> = (1..10)
+            .flat_map(|x| (1..10).map(move |y| [x as f32 / 10.0, y as f32 / 10.0]))
+            .filter_map(|[u, v]| Some(([u, v], lens.project(Vec3::new(u * 2.8 - 1.43, 1.0 - v * 2.1, -1.0))?)))
+            .collect();
+        let off = |lens| unevenness(lens, &places, [640, 480]).unwrap();
+        assert!(off(&lens) < 0.05, "{}", off(&lens));
+        assert!(off(&plain) > 3.0, "{}", off(&plain));
+        assert_eq!(unevenness(&lens, &places[..5], [640, 480]), None, "too few to say");
+        assert_eq!(unevenness(&lens, &[([0.5, 0.5], [f32::NAN; 2]); 40], [640, 480]), None);
     }
 
     #[test]

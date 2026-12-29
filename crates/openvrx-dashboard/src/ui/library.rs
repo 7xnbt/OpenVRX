@@ -12,7 +12,7 @@ use openvrx_ipc::status::{ApplicationEntry, ApplicationSource};
 use super::widgets::{self, lay_out, line, touch, SMALL};
 use super::{HEADER, MARGIN};
 use crate::placement::PANEL;
-use crate::state::{hero_key, logo_key, poster_key, Action, Page, Picture, Starting, State};
+use crate::state::{hero_key, logo_key, poster_key, Action, LibraryOrder, Page, Picture, Starting, State};
 
 /// Space between tiles.
 const GAP: f32 = 10.0;
@@ -84,11 +84,11 @@ pub fn library(ui: &mut Ui, state: &State, act: &mut Vec<Action>) {
                 grid(ui, state, &entries, false, act);
             }
         } else {
-            let order = orders(ui, &entries);
-            let listed = match order {
-                Order::Recent => entries,
-                Order::Name => by_name(entries),
-                Order::Own => by_name(entries.into_iter().filter(|e| e.source != ApplicationSource::Steam).collect()),
+            let listed = match orders(ui, state, &entries, act) {
+                LibraryOrder::Recent => entries,
+                LibraryOrder::Favorites => by_name(entries.into_iter().filter(|e| state.is_favorite(&e.key)).collect()),
+                LibraryOrder::Name => by_name(entries),
+                LibraryOrder::Own => by_name(entries.into_iter().filter(|e| is_own(e)).collect()),
             };
             grid(ui, state, &listed, has_shelf, act);
         }
@@ -100,34 +100,31 @@ fn by_name(mut entries: Vec<&ApplicationEntry>) -> Vec<&ApplicationEntry> {
     entries
 }
 
-/// What the list shows, in which order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum Order {
-    #[default]
-    Recent,
-    Name,
-    /// Only what doesn't come from Steam.
-    Own,
+fn is_own(entry: &ApplicationEntry) -> bool {
+    entry.source != ApplicationSource::Steam
 }
 
-/// The choice of the list's order, in the middle above it.
-fn orders(ui: &mut Ui, entries: &[&ApplicationEntry]) -> Order {
+/// The choice of what is listed, in the middle above it.  Returns what to
+/// list: a choice that would show nothing isn't offered, and stands for the
+/// usual one while it is the user's.
+fn orders(ui: &mut Ui, state: &State, entries: &[&ApplicationEntry], act: &mut Vec<Action>) -> LibraryOrder {
     let p = palette();
-    let id = Id::new("library order");
-    let mut order = ui.data(|d| d.get_temp::<Order>(id)).unwrap_or_default();
-    let mut choices = vec![(Order::Recent, "Recent"), (Order::Name, "A to Z")];
-    if entries.iter().any(|e| e.source != ApplicationSource::Steam) {
-        choices.push((Order::Own, "Added by you"));
-    } else if order == Order::Own {
-        order = Order::Recent;
+    let mut choices = vec![(LibraryOrder::Recent, "recent", "Recent")];
+    if entries.iter().any(|e| state.is_favorite(&e.key)) {
+        choices.push((LibraryOrder::Favorites, "favorites", "Favorites"));
     }
+    choices.push((LibraryOrder::Name, "name", "A to Z"));
+    if entries.iter().any(|e| is_own(e)) {
+        choices.push((LibraryOrder::Own, "own", "Added by you"));
+    }
+    let order = if choices.iter().any(|(choice, ..)| *choice == state.order) { state.order } else { LibraryOrder::Recent };
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 44.0));
-    let words: Vec<_> = choices.iter().map(|(_, text)| lay_out(ui, text, font::semibold(SMALL), Color32::PLACEHOLDER, 160.0, 1)).collect();
+    let words: Vec<_> = choices.iter().map(|(.., text)| lay_out(ui, text, font::semibold(SMALL), Color32::PLACEHOLDER, 160.0, 1)).collect();
     let width: f32 = words.iter().map(|w| w.size().x + 30.0).sum::<f32>() + 4.0 * (words.len() - 1) as f32;
     let mut x = PANEL.x / 2.0 - width / 2.0;
-    for (index, ((choice, _), words)) in choices.into_iter().zip(words).enumerate() {
+    for ((choice, name, _), words) in choices.into_iter().zip(words) {
         let place = Rect::from_min_size(pos2(x, rect.top()), vec2(words.size().x + 30.0, 36.0));
-        let touch = touch(ui, place, &format!("order:{index}"), true);
+        let touch = touch(ui, place, &format!("order:{name}"), true);
         let on = order == choice;
         let pill = Rect::from_center_size(place.center(), vec2(place.width(), 27.0));
         let fill = with_alpha(widgets::control(), if on { 1.0 } else { 0.5 * touch.hover });
@@ -135,12 +132,63 @@ fn orders(ui: &mut Ui, entries: &[&ApplicationEntry]) -> Order {
         let ink = if on { p.text_strong } else { mix(p.text_dim, p.text_strong, touch.hover) };
         ui.painter().galley(pill.center() - words.size() / 2.0, words, ink);
         if touch.clicked {
-            order = choice;
+            act.push(Action::Order(choice));
         }
         x = place.right() + 4.0;
     }
-    ui.data_mut(|d| d.insert_temp(id, order));
     order
+}
+
+/// Side of the place where a star can be clicked.
+const STAR: f32 = 36.0;
+
+/// The star in the upper right corner of a picture, which makes the
+/// application a favorite.  One without a star shows it only while the
+/// pointer is on the picture (`hover`).  Called after the picture's own
+/// place was made, so that it gets the clicks.  Returns how much the pointer
+/// is on it.
+fn star(ui: &Ui, state: &State, entry: &ApplicationEntry, picture: Rect, kind: &str, hover: f32, act: &mut Vec<Action>) -> f32 {
+    // The last one on the shelf goes on behind the edge.
+    let right = picture.right().min(ui.clip_rect().right() - 4.0);
+    let place = Rect::from_min_size(pos2(right - STAR, picture.top()), vec2(STAR, STAR));
+    let on = state.is_favorite(&entry.key);
+    let touch = touch(ui, place, &format!("star:{kind}:{}", entry.key), true);
+    let shown = if on { 1.0 } else { hover.max(touch.hover) };
+    if shown > 0.0 {
+        let p = palette();
+        let center = touch.rect.center();
+        // The picture behind it can have any color, so it brings its own.
+        let back = Color32::from_rgb(18, 20, 24);
+        ui.painter().circle_filled(center, 13.5 + 1.5 * touch.hover, with_alpha(back, 0.72 * shown));
+        let ink = if on { mix(p.warn, Color32::WHITE, 0.25 + 0.35 * touch.hover) } else { mix(Color32::from_gray(200), Color32::WHITE, touch.hover) };
+        paint_star(ui, center, 8.0 + touch.hover, with_alpha(ink, shown), on);
+    }
+    if touch.clicked {
+        act.push(Action::Favorite(entry.key.clone()));
+    }
+    touch.hover
+}
+
+/// A star with five points, filled or only its outline.
+fn paint_star(ui: &Ui, center: Pos2, radius: f32, ink: Color32, filled: bool) {
+    // A little lower, because its two feet end above the circle around it.
+    let center = center + vec2(0.0, radius * 0.06);
+    let corners: Vec<Pos2> = (0..10)
+        .map(|corner| {
+            let reach = if corner % 2 == 0 { radius } else { radius * 0.47 };
+            let (sin, cos) = (std::f32::consts::PI * corner as f32 / 5.0).sin_cos();
+            center + vec2(sin, -cos) * reach
+        })
+        .collect();
+    if filled {
+        let vertex = |pos| Vertex { pos, uv: egui::epaint::WHITE_UV, color: ink };
+        let mut mesh = Mesh::default();
+        mesh.vertices = std::iter::once(center).chain(corners.iter().copied()).map(vertex).collect();
+        mesh.indices = (0..10).flat_map(|corner| [0, corner + 1, (corner + 1) % 10 + 1]).collect();
+        ui.painter().add(Shape::mesh(mesh));
+    }
+    // It also smooths the edge of the filled one.
+    ui.painter().add(Shape::closed_line(corners, egui::Stroke::new(1.5, ink)));
 }
 
 /// A rectangle that goes from one colour above to another below.
@@ -157,7 +205,7 @@ fn fade(ui: &Ui, rect: Rect, above: Color32, below: Color32) {
     ui.painter().add(Shape::mesh(mesh));
 }
 
-/// What was started last, large, over the first one's wide picture.
+/// What was played last, large, over the first one's wide picture.
 fn shelf(ui: &mut Ui, state: &State, entries: &[&ApplicationEntry], act: &mut Vec<Action>) {
     let p = palette();
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), TALL + 72.0));
@@ -191,7 +239,8 @@ fn shelf(ui: &mut Ui, state: &State, entries: &[&ApplicationEntry], act: &mut Ve
             let ring = mix(if running { p.accent } else { with_alpha(p.text_strong, touch.hover) }, p.text_strong, touch.hover);
             ui.painter().rect_stroke(touch.rect, metrics::corner(3), egui::Stroke::new(2.0, ring), egui::StrokeKind::Inside);
         }
-        if touch.hover > 0.5 {
+        let on_star = star(ui, state, entry, touch.rect, "app", touch.hover, act);
+        if touch.hover.max(on_star) > 0.5 {
             named = index;
         }
         if touch.clicked {
@@ -210,6 +259,7 @@ fn shelf(ui: &mut Ui, state: &State, entries: &[&ApplicationEntry], act: &mut Ve
     line(ui, pos2(left, y), Align2::LEFT_CENTER, &entry.name, font::semibold(16.0), p.text_strong, width.min(620.0));
     let y = y + 20.0;
     let (glyph, color, words) = match (is_running(state, entry), &entry.problem) {
+        (true, _) if state.closes(&entry.key) => (icons::CIRCLE, p.warn, "Closing".into()),
         (true, _) => {
             let fps = state.running().filter(|r| r.key() == entry.key).map_or(0.0, |r| r.session.fps);
             (icons::CIRCLE, p.ok, if fps >= 1.0 { format!("Running · {fps:.0} fps") } else { "Running".into() })
@@ -230,8 +280,9 @@ fn shelf(ui: &mut Ui, state: &State, entries: &[&ApplicationEntry], act: &mut Ve
     line(ui, pos2(left + 17.0, y), Align2::LEFT_CENTER, &words, font::semibold(SMALL), p.text_dim, width - 20.0);
 }
 
+/// Whether it is there: it runs, or it was asked to quit and hasn't gone.
 fn is_running(state: &State, entry: &ApplicationEntry) -> bool {
-    entry.running || state.running().is_some_and(|r| r.key() == entry.key)
+    entry.running || state.running().is_some_and(|r| r.key() == entry.key) || state.closes(&entry.key)
 }
 
 /// What a click on an application asks for.
@@ -299,6 +350,7 @@ fn tile(ui: &Ui, state: &State, entry: &ApplicationEntry, rect: Rect, kind: &str
     let (left, width) = (touch.rect.left() + 10.0, touch.rect.width() - 20.0);
     let middle = (picture.bottom() + touch.rect.bottom()) / 2.0;
     let (below, color) = match (&entry.problem, running) {
+        (_, true) if state.closes(&entry.key) => ("Closing", p.warn),
         (_, true) => ("Running", p.ok),
         (Some(problem), false) => (problem.as_str(), p.warn),
         (None, false) => ("", p.text_dim),
@@ -308,27 +360,26 @@ fn tile(ui: &Ui, state: &State, entry: &ApplicationEntry, rect: Rect, kind: &str
     if !below.is_empty() {
         line(ui, pos2(left, middle + 9.0), Align2::LEFT_CENTER, below, font::regular(SMALL), legible(color, back), width);
     }
+    star(ui, state, entry, Rect::from_min_size(touch.rect.min, picture.size()), kind, touch.hover, act);
     if touch.clicked {
         act.push(start(running, entry));
     }
 }
 
-/// While a game starts: its own art across the page, its logo on it, and
-/// how long it has been starting, or what it waits for.  The rest of the dashboard stays where it
-/// is, so the user can go elsewhere meanwhile.
-fn launch(ui: &Ui, state: &State, starting: &Starting, page: Rect, act: &mut Vec<Action>) {
-    let p = palette();
-    let entry = state.applications.iter().flatten().find(|e| e.key == starting.key);
+/// The art of an application across the page, its logo on it and its name
+/// below, for the time while it starts or closes.  `right` is what the name
+/// leaves for buttons.  Returns the height of the name's middle.
+pub(super) fn across(ui: &Ui, state: &State, key: &str, name: &str, page: Rect, right: f32) -> f32 {
     let top = page.top() + 16.0;
     let height = (page.width() / HERO_ASPECT).min(page.height() * 0.62).round();
     let art = Rect::from_min_size(pos2(page.left(), top), vec2(page.width(), height));
-    let hero = state.pictures.get(&hero_key(&starting.key));
+    let hero = state.pictures.get(&hero_key(key));
     match hero {
-        Some(Picture::Ready { .. }) => widgets::picture(ui, art, 4, hero, &starting.name, 0.0),
+        Some(Picture::Ready { .. }) => widgets::picture(ui, art, 4, hero, name, 0.0),
         // Without one, the picture of the list, or the initials.
-        _ => widgets::picture(ui, art, 4, state.pictures.get(&starting.key), &starting.name, 0.0),
+        _ => widgets::picture(ui, art, 4, state.pictures.get(key), name, 0.0),
     }
-    let logo = state.pictures.get(&logo_key(&starting.key));
+    let logo = state.pictures.get(&logo_key(key));
     if let (Some(Picture::Ready { .. }), Some(Picture::Ready { texture, .. })) = (hero, logo) {
         let size = texture.size_vec2().max(vec2(1.0, 1.0));
         let room = vec2(art.width() * 0.36, art.height() * 0.56);
@@ -339,7 +390,17 @@ fn launch(ui: &Ui, state: &State, starting: &Starting, page: Rect, act: &mut Vec
         ui.painter().image(texture.id(), at, full, egui::Color32::WHITE);
     }
     let name_y = art.bottom() + 34.0;
-    line(ui, pos2(page.left(), name_y), Align2::LEFT_CENTER, &starting.name, font::semibold(26.0), p.text_strong, page.width() - 190.0);
+    line(ui, pos2(page.left(), name_y), Align2::LEFT_CENTER, name, font::semibold(26.0), palette().text_strong, page.width() - right);
+    name_y
+}
+
+/// While a game starts: its own art across the page, its logo on it, and
+/// how long it has been starting, or what it waits for.  The rest of the
+/// dashboard stays where it is, so the user can go elsewhere meanwhile.
+fn launch(ui: &Ui, state: &State, starting: &Starting, page: Rect, act: &mut Vec<Action>) {
+    let p = palette();
+    let entry = state.applications.iter().flatten().find(|e| e.key == starting.key);
+    let name_y = across(ui, state, &starting.key, &starting.name, page, 190.0);
     let status_y = name_y + 34.0;
     widgets::spinner(ui, pos2(page.left() + 10.0, status_y), 9.0);
     let seconds = starting.since.elapsed().as_secs();

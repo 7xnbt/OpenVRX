@@ -7,6 +7,8 @@
 //! * [`color`] – the six base swatches and the colors derived from them,
 //! * [`look`] – everything a theme decides, as one value to store and hand on,
 //! * [`elements`] – styles of single elements on top of a look,
+//! * [`own_icon`] – pictures and colors of the user's for single icons, which
+//!   `icon_paint` (feature `egui`) draws,
 //! * [`raster`] / [`svg`] – icon rendering straight from the vector geometry,
 //! * `ico` / `winres` (features `png` / `winres`) – `.ico` files and Windows
 //!   resources (icon, version info, manifest) for every executable,
@@ -18,6 +20,7 @@ pub mod color;
 pub mod elements;
 pub mod logo;
 pub mod look;
+pub mod own_icon;
 pub mod raster;
 pub mod svg;
 
@@ -36,6 +39,8 @@ mod fonts;
 pub mod gradient;
 #[cfg(feature = "egui")]
 mod headset;
+#[cfg(feature = "egui")]
+pub mod icon_paint;
 #[cfg(feature = "egui")]
 mod inputs;
 #[cfg(feature = "egui")]

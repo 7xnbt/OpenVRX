@@ -21,10 +21,14 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
+use crate::own_picture::OwnPicture;
 use crate::steamvr::{split_driver_prefix, SteamVrInstall};
 
 /// What kind of device an icon is for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum IconKind {
     /// Head-mounted display.
     Headset,
@@ -45,6 +49,19 @@ pub enum IconKind {
 }
 
 impl IconKind {
+    /// The kinds the user can give an icon of its own.
+    pub const CUSTOM: [IconKind; 6] =
+        [IconKind::Headset, IconKind::LeftController, IconKind::RightController, IconKind::Controller, IconKind::Tracker, IconKind::BaseStation];
+
+    /// The one whose own icon counts for this kind: people don't tell the
+    /// generations of base stations apart.
+    pub fn custom(self) -> IconKind {
+        match self {
+            IconKind::BaseStation2 => IconKind::BaseStation,
+            kind => kind,
+        }
+    }
+
     /// Keys of the driver's status icon table to try, most specific first.
     fn table_keys(self) -> &'static [&'static str] {
         match self {
@@ -205,6 +222,8 @@ pub struct IconRequest {
     /// The files the device's driver named, for the state and then for those
     /// that stand in for it: see [`named_icons`].
     pub named: Vec<(IconState, String)>,
+    /// A picture of the user's that is shown instead, if it can be read.
+    pub own: Option<OwnPicture>,
 }
 
 /// The icons that a device's driver named, as far as `state` can use them.
@@ -392,6 +411,7 @@ mod tests {
             kind,
             state,
             named: Vec::new(),
+            own: None,
         };
         // Table entry, upgraded to the _2x variant.
         let hmd = install
@@ -441,7 +461,7 @@ mod tests {
                 .into()
         };
         let find = |state, icons: &BTreeMap<String, String>| {
-            let request = IconRequest { driver: Some("htc".into()), key: None, kind: IconKind::Headset, state, named: named_icons(state, icons) };
+            let request = IconRequest { driver: Some("htc".into()), key: None, kind: IconKind::Headset, state, named: named_icons(state, icons), own: None };
             let found = install.find_icon(&request).unwrap();
             (found.path.file_name().unwrap().to_string_lossy().into_owned(), found.state, found.origin)
         };
@@ -470,6 +490,7 @@ mod tests {
             kind: IconKind::Headset,
             state: IconState::Standby,
             named: named_icons(IconState::Standby, icons),
+            own: None,
         };
         let found = install.find_icon(&request(&[own("Ready", "ready"), own("Standby", "standby")].into())).unwrap();
         assert!(found.path.ends_with("headset_status_off.png") && found.state == IconState::Standby, "{found:?}");
@@ -512,7 +533,7 @@ mod tests {
             let driver = split_driver_prefix(base).0.map(str::to_owned);
             println!("{base}");
             for state in IconState::ALL {
-                let request = IconRequest { driver: driver.clone(), key: None, kind, state, named: named_icons(state, &named) };
+                let request = IconRequest { driver: driver.clone(), key: None, kind, state, named: named_icons(state, &named), own: None };
                 let found = install.find_icon(&request).map(|f| format!("{} from {}", f.path.file_name().unwrap_or_default().to_string_lossy(), f.origin));
                 println!("    {state:?}: {}", found.unwrap_or_else(|| "nothing".into()));
             }

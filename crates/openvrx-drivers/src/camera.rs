@@ -16,7 +16,8 @@
 //!
 //! The thread sleeps until a picture is there: the queue wakes it, or the
 //! driver's call that one is ready.  When each was taken, and where the head
-//! was then, is worked out in [`timing`].
+//! was then, is worked out in [`timing`].  What takes longer to find out goes
+//! to another thread, which has time ([`study`]).
 //!
 //! The exposure is left to the driver unless the user turned automatic
 //! exposure off: the cameras of inside-out headsets are the ones their
@@ -29,10 +30,14 @@
 
 mod clock;
 mod delay;
+mod distance;
 mod memory;
 mod optics;
 mod pixels;
+#[cfg(test)]
+mod room;
 mod sight;
+mod study;
 mod timing;
 
 use std::ffi::c_void;
@@ -47,7 +52,9 @@ use openvrx_core::properties::PropertyStore;
 use openvrx_core::time::shared_now_ns;
 
 use self::pixels::{format, to_rgba, Range};
-use self::timing::{Taken, Timing};
+use self::study::Study;
+pub(crate) use self::study::GUESSED_OFF;
+use self::timing::{Numbered, Taken, Timing};
 pub(crate) use self::memory::{keeper, recall};
 pub(crate) use self::timing::{Keep, Learned};
 use crate::interfaces::{Bell, Described, QueueBlock, QueueReader};
@@ -137,9 +144,12 @@ impl Camera {
         feed.set_info(Some(info.clone()));
         let ending = Arc::clone(&stop);
         let timing = Timing::new(supposed, Some(keep));
+        let study = Study::start(Timing::student(supposed), crate::system::go_last)
+            .inspect_err(|error| tracing::warn!(%error, "nothing is learned from the camera's pictures: there is no thread for it"))
+            .ok();
         let thread = std::thread::Builder::new()
             .name("openvrx-camera".into())
-            .spawn(move || Watcher { component, feed, info, serial, stop: ending }.run(timing));
+            .spawn(move || Watcher { component, feed, info, serial, stop: ending }.run(timing, study));
         let thread = match thread {
             Ok(thread) => Some(thread),
             Err(error) => {
@@ -196,7 +206,7 @@ fn pause(lifeless: u32) -> Duration {
 }
 
 impl Watcher {
-    fn run(self, mut timing: Timing) {
+    fn run(self, mut timing: Timing, mut study: Option<Study>) {
         crate::system::come_first();
         let mut stream: Option<Stream> = None;
         let mut failed: Option<Failure> = None;
@@ -225,7 +235,7 @@ impl Watcher {
             match stream.take() {
                 Some(mut open) => {
                     // SAFETY: as above.
-                    unsafe { open.next(self.component, &self.feed, &mut exposure, &mut timing) };
+                    unsafe { open.next(self.component, &self.feed, &mut exposure, &mut timing, study.as_mut()) };
                     match open.lifeless() {
                         Some(why) => {
                             tracing::info!(serial = self.serial, "the camera brings nothing, so it is started again");
@@ -310,13 +320,15 @@ struct When {
     received_ns: u64,
     taken: Taken,
     heads: Option<[Pose; 2]>,
+    /// How far away things usually are.
+    distance: Option<f32>,
 }
 
 /// Find out when a picture was taken.  Before it is turned into colours: on
 /// a busy PC that takes a while, and the head's poses are only kept so long.
 fn when(arrival: &Arrival, feed: &CameraFeed, timing: &mut Timing) -> When {
     let taken = timing.taken(arrival.at_ns, arrival.ticks);
-    When { received_ns: arrival.at_ns, taken, heads: timing.heads(taken, feed) }
+    When { received_ns: arrival.at_ns, taken, heads: timing.heads(taken, feed), distance: timing.distance(arrival.at_ns) }
 }
 
 /// A running stream.
@@ -447,13 +459,23 @@ impl Stream {
     ///
     /// # Safety
     /// The component must be alive.
-    unsafe fn next(&mut self, camera: Pointer<CameraVtable>, feed: &CameraFeed, exposure: &mut Option<bool>, timing: &mut Timing) {
+    unsafe fn next(
+        &mut self,
+        camera: Pointer<CameraVtable>,
+        feed: &CameraFeed,
+        exposure: &mut Option<bool>,
+        timing: &mut Timing,
+        study: Option<&mut Study>,
+    ) {
         let request = feed.request();
         if request != self.request {
             apply(camera, request, exposure);
             self.request = request;
         }
         self.ready.wait(if self.sink.is_some() { WAIT } else { LOOK });
+        while let Some(learnt) = study.as_ref().and_then(|study| study.next()) {
+            timing.learnt(&learnt);
+        }
         let frame = call!(camera, get_video_stream_frame).cast::<StreamFrame>();
         let received_ns = shared_now_ns();
         let given = if frame.is_null() {
@@ -483,7 +505,9 @@ impl Stream {
                     tracing::info!(source, size = ?frame.size, range = ?self.range, after_ms, "the camera's pictures arrive");
                 }
                 let frame = feed.publish(frame);
-                timing.learn(taken, &frame, &self.info, feed);
+                if let Some(study) = study {
+                    study.give(timing.lesson(taken, &frame, &self.info, feed));
+                }
                 self.newest = Instant::now();
                 (self.told, self.complaint) = (None, None);
                 self.count(feed, true);
@@ -528,7 +552,7 @@ impl Stream {
     /// A picture from a block queue: only pixels.  What the driver filed about
     /// them counts, else what the camera says.
     fn queued(&mut self, block: &QueueBlock, feed: &CameraFeed, timing: &mut Timing) -> Result<(CameraFrame, Taken), String> {
-        let Described { size, format, bytes, ticks } = block.described;
+        let Described { size, format, bytes, ticks, sequence, rate } = block.described;
         let data = &block.data[..bytes.unwrap_or(usize::MAX).min(block.data.len())];
         let (format, size) = (format.unwrap_or(self.format), size.unwrap_or(self.size));
         if self.arrives.replace(format) != Some(format) {
@@ -538,6 +562,7 @@ impl Stream {
         if size.contains(&0) {
             return Err(format!("the driver doesn't say how big the pictures in `{}` are", block.path));
         }
+        timing.numbered(Numbered { by_driver: sequence, by_queue: Some(block.number), rate });
         let when = when(&Arrival { at_ns: block.finished_ns, ticks }, feed, timing);
         self.colored(format, size, data, block.number as u32, when)
     }
@@ -559,6 +584,8 @@ impl Stream {
         if self.arrives != Some(frame.format) {
             tracing::info!(format = frame.format, ?size, bytes = data.len(), start = start_of(data), "the driver hands over a picture");
         }
+        let rate = Some(frame.frame_delivery_rate as f32).filter(|rate| *rate > 0.0);
+        timing.numbered(Numbered { by_driver: Some(i64::from(frame.sequence)), by_queue: None, rate });
         let ticks = i64::try_from(frame.capture_ticks_server_absolute).ok();
         let when = when(&Arrival { at_ns, ticks }, feed, timing);
         self.colored(frame.format, size, data, frame.sequence, when)
@@ -569,8 +596,8 @@ impl Stream {
         self.arrives = Some(format);
         self.range = self.range.seen(format, size, data);
         let (size, rgba) = to_rgba(format, size, data, self.range)?;
-        let When { received_ns, taken, heads } = when;
-        Ok((CameraFrame { size, rgba, sequence, received_ns, taken_ns: taken.ns, heads }, taken))
+        let When { received_ns, taken, heads, distance } = when;
+        Ok((CameraFrame { size, rgba, sequence, received_ns, taken_ns: taken.ns, heads, distance }, taken))
     }
 
     /// Count a picture and say how many come a second.

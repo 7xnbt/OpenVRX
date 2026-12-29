@@ -167,13 +167,25 @@ impl Ledger {
 
     /// Whether it is time for another ticket at the refresh `vsync_ns`.
     pub fn ticket_is_due(&self, vsync_ns: u64, refresh_ns: u64) -> bool {
+        self.ticket_is_used() && self.is_time(vsync_ns, refresh_ns)
+    }
+
+    /// The same, whether or not the program has begun the last one.
+    pub fn is_time(&self, vsync_ns: u64, refresh_ns: u64) -> bool {
         let since = vsync_ns.saturating_sub(self.ticket_vsync_ns);
-        self.ticket_is_used() && since + refresh_ns / 2 >= self.period_ns(refresh_ns)
+        since + refresh_ns / 2 >= self.period_ns(refresh_ns)
     }
 
     /// Time between two of its frames.
     pub fn period_ns(&self, refresh_ns: u64) -> u64 {
-        frame_period_ns(refresh_ns, self.limits.frame_rate_cap)
+        let period_ns = frame_period_ns(refresh_ns, self.limits.frame_rate_cap);
+        // Motion smoothing makes every second picture of a world.  Overlays and
+        // the dashboard have to draw all of theirs.
+        if self.setup.kind == AppKind::Scene && self.limits.motion_smoothing && self.limits.smoothing_half_rate {
+            period_ns.max(2 * refresh_ns)
+        } else {
+            period_ns
+        }
     }
 
     /// The last ticket.
@@ -184,11 +196,18 @@ impl Ledger {
 
     /// Let the program draw a frame that lights up at `display_time_ns`.
     /// With `again`, the last ticket is only brought up to date.
+    #[cfg(any(test, feature = "renderer"))]
     pub fn issue_ticket(&mut self, again: bool, vsync_ns: u64, refresh_ns: u64, display_time_ns: u64, should_render: bool) {
+        self.put_ticket(again, vsync_ns, self.period_ns(refresh_ns), display_time_ns, should_render);
+    }
+
+    /// The same for a program whose frames come every `period_ns`, whatever its
+    /// limit is.
+    pub fn put_ticket(&mut self, again: bool, vsync_ns: u64, period_ns: u64, display_time_ns: u64, should_render: bool) {
         self.ticket = FrameTicket {
             index: if again { self.ticket.index } else { self.ticket.index + 1 },
             display_time_ns,
-            period_ns: self.period_ns(refresh_ns),
+            period_ns,
             issued_ns: shared_now_ns(),
             should_render: u32::from(should_render),
             reserved: 0,

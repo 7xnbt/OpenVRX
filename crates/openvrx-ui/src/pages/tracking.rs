@@ -1,4 +1,5 @@
-//! Tracking: filter tuning (applied live), per-device quality and benchmarks.
+//! Tracking: the tracker on the headset, filter tuning (applied live),
+//! per-device quality and benchmarks.
 
 use egui::{vec2, Align, Layout, RichText, Ui};
 use openvrx_brand::icons;
@@ -11,10 +12,14 @@ use super::{runtime_required, two_columns, PageCtx};
 use crate::backend::Command;
 use crate::model::{device_color, display_name};
 
+pub mod headset;
+
 /// Tracking page state.
 #[derive(Default)]
 pub struct State {
     pub advanced: bool,
+    /// The tracker on the headset.
+    pub headset: headset::HeadsetTracker,
 }
 
 pub fn header(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
@@ -28,9 +33,12 @@ pub fn header(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
 }
 
 pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
+    ctx.state.tracking.headset.poll(ctx.backend, ctx.model.connected(), ctx.now);
     if runtime_required(ui, ctx, "tracking") {
         return;
     }
+    headset::card(ui, ctx);
+    ui.add_space(8.0);
     let Some(mut config) = ctx.config() else {
         let why = ctx.model.config_error.as_deref().unwrap_or("Waiting for the runtime…");
         widgets::card(ui, |ui| widgets::empty_state(ui, icons::SLIDERS, "Settings unavailable", why));

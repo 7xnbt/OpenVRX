@@ -211,6 +211,7 @@ impl Prefs {
         self.notices.sanitize();
         self.skin.sanitize();
         self.look.elements.sanitize();
+        self.look.icons.sanitize();
     }
 
     /// Write preferences atomically.

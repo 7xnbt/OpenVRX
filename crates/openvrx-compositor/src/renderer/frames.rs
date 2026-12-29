@@ -190,6 +190,19 @@ impl Frame {
         head.is_finite().then_some(head)
     }
 
+    /// The poses both eyes' views were drawn for, if motion smoothing can do
+    /// something with them: what is seen of the room is below everything else.
+    pub fn moves_on(&self) -> Option<[Placement; 2]> {
+        let view = |eye: usize| {
+            let layer = self.layers.iter().find(|layer| layer.eye.is_none_or(|e| e == eye))?;
+            match layer.shape {
+                Shape::View { drawn_for, .. } if layer.base == Base::Room && layer.look.opaque => Some(drawn_for),
+                _ => None,
+            }
+        };
+        Some([view(0)?, view(1)?])
+    }
+
     /// Write down what the eyes see of it now.  Without `turned`, images of
     /// whole views are shown as they were drawn, whatever the head has done
     /// since.  `cameras`: where programs would draw the eyes' views from now,

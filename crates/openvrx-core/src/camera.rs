@@ -16,6 +16,7 @@ mod lens;
 mod path;
 
 pub use lens::{Bend, Lens};
+pub use path::HeadPath;
 
 use crate::pose::Pose;
 
@@ -93,6 +94,9 @@ pub struct CameraFrame {
     /// the same for a camera that takes all of them at once, or doesn't tell.
     /// `None` when the head's poses don't go back that far.
     pub heads: Option<[Pose; 2]>,
+    /// How far away what the cameras see usually is, in metres.  `None` when
+    /// that isn't known, as with a single camera.
+    pub distance: Option<f32>,
 }
 
 /// Whether there are pictures, and why not.
@@ -160,6 +164,8 @@ pub struct CameraFeed {
     /// Where the head was while pictures are wanted.  By itself, because the
     /// headset's poses come up to a thousand times a second.
     path: Mutex<path::HeadPath>,
+    /// The height of the room's floor in the tracking space.
+    floor: Mutex<Option<f32>>,
 }
 
 impl std::fmt::Debug for CameraFeed {
@@ -238,6 +244,23 @@ impl CameraFeed {
     /// Where the head was at a moment of the last half second.
     pub fn head_at(&self, at_ns: u64) -> Option<Pose> {
         self.path.lock().unwrap_or_else(PoisonError::into_inner).at(at_ns)
+    }
+
+    /// Where the head was between two moments of the last half second, to be
+    /// asked as often as one likes without holding up who has the poses.
+    pub fn head_between(&self, from_ns: u64, to_ns: u64) -> HeadPath {
+        self.path.lock().unwrap_or_else(PoisonError::into_inner).between(from_ns, to_ns)
+    }
+
+    /// For the compositor, which knows the room: how high its floor is in the
+    /// tracking space, or `None` before the room was set up.
+    pub fn set_floor(&self, height: Option<f32>) {
+        *self.floor.lock().unwrap_or_else(PoisonError::into_inner) = height;
+    }
+
+    /// How high the floor is in the tracking space, if that is known.
+    pub fn floor(&self) -> Option<f32> {
+        *self.floor.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// For the compositor: this picture lights up for the first time at
@@ -365,7 +388,7 @@ mod tests {
         feed.set_info(Some(CameraInfo::default()));
         assert_eq!(feed.state(), CameraState::Idle);
         feed.set_state(CameraState::Streaming { format: "RGB24".into(), rate: 30.0 });
-        feed.publish(CameraFrame { size: [1, 1], rgba: vec![0; 4], sequence: 1, received_ns: 0, taken_ns: 0, heads: None });
+        feed.publish(CameraFrame { size: [1, 1], rgba: vec![0; 4], sequence: 1, received_ns: 0, taken_ns: 0, heads: None, distance: None });
         assert!(feed.latest().is_some());
         feed.set_state(CameraState::Idle);
         assert!(feed.latest().is_none());
@@ -387,7 +410,7 @@ mod tests {
     #[test]
     fn the_time_from_taking_to_light_is_told_once() {
         let feed = CameraFeed::default();
-        let frame = CameraFrame { size: [1, 1], rgba: vec![0; 4], sequence: 1, received_ns: 0, taken_ns: 5_000_000, heads: None };
+        let frame = CameraFrame { size: [1, 1], rgba: vec![0; 4], sequence: 1, received_ns: 0, taken_ns: 5_000_000, heads: None, distance: None };
         feed.lit(&frame, 45_000_000);
         assert_eq!((feed.take_lit(), feed.take_lit()), (vec![40.0], vec![]));
     }

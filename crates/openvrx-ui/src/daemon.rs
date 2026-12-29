@@ -16,8 +16,50 @@ pub enum Exit {
     Clean,
     /// Another runtime was already running; it stays in charge.
     AlreadyRunning,
-    /// Exited with an error code or crashed.
+    /// Exited with an error code, or somebody ended it.
     Failed(String),
+    /// It crashed.
+    Crashed {
+        /// The number of its process.
+        pid: u32,
+        /// Windows' number for what happened.
+        code: u32,
+    },
+}
+
+impl Exit {
+    fn of(pid: u32, code: Option<i32>) -> Exit {
+        match code {
+            Some(0) => Exit::Clean,
+            Some(EXIT_ALREADY_RUNNING) => Exit::AlreadyRunning,
+            Some(code) if is_crash(code as u32) => Exit::Crashed { pid, code: code as u32 },
+            Some(code) => Exit::Failed(format!("exit code {code}")),
+            None => Exit::Failed("terminated".into()),
+        }
+    }
+
+    /// What went wrong, if something did.
+    pub fn problem(&self) -> Option<String> {
+        match self {
+            Exit::Clean | Exit::AlreadyRunning => None,
+            Exit::Failed(why) => Some(why.clone()),
+            Exit::Crashed { code, .. } => Some(format!("exit code {code:#010X}")),
+        }
+    }
+}
+
+/// Whether Windows ended a program with this code because it crashed.  The
+/// runtime itself uses small numbers, and so does the Task Manager.
+fn is_crash(code: u32) -> bool {
+    /// Ctrl+C, or the console was closed.
+    const CONTROL_C: u32 = 0xC000_013A;
+    /// It never ran: a library or something in one is missing, or one of them
+    /// refused.  Windows also does that while the user signs out.
+    const NOT_STARTED: [u32; 3] = [0xC000_0135, 0xC000_0139, 0xC000_0142];
+    const BREAKPOINT: u32 = 0x8000_0003;
+    // The upper end leaves out -1 and the like, with which programs end others.
+    let error = code == BREAKPOINT || (0xC000_0000..0xF000_0000).contains(&code);
+    error && code != CONTROL_C && !NOT_STARTED.contains(&code)
 }
 
 /// The runtime's process, if this app started it.
@@ -84,16 +126,12 @@ impl DaemonControl {
     /// Reap the daemon if it exited; returns how it ended (once).
     pub fn poll(&mut self) -> Option<Exit> {
         let child = self.child.as_mut()?;
+        let pid = child.id();
         match child.try_wait() {
             Ok(Some(status)) => {
                 self.child = None;
                 self.started = None;
-                let exit = match status.code() {
-                    Some(0) => Exit::Clean,
-                    Some(EXIT_ALREADY_RUNNING) => Exit::AlreadyRunning,
-                    Some(code) => Exit::Failed(format!("exit code {code}")),
-                    None => Exit::Failed("terminated".into()),
-                };
+                let exit = Exit::of(pid, status.code());
                 tracing::info!(?exit, "runtime process ended");
                 Some(exit)
             }
@@ -129,4 +167,24 @@ fn locate() -> Option<Program> {
     let dir = exe.parent()?;
     let candidate = dir.join(name);
     candidate.is_file().then(|| Program { file: candidate, arguments: Vec::new() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_crash_counts_as_one() {
+        let of = |code: u32| Exit::of(7, Some(code as i32));
+        for code in [0xC000_0005, 0xC000_0409, 0xC000_0374, 0xC000_00FD, 0xE06D_7363, 0x8000_0003] {
+            assert_eq!(of(code), Exit::Crashed { pid: 7, code });
+        }
+        // The runtime gave up or was ended, by a program, a console or Windows.
+        for code in [1, 2, 0xFFFF_FFFF, 0xC000_013A, 0xC000_0142, 0x4001_0004] {
+            assert!(matches!(of(code), Exit::Failed(_)), "{code:#x}");
+        }
+        assert_eq!((of(0), of(3)), (Exit::Clean, Exit::AlreadyRunning));
+        assert_eq!(of(0xC000_0005).problem().as_deref(), Some("exit code 0xC0000005"));
+        assert_eq!(of(1).problem().as_deref(), Some("exit code 1"));
+    }
 }

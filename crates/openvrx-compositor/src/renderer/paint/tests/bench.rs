@@ -43,6 +43,11 @@ impl Pixels {
         [r, g, b]
     }
 
+    /// All four bytes of a pixel.
+    pub fn all(&self, x: u32, y: u32) -> [u8; 4] {
+        self.data[(y * self.size[0] + x) as usize]
+    }
+
     /// Middle of everything that isn't black, weighted by its light, in
     /// pixels.  `None` when everything is black.
     pub fn center(&self) -> Option<[f32; 2]> {

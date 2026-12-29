@@ -17,8 +17,10 @@ use crate::app::AppAction;
 use crate::prefs::Prefs;
 
 mod backgrounds;
+mod button_icons;
 mod colors;
-mod device_models;
+mod device_icons;
+pub(crate) mod device_models;
 pub(super) mod editors;
 mod elements;
 mod example;
@@ -39,17 +41,19 @@ pub enum Section {
     Colors,
     Text,
     StatusWindow,
+    Icons,
     Notifications,
     Surroundings,
     Elements,
 }
 
 impl Section {
-    pub const ALL: [Section; 7] = [
+    pub const ALL: [Section; 8] = [
         Section::Themes,
         Section::Colors,
         Section::Text,
         Section::StatusWindow,
+        Section::Icons,
         Section::Notifications,
         Section::Surroundings,
         Section::Elements,
@@ -61,6 +65,7 @@ impl Section {
             Section::Colors => "Colors",
             Section::Text => "Text and layout",
             Section::StatusWindow => "Status window",
+            Section::Icons => "Icons",
             Section::Notifications => "Notifications",
             Section::Surroundings => "Surroundings",
             Section::Elements => "Every element",
@@ -218,19 +223,37 @@ static GROUPS: &[Group] = &[
         reset: Some(status_window::reset_logo),
     },
     Group {
-        section: Section::StatusWindow,
+        section: Section::Icons,
+        icon: icons::IMAGE,
+        title: "Each device icon",
+        detail: "Your own pictures, colors and sizes",
+        words: "replace custom picture image photo png svg gif logo single one headset controller tracker base station lighthouse serial",
+        show: device_icons::show,
+        reset: Some(device_icons::reset),
+    },
+    Group {
+        section: Section::Icons,
         icon: icons::SQUARES_FOUR,
-        title: "Device icons",
+        title: "All device icons",
         detail: "Colors, size and movement",
         words: "steamvr colour tint gradient spacing blink green role animate animation move breathe pulse bob sway wave",
         show: status_window::show_icons,
         reset: Some(status_window::reset_icons),
     },
     Group {
+        section: Section::Icons,
+        icon: icons::CURSOR_CLICK,
+        title: "Buttons and pages",
+        detail: "The icons of the dashboard and of these settings",
+        words: "replace custom own picture image photo png svg gif logo button rail bar sidebar menu colour size library room power camera",
+        show: button_icons::show,
+        reset: Some(button_icons::reset),
+    },
+    Group {
         section: Section::Notifications,
         icon: icons::BELL,
         title: "Notifications",
-        detail: "Devices connecting, low batteries and runtime events",
+        detail: "Problems and low batteries; with \u{201C}Everything\u{201D}, devices that come and go too",
         words: "toast popup message level errors warnings corner place time duration seconds",
         show: notices::show_notices,
         reset: Some(notices::reset_notices),
@@ -284,8 +307,8 @@ static GROUPS: &[Group] = &[
         section: Section::Surroundings,
         icon: icons::GAME_CONTROLLER,
         title: "Device models in the headset",
-        detail: "Which ones show, their opacity and a tint",
-        words: "render model controller tracker base station lighthouse transparent see through color tint hide",
+        detail: "Which ones show, their opacity, tint and reflections",
+        words: "render model controller tracker base station lighthouse transparent see through color tint hide light shiny gloss reflections",
         show: device_models::show,
         reset: None,
     },
@@ -335,6 +358,12 @@ impl Group {
     }
 }
 
+/// Every group for the search across all settings: its section, its title,
+/// and what else it is found by.
+pub(super) fn groups() -> impl Iterator<Item = (Section, &'static str, [&'static str; 3])> {
+    GROUPS.iter().map(|group| (group.section, group.title, [group.detail, group.section.label(), group.words]))
+}
+
 /// What can be taken back.
 struct Undo {
     /// What happened.
@@ -354,11 +383,15 @@ pub struct State {
     undo: Option<Undo>,
     /// The file dialog that is open, and what for.
     picker: Option<(Pick, Receiver<Option<PathBuf>>)>,
+    /// Pictures that are being read, and what for.
+    importing: Vec<(Pick, Receiver<Result<PathBuf, String>>)>,
     /// What came of the last file that was chosen or written.
     message: Option<(Tone, String)>,
     themes: themes::State,
     text: text::State,
     status: status_window::State,
+    device_icons: device_icons::State,
+    button_icons: button_icons::State,
     notices: notices::State,
     surroundings: surroundings::State,
     elements: elements::State,
@@ -372,6 +405,12 @@ impl State {
         }
         self.section = section;
         self.search.clear();
+    }
+
+    /// Show the settings of one device's icon.
+    pub fn go_to_icon(&mut self, serial: &str) {
+        self.go(Section::Icons);
+        self.device_icons.target = device_icons::Target::Device(serial.to_owned());
     }
 
     /// Search for something (used by the screenshot tour).  When that is
@@ -412,6 +451,7 @@ fn change(ctx: &mut PageCtx<'_>, text: impl Into<String>, theme: bool, apply: im
 pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     let before = ctx.prefs.clone();
     editors::poll_picker(ctx);
+    editors::keep_awake(ui, &ctx.state.personalize);
 
     let state = &mut ctx.state.personalize;
     ui.horizontal(|ui| {
@@ -438,7 +478,7 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     let groups: Vec<&Group> = if query.is_empty() {
         let section = ctx.state.personalize.section;
         match section {
-            Section::StatusWindow => status_window::preview(ui, ctx),
+            Section::StatusWindow | Section::Icons => status_window::preview(ui, ctx),
             Section::Surroundings => surroundings::preview(ui, ctx),
             _ => {}
         }

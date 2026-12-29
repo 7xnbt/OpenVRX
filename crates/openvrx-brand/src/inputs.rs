@@ -15,6 +15,7 @@ use crate::metrics;
 use crate::motion;
 use crate::styled::{self, Styled};
 use crate::theme::{font, mix, palette};
+use crate::widgets::spot;
 
 /// Width of the column the controls of a settings page stand in.
 pub const CONTROL_COLUMN: f32 = 220.0;
@@ -59,7 +60,8 @@ pub fn setting_row<R>(ui: &mut Ui, title: &str, description: &str, control: impl
 
     let mut out = None;
     let mut used = Vec2::ZERO;
-    ui.vertical(|ui| {
+    let marked = spot::before_row(ui, title);
+    let drawn = ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = row.spacing(8.0);
         ui.add_space(row.spacing(4.0));
         if !beside {
@@ -89,6 +91,7 @@ pub fn setting_row<R>(ui: &mut Ui, title: &str, description: &str, control: impl
         }
         ui.add_space(row.spacing(4.0));
     });
+    spot::mark(ui, marked, drawn.response.rect);
     if last != Some(used) {
         ui.data_mut(|d| d.insert_temp(id, used));
         // Lay this frame out again where the measured size moves anything.

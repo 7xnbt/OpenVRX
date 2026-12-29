@@ -24,6 +24,7 @@ pub mod client;
 pub mod events;
 pub mod formats;
 pub mod console;
+pub mod headset_tracker;
 pub mod launch;
 pub mod overlay;
 pub mod protocol;

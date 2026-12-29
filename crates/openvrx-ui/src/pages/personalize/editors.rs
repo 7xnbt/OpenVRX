@@ -2,18 +2,20 @@
 //! file.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::TryRecvError;
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
 use egui::color_picker::{color_edit_button_srgba, Alpha};
 use egui::{pos2, vec2, Id, Rect, RichText, Sense, Stroke, StrokeKind, Ui};
+use openvrx_assets::own_picture;
 use openvrx_brand::color::{Rgb, Swatches};
 use openvrx_brand::look::FontChoice;
+use openvrx_brand::own_icon::IconPlace;
 use openvrx_brand::theme::{c, font, palette, Tone};
 use openvrx_brand::widgets::{self, Btn};
 use openvrx_brand::{icons, metrics};
 
-use super::{themes, PageCtx};
+use super::{button_icons, device_icons, themes, PageCtx};
 use crate::platform;
 use crate::skin::{FillKind, Gradient, Rgba8};
 use crate::sound;
@@ -30,6 +32,10 @@ pub enum Pick {
     Panorama,
     /// The sky of the surroundings in the headset.
     HeadsetPanorama,
+    /// The icon of a kind of device, or of a single one.
+    DeviceIcon(device_icons::Target),
+    /// One of OpenVRX's own icons.
+    ButtonIcon(IconPlace),
     Font,
     Sound,
     ImportTheme,
@@ -38,6 +44,9 @@ pub enum Pick {
 }
 
 const PICTURES: (&str, &str) = ("Pictures", "*.png;*.jpg;*.jpeg;*.bmp;*.tga");
+/// What [`import_picture`] can read.
+const ANY_PICTURE: (&str, &str) =
+    ("Pictures", "*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp;*.ico;*.tif;*.tiff;*.tga;*.svg;*.heic;*.avif");
 const ALL: (&str, &str) = ("All files", "*.*");
 const THEMES: (&str, &str) = ("OpenVRX themes", "*.toml");
 
@@ -49,12 +58,47 @@ pub fn pick(ctx: &mut PageCtx<'_>, pick: Pick, save_as: Option<&str>) {
     let rx = match &pick {
         Pick::Picture => platform::pick_file("Choose a background picture", &[PICTURES, ALL], None),
         Pick::Panorama | Pick::HeadsetPanorama => platform::pick_file("Choose a panorama picture", &[PICTURES, ALL], None),
+        Pick::DeviceIcon(_) | Pick::ButtonIcon(_) => platform::pick_file("Choose a picture for this icon", &[ANY_PICTURE, ALL], None),
         Pick::Font => platform::pick_file("Choose a font", &[("Fonts", "*.ttf;*.otf;*.ttc"), ALL], None),
         Pick::Sound => platform::pick_file("Choose a sound", &[("Sounds", "*.wav"), ALL], None),
         Pick::ImportTheme => platform::pick_file("Import a theme", &[THEMES, ALL], None),
         Pick::ExportTheme(_) => platform::pick_file("Export a theme", &[THEMES], save_as),
     };
     ctx.state.personalize.picker = Some((pick, rx));
+}
+
+/// Read a picture of any kind and keep it as an icon, away from the interface:
+/// a large photo takes a moment.
+fn import_picture(chosen: PathBuf) -> Receiver<Result<PathBuf, String>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let work = move || {
+        let folder = own_picture::folder(&openvrx_core::logging::runtime_dir());
+        let _ = tx.send(own_picture::import(&chosen, &folder).map_err(|why| why.to_string()));
+    };
+    if let Err(why) = std::thread::Builder::new().name("own-picture".into()).spawn(work) {
+        tracing::warn!("a picture can't be read: {why}");
+    }
+    rx
+}
+
+/// Use the pictures that were read since the last time.
+fn poll_pictures(ctx: &mut PageCtx<'_>) {
+    for (pick, rx) in std::mem::take(&mut ctx.state.personalize.importing) {
+        let picture = match rx.try_recv() {
+            Ok(picture) => picture,
+            Err(TryRecvError::Empty) => {
+                ctx.state.personalize.importing.push((pick, rx));
+                continue;
+            }
+            Err(TryRecvError::Disconnected) => Err("it couldn't be read".to_owned()),
+        };
+        match (picture, pick) {
+            (Ok(picture), Pick::DeviceIcon(target)) => device_icons::use_picture(ctx.prefs, &target, picture),
+            (Ok(picture), Pick::ButtonIcon(place)) => button_icons::use_picture(ctx.prefs, place, picture),
+            (Ok(_), other) => tracing::error!("{other:?} isn't an icon"),
+            (Err(why), _) => ctx.state.personalize.message = Some((Tone::Bad, format!("That picture can't be used: {why}."))),
+        }
+    }
 }
 
 /// A button that opens a file dialog, or the one that is open already.
@@ -68,6 +112,7 @@ pub fn pick_button(ui: &mut Ui, ctx: &mut PageCtx<'_>, label: &str, icon: &str, 
 
 /// Use the file that was chosen, once the dialog is closed.
 pub fn poll_picker(ctx: &mut PageCtx<'_>) {
+    poll_pictures(ctx);
     let state = &mut ctx.state.personalize;
     let Some((_, rx)) = &state.picker else { return };
     let chosen = match rx.try_recv() {
@@ -83,6 +128,7 @@ pub fn poll_picker(ctx: &mut PageCtx<'_>) {
             let background = &mut ctx.prefs.skin.background;
             (background.image, background.kind) = (Some(path), FillKind::Image);
         }
+        Pick::DeviceIcon(_) | Pick::ButtonIcon(_) => wait_for(state, pick, import_picture(path)),
         Pick::Panorama => ctx.prefs.environment.panorama = Some(path),
         Pick::HeadsetPanorama => {
             if let Some(mut config) = ctx.config() {
@@ -97,6 +143,21 @@ pub fn poll_picker(ctx: &mut PageCtx<'_>) {
         },
         Pick::ImportTheme => themes::import(ctx, &path),
         Pick::ExportTheme(saved) => themes::export(ctx, &saved, &path),
+    }
+}
+
+/// Use a picture once it is read.  The one chosen last for an icon counts,
+/// however long another takes.
+pub(super) fn wait_for(state: &mut super::State, pick: Pick, picture: Receiver<Result<PathBuf, String>>) {
+    state.importing.retain(|(other, _)| *other != pick);
+    state.importing.push((pick, picture));
+}
+
+/// Look again soon while a file is being chosen or read: neither can wake the
+/// window, which sleeps while the runtime is stopped.
+pub fn keep_awake(ui: &Ui, state: &super::State) {
+    if state.picker.is_some() || !state.importing.is_empty() {
+        ui.ctx().request_repaint_after(Duration::from_millis(100));
     }
 }
 

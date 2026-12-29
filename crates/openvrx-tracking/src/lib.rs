@@ -21,6 +21,7 @@
 //!   ruin otherwise excellent tracking.
 
 pub mod bench;
+pub mod bridge;
 pub mod fusion;
 pub mod history;
 pub mod kalman;

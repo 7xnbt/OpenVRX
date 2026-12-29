@@ -22,6 +22,7 @@ const BOUNDARY: &str = include_str!("../shaders/boundary.hlsl");
 const MODELS: &str = include_str!("../shaders/models.hlsl");
 const LENS: &str = include_str!("../shaders/lens.hlsl");
 const CAMERA: &str = include_str!("../shaders/camera.hlsl");
+const MOTION: &str = include_str!("../shaders/motion.hlsl");
 
 macro_rules! programs {
     ($($(#[$doc:meta])* $name:ident = $source:ident $entry:literal $profile:literal,)*) => {
@@ -87,6 +88,22 @@ programs! {
     BlendPs = LENS "blend_ps" "ps_5_0",
     /// One colour over everything.
     ColorPs = LENS "color_ps" "ps_5_0",
+    /// Motion smoothing: a small picture of the brightness.
+    BrightnessPs = MOTION "brightness_ps" "ps_5_0",
+    /// That of two frames beside each other.
+    PairPs = MOTION "pair_ps" "ps_5_0",
+    /// Half the size.
+    HalfPs = MOTION "half_ps" "ps_5_0",
+    /// How every place moved.
+    SearchPs = MOTION "search_ps" "ps_5_0",
+    /// How far that can be trusted.
+    TrustPs = MOTION "trust_ps" "ps_5_0",
+    /// The same without strays.
+    AgreedPs = MOTION "agreed_ps" "ps_5_0",
+    /// A net that moves on.
+    MovedVs = MOTION "moved_vs" "vs_5_0",
+    /// Where its places came from.
+    MovedPs = MOTION "moved_ps" "ps_5_0",
 }
 
 /// Every program as the graphics driver takes it.

@@ -35,8 +35,9 @@ openvrx-input.workspace = true
 openvrx-room-setup = { workspace = true, features = ["pictures"] }
 openvrx-tracking.workspace = true
 openvrx-audio.workspace = true
-openvrx-assets = { workspace = true, features = ["devices", "tint"] }
+openvrx-assets = { workspace = true, features = ["devices", "tint", "own-pictures"] }
 openvrx-brand = { workspace = true, features = ["egui", "png"] }
+openvrx-diagnostics.workspace = true
 eframe.workspace = true
 egui.workspace = true
 glam.workspace = true

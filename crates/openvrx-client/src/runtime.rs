@@ -11,6 +11,7 @@ use openvrx_core::time::shared_now_ns;
 use openvrx_ipc::launch::RuntimeProgram;
 use openvrx_ipc::protocol::{endpoint, ClientKind, Endpoint, Request, Response};
 use openvrx_ipc::session::{AppErrorCode, AppRequest, AppResponse, DeviceDetail, DisplayDetail};
+use openvrx_ipc::tools::{ToolRequest, ToolResponse};
 use openvrx_ipc::shared::{runtime_block_name, AppEvent, DevicePose, RuntimeBlock, SharedBlock, MAX_DEVICES, RUNTIME_STARTING};
 use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
 use windows_sys::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
@@ -192,6 +193,17 @@ impl RuntimeLink {
         }
     }
 
+    /// Ask what the device tools ask: pairing, base stations, firmware, the
+    /// headset tracker.  `None` when it was done and there is nothing to
+    /// answer.  The runtime refuses applications.
+    pub fn tool(&self, tool: ToolRequest) -> Result<Option<ToolResponse>, ClientError> {
+        match self.request(Request::Tool { tool })? {
+            Response::Tool { tool } => Ok(Some(tool)),
+            Response::Ok => Ok(None),
+            other => Err(ClientError::Incompatible(format!("the runtime answered with {other:?}"))),
+        }
+    }
+
     /// Make a request of an application.
     pub fn app(&self, request: AppRequest) -> Result<AppResponse, ClientError> {
         match self.request(Request::App { app: request })? {
@@ -231,7 +243,7 @@ impl RuntimeLink {
         if shared.class.load(Ordering::Acquire) == 0 {
             return None;
         }
-        let generation = shared.generation.load(Ordering::Acquire);
+        let generation = self.block.display_generation.load(Ordering::Acquire);
         refresh(&mut lock(&self.display), generation, || match self.app(AppRequest::GetDisplay)? {
             AppResponse::Display { display } => Ok(display),
             other => Err(ClientError::Incompatible(format!("the runtime answered with {other:?}"))),

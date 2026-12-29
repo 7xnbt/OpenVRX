@@ -37,6 +37,7 @@ mod pacing;
 mod paint;
 mod picture;
 mod plan;
+mod presence;
 mod progress;
 mod ramp;
 mod reports;

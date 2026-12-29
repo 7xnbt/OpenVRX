@@ -205,9 +205,86 @@ fn the_library_has_the_tiles_the_user_wants() {
     assert!(shelf.contains_key("app:sample.app.1") && shelf["app:sample.app.1"].height() > 150.0);
     let without = bench.places(&state(|l| l.shelf = false));
     assert!(without.keys().all(|name| !name.starts_with("all:")));
-    assert!(without["app:sample.app.1"].height() < 150.0 && without.contains_key("order:0"));
+    assert!(without["app:sample.app.1"].height() < 150.0 && without.contains_key("order:recent"));
     // A few have no list below the shelf, but without the shelf they do.
     let mut few = state(|l| l.shelf = false);
     few.applications.iter_mut().for_each(|a| a.truncate(3));
     assert_eq!(bench.places(&few).keys().filter(|name| name.starts_with("app:")).count(), 3);
+}
+
+#[test]
+fn a_star_makes_a_favorite_and_the_rest_of_the_tile_starts_it() {
+    let mut bench = Bench::new(panel, PANEL);
+    let mut state = state(|_| {});
+    state.sessions.clear();
+    state.applications.iter_mut().flatten().for_each(|e| (e.running, e.problem) = (false, None));
+    // In the list, and on the shelf also of the one that the edge cuts off.
+    for name in ["app:sample.app.2", "app:sample.app.5", "all:sample.app.2"] {
+        let key = name.split_once(':').unwrap().1;
+        let asked = bench.click(&state, &format!("star:{name}"));
+        assert!(matches!(&asked[..], [Action::Favorite(k)] if k == key), "{name}: {asked:?}");
+        let asked = bench.click(&state, name);
+        assert!(matches!(&asked[..], [Action::Launch(k)] if k == key), "{name}: {asked:?}");
+    }
+}
+
+#[test]
+fn the_library_lists_what_was_chosen_unless_that_is_nothing() {
+    use crate::state::LibraryOrder;
+    let mut bench = Bench::new(panel, PANEL);
+    let mut state = state(|l| l.shelf = false);
+    let listed = |places: &HashMap<String, Rect>| places.keys().filter(|name| name.starts_with("app:")).count();
+    let everything = listed(&bench.places(&state));
+    assert!(!bench.places(&state).contains_key("order:favorites"), "there are none");
+    // Without any, the choice stands for the usual list.
+    state.order = LibraryOrder::Favorites;
+    assert_eq!(listed(&bench.places(&state)), everything);
+    // One that isn't installed any more is none either.
+    state.favorites = vec!["gone".into()];
+    assert!(!bench.places(&state).contains_key("order:favorites"));
+    state.favorites = vec!["gone".into(), "sample.app.3".into(), "sample.app.2".into()];
+    let places = bench.places(&state);
+    assert_eq!(listed(&places), 2);
+    let name = |key: &str| state.applications.iter().flatten().find(|e| e.key == key).unwrap().name.to_lowercase();
+    let is_first = places["app:sample.app.2"].left() < places["app:sample.app.3"].left();
+    assert_eq!(is_first, name("sample.app.2") < name("sample.app.3"), "by name");
+    for (pill, order) in [("recent", LibraryOrder::Recent), ("name", LibraryOrder::Name), ("favorites", LibraryOrder::Favorites)] {
+        let asked = bench.click(&state, &format!("order:{pill}"));
+        assert!(matches!(asked[..], [Action::Order(o)] if o == order), "{asked:?}");
+    }
+}
+
+#[test]
+fn a_game_that_closes_is_shown_and_ended_only_after_a_question() {
+    let mut main = Bench::new(panel, PANEL);
+    let mut state = state(|_| {});
+    crate::sample::closing(&mut state, true, false);
+    let pid = state.closing[0].pid;
+    // The library and the bar lead to its page.
+    state.page = Page::Library;
+    let key = state.closing[0].key.clone();
+    assert!(matches!(main.click(&state, &format!("app:{key}"))[..], [Action::Show(Page::Playing)]), "it isn't started again");
+    let mut below = Bench::new(bar, BAR);
+    assert!(matches!(below.click(&state, "playing")[..], [Action::Show(Page::Playing)]));
+    // It has its time first.
+    state.page = Page::Playing;
+    let places = main.places(&state);
+    assert!(["end", "end-now", "keep-waiting", "resume", "quit"].iter().all(|name| !places.contains_key(*name)), "{places:?}");
+    state.closing[0].can_end = true;
+    let asked = main.click(&state, "end");
+    assert!(matches!(asked[..], [Action::AskToEnd(Some(p))] if p == pid), "nothing is ended yet: {asked:?}");
+    let end = main.places(&state)["end"];
+    state.ending = Some(pid);
+    let places = main.places(&state);
+    assert!(places["keep-waiting"].contains_rect(end) && !places["end-now"].intersects(end), "a double click ends nothing");
+    assert!(!places.contains_key("end"));
+    assert!(matches!(main.click(&state, "keep-waiting")[..], [Action::AskToEnd(None)]));
+    assert!(matches!(main.click(&state, "end-now")[..], [Action::End(p)] if p == pid));
+    // The answer was for another one.
+    state.ending = Some(pid + 1);
+    let places = main.places(&state);
+    assert!(places.contains_key("end") && !places.contains_key("end-now"));
+    // One that only makes room for another can't be ended here.
+    state.closing.clear();
+    assert!(!main.places(&state).contains_key("end"));
 }

@@ -14,6 +14,7 @@
 //! covers = "upright"
 //! ```
 
+use openvrx_brand::own_icon::IconPlace;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -49,6 +50,18 @@ impl RailButton {
             RailButton::Surroundings => "Surroundings",
             RailButton::Status => "Status",
             RailButton::Settings => "Settings",
+        }
+    }
+
+    /// Where its icon can be changed.
+    pub fn icon_place(self) -> IconPlace {
+        match self {
+            RailButton::Library => IconPlace::DashLibrary,
+            RailButton::Room => IconPlace::DashRoom,
+            RailButton::Devices => IconPlace::DashDevices,
+            RailButton::Surroundings => IconPlace::DashSurroundings,
+            RailButton::Status => IconPlace::DashStatus,
+            RailButton::Settings => IconPlace::DashSettings,
         }
     }
 
@@ -135,7 +148,7 @@ pub struct DashboardLayout {
     pub rail_side: RailSide,
     /// The bar has tabs for the monitors.
     pub monitors: bool,
-    /// The bar shows the running game with its frame rate.
+    /// The bar shows the picture of the running game.
     pub game: bool,
     /// The bar has tabs for the pages of other programs.
     pub programs: bool,

@@ -159,7 +159,7 @@ pub fn install(options: &Options, me: &Path, system: &dyn System, step: &mut dyn
     let dir = &options.dir;
     let program = dir.join(PROGRAM);
     if same(me, &program) {
-        return Err("This is the installed copy of OpenVRX. To update it, run the openvrx.exe of the new version.".into());
+        return Err("This is the installed copy of OpenVRX. To update it, open the installer of the new version.".into());
     }
     // A runtime left running without a window would stay the old version.
     let runtime = || system.runtime_running() || in_use(&dir.join("openvrxd.exe"));

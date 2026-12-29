@@ -151,6 +151,8 @@ impl SessionManager {
         let app_key = request.app_key.clone();
         // OpenVRX's own programs, such as its dashboard, are no applications.
         let application = client.kind == ClientKind::Application;
+        let age = running.as_ref().and_then(|process| process.age());
+        self.launch_opened(id, &request, pid, age);
         let scene_changed = {
             let mut inner = lock(&self.inner);
             let mut session = Session {
@@ -204,6 +206,7 @@ impl SessionManager {
             let Some(id) = inner.by_connection.remove(&connection) else { return };
             let Some(session) = inner.sessions.remove(&id) else { return };
             tracing::info!(session = id, app = session.request.name, "a session ended");
+            lock(&self.launches).closed(id, std::time::Instant::now());
             if inner.keyboard.as_ref().is_some_and(|k| k.session == id) {
                 self.end_keyboard(&mut inner, false);
             }

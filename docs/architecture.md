@@ -36,7 +36,19 @@ Each image is drawn for one refresh. The compositor watches how long the
 game's processor and graphics card work take and plans the image one to four
 refreshes ahead, as few as the game needs. An image that is ready too early
 waits for its refresh, so that the next one doesn't find a gap. A frame-rate
-limit is always a whole number of refreshes for each image.
+limit is always a whole number of refreshes for each image. The plan doesn't
+follow every frame: it goes further ahead as soon as images come too late, and
+back only after the game has had time to spare for a while. That while gets
+longer when going back was a mistake.
+
+While a game loads and its image isn't shown, it doesn't have to wait for the
+display. Many games load a little with every frame, so they may start the next
+one at once, up to four times in each refresh, and never wait longer than one
+refresh. Once a game draws steadily, it gets one frame for each refresh again.
+Windows slows down programs whose window isn't in front; for a game that has
+drawn in VR once, OpenVRX switches that off until the game's process ends,
+unless the game or the user has decided about it
+(`openvrx-client/src/power.rs`).
 
 The picture reaches the panel in one of three ways, whichever the driver and
 the graphics card allow: the headset as a monitor, Windows' own interface for
@@ -84,6 +96,23 @@ games see, in four steps:
 Smoothing (a 1€ filter) exists and is off by default. It can't replace good
 measurements, and too much of it is the usual way to make good tracking feel
 late.
+
+A headset that tracks itself and base stations each have a room of their own.
+With a lighthouse device fixed to the headset, the runtime lines the two up
+(the headset tracker). `openvrx-drivers` compares the poses of the two and moves
+every pose of the `lighthouse` driver into the headset's room, before the steps
+above. When one of the two isn't tracked, everything stays as it was lined up.
+
+How the device is fixed is learnt from the same poses while the user moves, and
+again and again after that. A headset that tracks itself drifts by centimetres
+within half a minute, and its poses are for a slightly different moment than
+those of the base stations. So the poses are cut into stretches of two seconds,
+each with an alignment of its own, and the delay between the two systems is
+worked out along with the mount. When the latest poses agree with one another
+but not with the older ones, the device has slipped, and the older ones are
+forgotten.
+
+It is off by default, and does nothing while another driver does the same.
 
 Each step is measured by six scenarios: standing still, steady motion, a sudden
 step, changes of direction, a covered sensor, and swinging back and forth.
@@ -170,7 +199,7 @@ Only `openvrx-core` is used by all others, and it depends on none of them.
 | `openvrx-drivers` | runs SteamVR's drivers |
 | `openvrx-hardware` | which headsets are plugged in, and what they are missing |
 | `openvrx-base-stations` | base stations over Bluetooth: on, off, standby |
-| `openvrx-tracking` | gate, fusion, prediction, benchmarks |
+| `openvrx-tracking` | gate, fusion, prediction, lining up two rooms, benchmarks |
 | `openvrx-lighthouse` | poses from the sweeps of base stations |
 | `openvrx-room-setup` | play area, floor, drawing and checking the boundary |
 | `openvrx-input` | action manifests and bindings |

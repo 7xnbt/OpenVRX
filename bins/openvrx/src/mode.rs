@@ -18,6 +18,17 @@ pub enum Mode {
     Compat,
 }
 
+/// The part that a program with this file name runs: `openvrx-0.1.2-setup.exe`
+/// is the installer, whatever a browser appends to the name.
+pub fn of_program<'a>(name: &str, arguments: &'a [String]) -> (Mode, &'a [String]) {
+    let said = of(arguments);
+    match said.0 {
+        // Without a word for another part, every argument is the installer's.
+        Mode::App if name.to_ascii_lowercase().contains("setup") => (Mode::Setup, arguments),
+        _ => said,
+    }
+}
+
 /// The part, and the arguments that are for it.
 pub fn of(arguments: &[String]) -> (Mode, &[String]) {
     let Some(first) = arguments.first() else { return (Mode::App, arguments) };
@@ -55,6 +66,22 @@ mod tests {
         let arguments: Vec<String> = line.split_whitespace().map(String::from).collect();
         let (mode, rest) = of(&arguments);
         (mode, rest.to_vec())
+    }
+
+    #[test]
+    fn a_file_called_setup_is_the_installer() {
+        let of_program = |name: &str, line: &str| {
+            let arguments: Vec<String> = line.split_whitespace().map(String::from).collect();
+            let (mode, rest) = super::of_program(name, &arguments);
+            (mode, rest.to_vec())
+        };
+        assert_eq!(of_program("openvrx-0.1.2-setup", ""), (Mode::Setup, vec![]));
+        assert_eq!(of_program("OpenVRX-Setup (1)", "/S --desktop"), (Mode::Setup, vec!["/S".into(), "--desktop".into()]));
+        assert_eq!(of_program("openvrx-0.1.2-setup", "--desktop /S"), (Mode::Setup, vec!["--desktop".into(), "/S".into()]));
+        assert_eq!(of_program("openvrx-0.1.2-setup", "setup /S"), (Mode::Setup, vec!["/S".into()]));
+        assert_eq!(of_program("openvrx-0.1.2-setup", "ctl status"), (Mode::Ctl, vec!["status".into()]));
+        assert_eq!(of_program("openvrx", ""), (Mode::App, vec![]));
+        assert_eq!(of_program("openvrx", "--background"), (Mode::App, vec!["--background".into()]));
     }
 
     #[test]

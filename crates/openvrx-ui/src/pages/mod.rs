@@ -28,6 +28,7 @@ pub mod devices;
 pub mod diagnostics;
 pub mod display;
 pub mod drivers;
+pub mod find;
 pub mod general;
 mod hardware;
 mod output;

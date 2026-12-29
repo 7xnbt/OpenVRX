@@ -20,6 +20,7 @@ use openvrx_sessions::lock;
 
 use crate::base_stations::StationPower;
 use crate::daemon::Daemon;
+use crate::headset_tracker;
 
 /// How often news from the drivers is looked at.
 const LOOK_INTERVAL: Duration = Duration::from_millis(250);
@@ -158,6 +159,7 @@ impl Devices {
         };
         devices.use_refresh_rate(config);
         devices.host.set_ipd_override(config.ipd.override_metres());
+        devices.host.set_bridge(headset_tracker::for_host(&config.headset_tracker));
         devices.host.set_stick_deadzone(config.controllers.stick_deadzone);
         devices.host.set_tracking_filters(&config.tracking);
         devices.use_several(config);
@@ -236,6 +238,8 @@ impl Devices {
         if old.ipd != new.ipd {
             self.host.set_ipd_override(new.ipd.override_metres());
         }
+        // The headset tracker is only changed by `headset_tracker::change`,
+        // which tells the host what it doesn't know already.
         if old.controllers.stick_deadzone != new.controllers.stick_deadzone {
             self.host.set_stick_deadzone(new.controllers.stick_deadzone);
         }
@@ -314,7 +318,13 @@ impl Devices {
             tracing::info!(driver = choice.name, "runs: {}", choice.reason);
         }
         *lock(&self.choices) = choices;
+        self.tell_problems(daemon);
+    }
+
+    fn tell_problems(&self, daemon: &Daemon) {
         daemon.set_problem("drivers", self.problem());
+        // A driver that fails has told that itself.
+        daemon.note_problem("failed drivers", self.failures());
     }
 
     /// What the user should know about the drivers.
@@ -327,11 +337,20 @@ impl Devices {
         }
         let crashed = choices.iter().filter(|choice| matches!(choice.reason, Reason::Crashed));
         texts.extend(crashed.map(|choice| format!("The driver {} was left out: {}", choice.name, choice.reason)));
-        let failed = self.host.drivers().into_iter().filter(|driver| driver.state == DriverState::Failed);
-        texts.extend(failed.map(|driver| match driver.message.to_string() {
+        (!texts.is_empty()).then(|| texts.join(" "))
+    }
+
+    /// The drivers that don't work, and why.  One that only misses its headset
+    /// is all right; the list of drivers says so.
+    fn failures(&self) -> Option<String> {
+        let failed = self.host.drivers().into_iter().filter(|driver| {
+            driver.state == DriverState::Failed && !openvrx_drivers::without_headset(&driver.message.to_string())
+        });
+        let texts: Vec<String> = failed.map(|driver| match driver.message.to_string() {
+            _ if driver.needs_restart => format!("The driver {} can only start again after a restart of the runtime.", driver.name),
             message if message.is_empty() => format!("The driver {} doesn't work.", driver.name),
             message => format!("The driver {} doesn't work: {message}", driver.name),
-        }));
+        }).collect();
         (!texts.is_empty()).then(|| texts.join(" "))
     }
 
@@ -350,6 +369,11 @@ impl Devices {
                 interfaces: driver.interfaces,
                 refused: driver.refused_interfaces,
                 error: Some(driver.message.to_string()).filter(|message| !loaded && !message.is_empty()),
+                needs_restart: driver.needs_restart,
+                unused: choices.iter().any(|choice| {
+                    let harmless = matches!(choice.reason, Reason::TurnedOff | Reason::TurnedOffInSteamVr | Reason::OtherDriver(_));
+                    choice.name == driver.name && harmless
+                }),
                 name: driver.name,
             }
         };
@@ -425,7 +449,7 @@ fn work(daemon: &Weak<Daemon>, orders: &Receiver<Order>, events: &Receiver<HostE
             handle(&daemon, event);
         }
         if changed {
-            daemon.set_problem("drivers", daemon.devices.problem());
+            daemon.devices.tell_problems(&daemon);
         }
         if daemon.devices.real {
             daemon.devices.stations.look(&daemon);
@@ -433,7 +457,8 @@ fn work(daemon: &Weak<Daemon>, orders: &Receiver<Order>, events: &Receiver<HostE
     }
 }
 
-fn handle(daemon: &Daemon, event: HostEvent) {
+/// Do what follows from what a driver, or its host, did.
+pub(crate) fn handle(daemon: &Daemon, event: HostEvent) {
     match event {
         HostEvent::StateChanged { driver } => tracing::debug!(driver, "its state has changed"),
         HostEvent::RestartRequested { driver, reason, .. } => {
@@ -445,6 +470,7 @@ fn handle(daemon: &Daemon, event: HostEvent) {
         }
         // The dashboard shows it in the headset, as SteamVR does.
         HostEvent::HeadsetIpd { metres } => daemon.sessions.headset_ipd_changed(metres),
+        HostEvent::BridgeCalibrated { .. } => headset_tracker::keep(daemon),
         // The Steam client tells the headset how to reach Steam Link's
         // driver, as with SteamVR.  The text holds a key: it isn't logged.
         HostEvent::SteamLinkReady { driver, connection } => {

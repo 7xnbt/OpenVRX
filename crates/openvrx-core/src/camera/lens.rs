@@ -97,14 +97,45 @@ impl Lens {
     /// picture.  Outside of 0 to 1 the camera doesn't see it; `None` is
     /// beyond what the lens is known for.
     pub fn project(&self, direction: Vec3) -> Option<[f32; 2]> {
+        self.project_within(direction, self.limit())
+    }
+
+    /// The same for many directions: `limit` is what [`Lens::limit`] says,
+    /// which takes much longer to find out than all the rest.
+    pub fn project_within(&self, direction: Vec3, limit: f32) -> Option<[f32; 2]> {
         let aside = direction.truncate().length();
         let angle = aside.atan2(-direction.z);
-        if !angle.is_finite() || angle > self.limit() {
+        if !angle.is_finite() || angle > limit {
             return None;
         }
         // Close to the middle the radius is the angle, which is the tangent.
         let scale = if aside > 1e-6 { self.radius(angle) / aside } else { 1.0 / (-direction.z).max(1e-6) };
         Some([self.center[0] + self.focal[0] * scale * direction.x, self.center[1] - self.focal[1] * scale * direction.y])
+    }
+
+    /// The direction, as long as one, that lands at this place of the
+    /// picture: [`Lens::project`] the other way round.  `None` beyond what the
+    /// lens is known for.
+    pub fn direction(&self, at: [f32; 2]) -> Option<Vec3> {
+        let across = (at[0] - self.center[0]) / self.focal[0];
+        let up = (self.center[1] - at[1]) / self.focal[1];
+        let radius = across.hypot(up);
+        let (mut low, mut high) = (0.0, self.limit());
+        if !radius.is_finite() || radius > self.radius(high) {
+            return None;
+        }
+        // The radius only grows up to there.
+        for _ in 0..24 {
+            let middle = (low + high) / 2.0;
+            if self.radius(middle) < radius {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        let (sin, cos) = low.sin_cos();
+        let aside = if radius > 1e-6 { sin / radius } else { 1.0 };
+        Some(Vec3::new(across * aside, up * aside, -cos).normalize())
     }
 
     /// The largest part a flat picture can show of what the camera sees,
@@ -178,6 +209,20 @@ mod tests {
         }
         assert_eq!(lens.project(Vec3::Z), None, "nothing behind it");
         assert_eq!(lens.project(Vec3::new(f32::NAN, 0.0, -1.0)), None);
+    }
+
+    #[test]
+    fn a_place_in_the_picture_has_a_direction() {
+        for lens in [fisheye(), Lens { bend: Bend::Straight, ..fisheye() }] {
+            for (x, y) in [(0.49, 0.51), (0.2, 0.3), (0.9, 0.1), (0.5, 0.95)] {
+                let direction = lens.direction([x, y]).expect("the lens is known there");
+                let back = lens.project(direction).unwrap();
+                assert!((back[0] - x).abs() < 1e-4 && (back[1] - y).abs() < 1e-4, "{x} {y}: {back:?}");
+                assert!((direction.length() - 1.0).abs() < 1e-5);
+            }
+        }
+        assert_eq!(fisheye().direction([9.0, 0.5]), None, "far outside");
+        assert_eq!(fisheye().direction([f32::NAN, 0.5]), None);
     }
 
     #[test]

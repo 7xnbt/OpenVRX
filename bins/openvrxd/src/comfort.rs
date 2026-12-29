@@ -1,7 +1,7 @@
 //! What SteamVR does on the side while VR runs: the headset as Windows'
 //! sound device and the sound mirror, the warning sound when the headset
-//! leaves the play area, turning idle controllers off, and treating a
-//! headset that lies still as taken off.
+//! leaves the play area, turning idle controllers off, treating a headset
+//! that lies still as taken off, and keeping the PC awake while it is used.
 //!
 //! One thread, a few times a second; nothing that is drawn waits for it.
 
@@ -21,6 +21,8 @@ use openvrx_core::registry::DeviceEntry;
 use openvrx_ipc::session::AppKind;
 use openvrx_room_setup::{Crossing, LeavingWatch, Universe};
 
+use crate::awake::{self, Awake};
+use crate::crash;
 use crate::daemon::Daemon;
 
 /// How often it looks.
@@ -77,10 +79,14 @@ fn work(daemon: &Weak<Daemon>, stop: &AtomicBool, real: bool) {
     let mut stillness = Stillness::default();
     let mut was_locked = false;
     let mut quiet_since: Option<Instant> = None;
+    let mut awake = Awake::default();
     while !stop.load(Ordering::Acquire) {
         std::thread::park_timeout(ROUND);
         let Some(daemon) = daemon.upgrade() else { break };
+        // A driver may have taken this over since the last round.
+        crash::stay();
         if daemon.is_ending() {
+            awake.set(false);
             continue;
         }
         let config = daemon.settings.current();
@@ -148,6 +154,7 @@ fn work(daemon: &Weak<Daemon>, stop: &AtomicBool, real: bool) {
             daemon.sessions.publisher().set_headset_idle(false);
         }
         stillness.forget_others(&seen);
+        awake.set(awake::wanted(real, headset_still, locked));
         // Nothing has happened for long: OpenVRX ends, as SteamVR does after
         // the time chosen in "Exit SteamVR after".
         let quiet = !in_vr && headset_still.is_none_or(|still| still >= ROUND * 2);

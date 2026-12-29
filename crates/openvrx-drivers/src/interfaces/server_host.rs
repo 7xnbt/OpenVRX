@@ -171,6 +171,7 @@ unsafe extern "system" fn get_raw_tracked_device_poses<const VERSION: u32>(
         if poses.is_null() {
             return;
         }
+        call.driver.reads_poses.store(true, Ordering::Relaxed);
         let run = call.driver.run();
         for index in 0..count {
             let device = run.as_ref().and_then(|run| run.context.registry().get_by_index(index));

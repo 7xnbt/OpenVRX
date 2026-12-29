@@ -87,6 +87,7 @@ pub struct Library {
 
 impl Library {
     pub fn load() -> Self {
+        stay_out_of_the_users_folder();
         let here = std::env::current_exe().expect("the test is a file");
         let folders = here.ancestors().skip(1).take(2);
         let file = folders.map(|folder| folder.join("openvrx_openvr.dll")).find(|file| file.is_file());
@@ -122,6 +123,22 @@ impl Library {
             code => Err(code),
         }
     }
+}
+
+/// The library writes a log for every program, and these tests are many
+/// programs: their logs go to a folder of their own.  Programs that a test
+/// starts inherit it.
+fn stay_out_of_the_users_folder() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if std::env::var_os("OPENVRX_HOME").is_none() {
+            std::env::set_var("OPENVRX_HOME", std::env::temp_dir().join("openvrx-openvr-tests"));
+        }
+        // Cargo gives the programs new names all the time.
+        if openvrx_core::logging::runtime_dir().starts_with(std::env::temp_dir()) {
+            openvrx_core::logging::tidy_app_logs(&openvrx_core::logging::app_log_dir(), std::time::SystemTime::now());
+        }
+    });
 }
 
 /// A program that uses VR.

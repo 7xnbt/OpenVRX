@@ -182,7 +182,6 @@ pub struct Model {
     pub benchmarks: Option<Result<Vec<BenchmarkLine>, String>>,
     pub bench_running: bool,
     pub report: Option<Result<String, String>>,
-    pub report_running: bool,
     pub timing: VecDeque<TimingSample>,
     pub console: VecDeque<ConsoleLine>,
     pub console_pending: u32,
@@ -192,6 +191,9 @@ pub struct Model {
     pub turning_off: TurningOff,
     low_battery: BTreeSet<u32>,
     tracking_toast: BTreeMap<u32, Instant>,
+    /// Errors of drivers that the user was told about since the runtime
+    /// started.
+    told_errors: BTreeSet<(String, String)>,
 }
 
 impl Default for Model {
@@ -218,7 +220,6 @@ impl Default for Model {
             benchmarks: None,
             bench_running: false,
             report: None,
-            report_running: false,
             timing: VecDeque::new(),
             console: VecDeque::new(),
             console_pending: 0,
@@ -226,6 +227,7 @@ impl Default for Model {
             turning_off: TurningOff::default(),
             low_battery: BTreeSet::new(),
             tracking_toast: BTreeMap::new(),
+            told_errors: BTreeSet::new(),
         }
     }
 }
@@ -266,12 +268,12 @@ impl Model {
                     self.devices.clear();
                     self.history.clear();
                     self.bench_running = false;
-                    self.report_running = false;
                     self.timing.clear();
                     self.console_pending = 0;
                     self.live = Live::default();
                     (self.room_status, self.room_line) = (RoomStatus::default(), None);
                     self.turning_off.clear();
+                    self.told_errors.clear();
                 }
                 if !(conn == Conn::Connecting && matches!(self.conn, Conn::Down(_))) {
                     self.conn = conn;
@@ -349,7 +351,6 @@ impl Model {
                 }
             }
             Update::BenchStarted => self.bench_running = true,
-            Update::ReportStarted => self.report_running = true,
             Update::Benchmarks(r) => {
                 self.bench_running = false;
                 match &r {
@@ -363,10 +364,10 @@ impl Model {
                 self.benchmarks = Some(r);
             }
             Update::Report(r) => {
-                self.report_running = false;
-                match &r {
-                    Ok(path) => notices.push(Notice::new(Tone::Ok, "Support report written", path.clone())),
-                    Err(e) => notices.push(Notice::new(Tone::Bad, "Couldn't write the report", e.clone())),
+                // It is only a part of the problem report, which says so when
+                // it is missing.
+                if let Err(error) = &r {
+                    tracing::warn!(%error, "the runtime couldn't write its part of the report");
                 }
                 self.report = Some(r);
             }
@@ -378,7 +379,6 @@ impl Model {
             Update::Done(Task::ResetSeated, Ok(())) => {
                 notices.push(Notice::new(Tone::Ok, "Seated position reset", "Forward is now where the headset faces."))
             }
-            Update::Done(Task::Launch(name), Ok(())) => notices.push(Notice::new(Tone::Info, format!("Starting {name}"), "")),
             Update::Done(Task::TurnOff { device, name }, Ok(())) => {
                 self.turning_off.asked(device, Instant::now());
                 notices.push(Notice::new(Tone::Info, format!("Turning off the {}", name.to_lowercase()), "Its driver was asked to turn it off."));
@@ -436,6 +436,9 @@ impl Model {
         self.device(id).map(display_name).unwrap_or_else(|| format!("Device {id}"))
     }
 
+    /// What pops up for an event.  A warning is something the user can't see
+    /// yet or has to act on: devices that come and go are in the status
+    /// window, and so are the application that runs and the headset's tracking.
     fn notice_for(&mut self, event: &RuntimeEvent) -> Option<Notice> {
         match event {
             RuntimeEvent::DashboardOpened { .. } | RuntimeEvent::DashboardClosed { .. } => {
@@ -443,7 +446,7 @@ impl Model {
                 None
             }
             RuntimeEvent::DeviceAdded { device, .. } => Some(Notice::new(Tone::Info, format!("{} connected", self.name_of(device.0)), "")),
-            RuntimeEvent::DeviceRemoved { device, .. } => Some(Notice::new(Tone::Warn, format!("{} disconnected", self.name_of(device.0)), "")),
+            RuntimeEvent::DeviceRemoved { device, .. } => Some(Notice::new(Tone::Info, format!("{} disconnected", self.name_of(device.0)), "")),
             RuntimeEvent::TrackingStateChanged { device, result, .. } => {
                 let class = self.device(device.0).map(|d| d.descriptor.class);
                 if matches!(class, Some(DeviceClass::TrackingReference)) {
@@ -456,7 +459,7 @@ impl Model {
                 }
                 let n = match result {
                     TrackingResult::Lost | TrackingResult::OutOfRange => Notice::new(
-                        Tone::Warn,
+                        Tone::Info,
                         format!("{} lost tracking", self.name_of(device.0)),
                         "Check that nothing covers it and that it is in the tracked space.",
                     ),
@@ -466,7 +469,9 @@ impl Model {
                 Some(n)
             }
             RuntimeEvent::HardwareConnected { name, .. } => Some(Notice::new(Tone::Info, format!("{name} plugged in"), "")),
-            RuntimeEvent::HardwareDisconnected { name, .. } => Some(Notice::new(Tone::Warn, format!("{name} unplugged"), "")),
+            RuntimeEvent::HardwareDisconnected { name, .. } => Some(Notice::new(Tone::Info, format!("{name} unplugged"), "")),
+            // Some say the same with every round.
+            RuntimeEvent::ProviderError { provider, message } if !self.told_errors.insert((provider.clone(), message.clone())) => None,
             RuntimeEvent::ProviderError { provider, message } => {
                 Some(Notice::new(Tone::Bad, format!("{provider} reported an error"), message.clone()))
             }
@@ -478,7 +483,6 @@ impl Model {
                 };
                 Some(Notice::new(tone, text.clone(), ""))
             }
-            RuntimeEvent::ApplicationLaunched { app_key, .. } => Some(Notice::new(Tone::Info, "Application connected", app_key.clone())),
             _ => None,
         }
     }
@@ -624,10 +628,13 @@ pub fn describe_event(model: &Model, event: &RuntimeEvent) -> (&'static str, Ton
         RuntimeEvent::RoomChanged => (icons::BOUNDING_BOX, Tone::Neutral, "Room setup changed".into()),
         RuntimeEvent::DashboardOpened { .. } => (icons::SQUARES_FOUR, Tone::Neutral, "Dashboard opened".into()),
         RuntimeEvent::DashboardClosed { .. } => (icons::SQUARES_FOUR, Tone::Neutral, "Dashboard closed".into()),
-        RuntimeEvent::ApplicationLaunched { app_key, .. } => (icons::APP_WINDOW, Tone::Info, format!("{app_key} connected")),
-        RuntimeEvent::ApplicationExited { app_key } => (icons::APP_WINDOW, Tone::Neutral, format!("{app_key} exited")),
+        RuntimeEvent::ApplicationLaunched { app_key, .. } => {
+            (icons::APP_WINDOW, Tone::Info, format!("{} connected", model.live.name_of(app_key)))
+        },
+        RuntimeEvent::ApplicationExited { app_key } => (icons::APP_WINDOW, Tone::Neutral, format!("{} exited", model.live.name_of(app_key))),
         RuntimeEvent::ShuttingDown => (icons::POWER, Tone::Warn, "Runtime shutting down".into()),
         RuntimeEvent::ProviderError { provider, message } => (icons::WARNING_CIRCLE, Tone::Bad, format!("{provider}: {message}")),
+        RuntimeEvent::ProviderUnused { provider, message } => (icons::INFO, Tone::Info, format!("{provider}: {message}")),
         RuntimeEvent::BoundaryCrossed { device, distance } => {
             (icons::BOUNDING_BOX, Tone::Warn, format!("{} crossed the boundary ({:.2} m)", name(device.0), distance))
         }

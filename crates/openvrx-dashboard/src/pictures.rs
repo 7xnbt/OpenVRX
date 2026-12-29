@@ -1,5 +1,7 @@
 //! Reads the pictures of applications on a thread of its own.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 
@@ -34,6 +36,8 @@ const MOST_PIXELS: u32 = 16_384;
 pub struct Loaded {
     /// The application it belongs to.
     pub key: String,
+    /// The file it was read from.
+    path: PathBuf,
     /// The picture and its average colour; `None` when it can't be read.
     pub picture: Option<(ColorImage, Color32)>,
 }
@@ -42,6 +46,8 @@ pub struct Loaded {
 pub struct Loader {
     wanted: Sender<(String, PathBuf, u32)>,
     loaded: Receiver<Loaded>,
+    /// The file that was asked for last, by application.
+    latest: RefCell<HashMap<String, PathBuf>>,
 }
 
 impl Loader {
@@ -52,24 +58,32 @@ impl Loader {
         std::thread::Builder::new().name("pictures".into()).spawn(move || {
             for (key, path, width) in requests {
                 let picture = read(&path, width).inspect_err(|error| tracing::debug!(%error, path = %path.display(), "picture not read")).ok();
-                if results.send(Loaded { key, picture }).is_err() {
+                if results.send(Loaded { key, path, picture }).is_err() {
                     break;
                 }
             }
         })?;
-        Ok(Self { wanted, loaded })
+        Ok(Self { wanted, loaded, latest: RefCell::default() })
     }
 
     /// Read a picture.  It comes out of [`Loader::next`].
     pub fn read(&self, key: &str, path: &str, size: Size) {
+        self.latest.borrow_mut().insert(key.to_owned(), path.into());
         // Fails only when the thread is gone; the picture is just missing
         // then.
         let _ = self.wanted.send((key.to_owned(), path.into(), size.width()));
     }
 
+    /// A picture is another file now, or none: what is being read for it
+    /// doesn't count any more.
+    pub fn forget(&self, key: &str) {
+        self.latest.borrow_mut().remove(key);
+    }
+
     /// A picture that is ready.
     pub fn next(&self) -> Option<Loaded> {
-        self.loaded.try_recv().ok()
+        let latest = self.latest.borrow();
+        self.loaded.try_iter().find(|loaded| latest.get(&loaded.key) == Some(&loaded.path))
     }
 }
 
@@ -134,6 +148,35 @@ mod tests {
             let loaded = next();
             assert!(loaded.key == key && loaded.picture.is_none());
         }
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_picture_that_was_replaced_while_it_was_read_never_shows_up() {
+        let folder = std::env::temp_dir().join(format!("openvrx-pictures-late-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = |name: &str, width: u32| {
+            let path = folder.join(name);
+            image::RgbaImage::from_pixel(width, 10, image::Rgba([9, 9, 9, 255])).save(&path).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let (old, new) = (file("old.png", 20), file("new.png", 30));
+        let loader = Loader::start().unwrap();
+        loader.read("changed", &old, Size::List);
+        loader.read("taken back", &old, Size::List);
+        loader.forget("changed");
+        loader.forget("taken back");
+        loader.read("changed", &new, Size::List);
+        loader.read("last", &old, Size::List);
+        let (deadline, mut seen) = (Instant::now() + Duration::from_secs(10), Vec::new());
+        while seen.len() < 2 {
+            assert!(Instant::now() < deadline, "the pictures aren't read");
+            match loader.next() {
+                Some(loaded) => seen.push((loaded.key, loaded.picture.unwrap().0.size[0])),
+                None => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        assert_eq!(seen, [("changed".to_owned(), 30), ("last".to_owned(), 20)]);
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

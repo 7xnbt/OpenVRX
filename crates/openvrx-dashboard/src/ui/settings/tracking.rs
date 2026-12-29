@@ -1,6 +1,6 @@
-//! How the poses of the headset, the controllers and the trackers are
-//! filtered, as on the app's Tracking page.  Shown only with the app's
-//! advanced settings on.
+//! The tracker on the headset, and how the poses of the headset, the
+//! controllers and the trackers are filtered, as on the app's Tracking page.
+//! Shown only with the app's advanced settings on.
 
 use egui::Ui;
 use openvrx_tracking::TrackingConfig;
@@ -24,6 +24,7 @@ fn exponent(value: f32) -> f32 {
 }
 
 pub(super) fn tracking(ui: &mut Ui, state: &State, act: &mut Vec<Action>) {
+    super::headset_tracker::headset_tracker(ui, state, act);
     let tracking = &state.config.tracking;
     group(ui, "Filtering", |ui, rows| {
         let detail = "Off, your devices are used exactly as their drivers report them";

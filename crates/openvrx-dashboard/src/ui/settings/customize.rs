@@ -44,7 +44,7 @@ pub(super) fn customize(ui: &mut Ui, state: &State, act: &mut Vec<Action>) {
     });
     group(ui, "On the bar", |ui, rows| {
         switch!(ui, rows, state, act, "bar-monitors", "Monitors", "", dashboard.layout.monitors);
-        switch!(ui, rows, state, act, "bar-game", "Running game", "With its frame rate", dashboard.layout.game);
+        switch!(ui, rows, state, act, "bar-game", "Running game", "Its picture", dashboard.layout.game);
         switch!(ui, rows, state, act, "bar-programs", "Other programs", "Their pages for the dashboard", dashboard.layout.programs);
         switch!(ui, rows, state, act, "bar-recenter", "Recenter", "", dashboard.layout.recenter);
         switch!(ui, rows, state, act, "bar-camera", "Camera", "Where the headset has one", dashboard.layout.camera);

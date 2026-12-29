@@ -6,11 +6,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use openvrx_apps::{AppError, AppLibrary, Launched, LibraryOptions, RuntimeFiles};
+use openvrx_config::RuntimeConfig;
 use openvrx_core::events::{NotificationLevel, RuntimeEvent};
 use openvrx_core::logging;
 use openvrx_ipc::session::AppKind;
 use openvrx_ipc::status::{ApplicationEntry, SessionSummary};
 use openvrx_sessions::lock;
+use tokio::sync::broadcast;
 
 use crate::client_files;
 use crate::daemon::Daemon;
@@ -28,7 +30,10 @@ pub struct Apps {
     /// The list, and starting what is in it.
     pub library: Arc<AppLibrary>,
     files: RuntimeFiles,
+    /// Set when the PC has been searched once.
     first: OnceLock<()>,
+    /// Set to whether there is a list from the last time.
+    recalled: OnceLock<bool>,
     searched: Mutex<Instant>,
     /// What was started and hasn't used OpenVRX yet.
     starting: Mutex<Vec<Arc<Launched>>>,
@@ -37,6 +42,26 @@ pub struct Apps {
     /// Held while something is started or taken back, so that nothing starts
     /// twice.
     changing: Mutex<()>,
+}
+
+/// Open the program files of every game that connects, before it needs
+/// them ([`openvrx_apps::open_ahead_of`]).  For those that OpenVRX started
+/// itself this is done already.
+pub async fn help_loading(daemon: Arc<Daemon>, mut events: broadcast::Receiver<RuntimeEvent>) {
+    loop {
+        match events.recv().await {
+            // Steam itself and other onlookers connect too, and in Steam's
+            // folder are all of its games.
+            Ok(RuntimeEvent::ApplicationLaunched { pid: Some(pid), .. }) => {
+                if daemon.sessions.sessions().iter().any(|session| session.pid == pid && session.kind == AppKind::Scene) {
+                    openvrx_apps::open_ahead_of(pid);
+                }
+            }
+            Ok(_) => {}
+            Err(broadcast::error::RecvError::Lagged(missed)) => tracing::debug!(missed, "events were lost"),
+            Err(broadcast::error::RecvError::Closed) => return,
+        }
+    }
 }
 
 impl Apps {
@@ -52,6 +77,7 @@ impl Apps {
             },
             library: Arc::new(AppLibrary::new(LibraryOptions::new(data))),
             first: OnceLock::new(),
+            recalled: OnceLock::new(),
             searched: Mutex::new(Instant::now()),
             starting: Mutex::default(),
             waiting: Mutex::default(),
@@ -66,7 +92,51 @@ impl Apps {
 
     /// Wait until the PC has been searched once.  Reads many files.
     fn search_once(&self) {
+        // It would have to wait for the search otherwise.
+        self.recall_once();
         self.first.get_or_init(|| self.search());
+    }
+
+    /// Wait until there is a list to go by: that of the last time, or else
+    /// the first one of this time.
+    fn know_some(&self) {
+        if self.first.get().is_none() && !self.recall_once() {
+            self.search_once();
+        }
+    }
+
+    /// Look up what the last search found.  False when nothing is known.
+    fn recall_once(&self) -> bool {
+        *self.recalled.get_or_init(|| {
+            let known = self.library.recall();
+            tracing::debug!(known, "looked up the applications of the last time");
+            known
+        })
+    }
+
+    /// Wait until it is known whether there is an application `key`.
+    fn know(&self, key: &str) {
+        self.know_some();
+        if self.library.application(key).is_none() {
+            self.search_once();
+        }
+    }
+
+    /// Do something with an application.  When that fails and the list is
+    /// still that of the last time, search the PC and try once more: a game
+    /// may be somewhere else now.
+    fn with_known<T>(&self, key: &str, act: impl Fn(&AppLibrary) -> Result<T, AppError>) -> Result<T, String> {
+        self.know(key);
+        let searched = self.first.get().is_some();
+        let done = act(&self.library).or_else(|error| {
+            if searched {
+                return Err(error);
+            }
+            tracing::info!(key, %error, "it doesn't work with the list of the last time, so the PC is searched first");
+            self.search_once();
+            act(&self.library)
+        });
+        done.map_err(|error| error.to_string())
     }
 
     fn search(&self) {
@@ -79,10 +149,10 @@ impl Apps {
     }
 
     /// Whether it's time to search again.  Whoever is told so has to do it.
-    /// Never while a game runs: it reads hundreds of files, which the game
-    /// would feel, and what was installed meanwhile can wait.
-    fn is_old(&self, sessions: &[SessionSummary]) -> bool {
-        if sessions.iter().any(|session| session.kind == AppKind::Scene) {
+    /// Never while a game runs or is `launching`: it reads hundreds of files,
+    /// which the game would feel, and what was installed meanwhile can wait.
+    fn is_old(&self, sessions: &[SessionSummary], launching: bool) -> bool {
+        if launching || sessions.iter().any(|session| session.kind == AppKind::Scene) {
             return false;
         }
         let mut searched = lock(&self.searched);
@@ -104,11 +174,13 @@ impl Apps {
         self.settings_key(key).is_some_and(|key| self.library.auto_launched().contains(&key))
     }
 
-    fn entries(&self, sessions: &[SessionSummary]) -> Vec<ApplicationEntry> {
+    fn entries(&self, sessions: &[SessionSummary], config: &RuntimeConfig) -> Vec<ApplicationEntry> {
         let running = |application: &openvrx_apps::Application| sessions.iter().any(|s| application.is_called(&s.app_key));
         let automatic = self.library.auto_launched();
         let starts = |application: &openvrx_apps::Application| automatic.iter().any(|key| application.is_called(key));
-        self.library.applications().iter().map(|application| application.entry(running(application), starts(application))).collect()
+        let picture = |application: &openvrx_apps::Application| config.applications.get(&application.key)?.picture.clone();
+        let entry = |app: &openvrx_apps::Application| app.entry(running(app), starts(app), picture(app).as_deref());
+        self.library.applications().iter().map(entry).collect()
     }
 }
 
@@ -134,10 +206,10 @@ impl Daemon {
         let daemon = self.me.upgrade().ok_or("the runtime has ended")?;
         let again = Arc::clone(&daemon);
         let entries = tokio::task::spawn_blocking(move || {
-            daemon.apps.search_once();
-            daemon.apps.entries(&daemon.sessions.sessions())
+            daemon.apps.know_some();
+            daemon.apps.entries(&daemon.sessions.sessions(), &daemon.settings.current())
         });
-        if self.apps.is_old(&self.sessions.sessions()) {
+        if self.apps.is_old(&self.sessions.sessions(), self.sessions.is_launching()) {
             // For the next one who asks.
             tokio::task::spawn_blocking(move || {
                 again.apps.search();
@@ -156,8 +228,7 @@ impl Daemon {
 
     /// Start an application, whatever else runs.  Takes a moment.
     fn start_now(&self, key: &str) -> Result<(), String> {
-        self.apps.search_once();
-        let launched = self.apps.library.launch(key, self.apps.files()).map_err(|error| error.to_string())?;
+        let launched = self.apps.with_known(key, |library| library.launch(key, self.apps.files()))?;
         self.launched(launched);
         Ok(())
     }
@@ -188,6 +259,10 @@ impl Daemon {
     pub fn launched(&self, launched: Launched) -> u32 {
         let pid = launched.pid;
         tracing::info!(key = launched.key, pid, "started an application");
+        // It may have been started by another of its keys than the one it was
+        // asked for under.
+        let key = self.apps.settings_key(&launched.key).unwrap_or_else(|| launched.key.clone());
+        self.sessions.launch_started(&key, pid);
         for note in &launched.notes {
             self.tell(note.clone());
         }
@@ -237,6 +312,9 @@ impl Daemon {
         let watching = move || {
             look();
             if let Some(daemon) = done.upgrade() {
+                if watched.exit_code().is_some() {
+                    daemon.sessions.launch_ended(watched.pid);
+                }
                 lock(&daemon.apps.starting).retain(|l| !Arc::ptr_eq(l, &watched));
             }
         };
@@ -253,6 +331,7 @@ impl Daemon {
 
 #[cfg(test)]
 mod tests {
+    use openvrx_apps::Place;
     use openvrx_ipc::session::AppApi;
     use openvrx_ipc::shared::SessionState;
 
@@ -273,13 +352,62 @@ mod tests {
     }
 
     #[test]
+    fn the_users_picture_is_in_the_list_everybody_gets() {
+        let folder = std::env::temp_dir().join(format!("openvrxd-own-picture-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let apps = Apps { library: Arc::new(AppLibrary::new(LibraryOptions::new(folder.join("home")))), ..Apps::new() };
+        // Any program will do; this one runs the test.
+        let key = apps.library.add(&std::env::current_exe().unwrap(), Some("Example")).unwrap().key;
+        let picture = folder.join("cat.png");
+        std::fs::write(&picture, b"only its name counts").unwrap();
+        let mut config = RuntimeConfig::default();
+        let shown = |config: &RuntimeConfig| apps.entries(&[], config).into_iter().find(|entry| entry.key == key).unwrap().image;
+        assert_eq!(shown(&config), None);
+        config.set_picture_of(&key, Some(picture.clone()));
+        assert_eq!(shown(&config), Some(picture.to_string_lossy().into_owned()));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_known_application_starts_without_waiting_for_the_search() {
+        let folder = std::env::temp_dir().join(format!("openvrxd-known-{}", std::process::id()));
+        let options = || LibraryOptions { steam: Place::Nowhere, openvr_paths: Place::Nowhere, ..LibraryOptions::new(folder.join("home")) };
+        let apps = || Apps { library: Arc::new(AppLibrary::new(options())), ..Apps::new() };
+        let before = apps();
+        let key = before.library.add(&std::env::current_exe().unwrap(), Some("Example")).unwrap().key;
+        before.search_once();
+
+        let now = apps();
+        assert_eq!(now.with_known(&key, |library| Ok(library.application(&key).is_some())), Ok(true));
+        assert!(now.first.get().is_none(), "nobody waited for a search");
+        now.know_some();
+        assert!(now.first.get().is_none());
+        // What fails is tried again with a fresh list, once.
+        let tries = std::cell::Cell::new(0);
+        let fails = |_: &AppLibrary| {
+            tries.set(tries.get() + 1);
+            Err::<(), _>(AppError::Invalid("gone".into()))
+        };
+        assert!(now.with_known(&key, fails).is_err());
+        assert_eq!((tries.get(), now.first.get().is_some()), (2, true));
+        assert!(now.with_known(&key, fails).is_err());
+        assert_eq!(tries.get(), 3);
+
+        let other = apps();
+        other.know("nobody.knows.it");
+        assert!(other.first.get().is_some(), "it may have been installed since");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
     fn the_pc_is_not_searched_again_while_a_game_runs() {
         let apps = Apps::new();
-        assert!(!apps.is_old(&[]), "the list is new");
+        assert!(!apps.is_old(&[], false), "the list is new");
         let Some(long_ago) = Instant::now().checked_sub(FRESH * 2) else { return };
         *lock(&apps.searched) = long_ago;
-        assert!(!apps.is_old(&[session(AppKind::Overlay), session(AppKind::Scene)]));
-        assert!(apps.is_old(&[session(AppKind::Overlay)]), "as soon as it has ended");
-        assert!(!apps.is_old(&[]), "whoever was told so does it");
+        assert!(!apps.is_old(&[session(AppKind::Overlay), session(AppKind::Scene)], false));
+        assert!(!apps.is_old(&[], true), "one that loads and doesn't use OpenVRX yet");
+        assert!(apps.is_old(&[session(AppKind::Overlay)], false), "as soon as it has ended");
+        assert!(!apps.is_old(&[], false), "whoever was told so does it");
     }
 }

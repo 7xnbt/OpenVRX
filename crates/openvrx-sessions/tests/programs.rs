@@ -20,6 +20,7 @@ use openvrx_client::ClientError;
 use openvrx_config::RuntimeConfig;
 use openvrx_core::components::HapticEvent;
 use openvrx_core::pose::Pose;
+use openvrx_core::properties::{id as prop, PropertyValue};
 use openvrx_core::time::shared_now_ns;
 use openvrx_ipc::events;
 use openvrx_ipc::protocol::ClientKind;
@@ -342,6 +343,36 @@ fn unplugging_the_headset_pauses_programs() {
         let refresh = program.session.link().block().display.load().refresh_ns;
         refresh.abs_diff(1_000_000_000 / 144) < 1000
     });
+}
+
+#[test]
+fn a_changed_property_is_no_reason_to_read_the_display_again() {
+    let test = TestRuntime::start();
+    let program = Program::start("display", AppKind::Scene);
+    let link = program.session.link();
+    let before = link.display().expect("a display");
+    test.set_property(HEADSET, prop::DISPLAY_FREQUENCY, PropertyValue::float(81.0));
+    let told = |hz: f32| link.device(HEADSET).and_then(|d| d.properties.get(prop::DISPLAY_FREQUENCY)?.as_float()) == Some(hz);
+    wait_until("the property arrives", || told(81.0));
+    // Longer than a program waits before it asks again.
+    std::thread::sleep(Duration::from_millis(150));
+    assert!(Arc::ptr_eq(&before, &link.display().expect("a display")), "thousands of numbers were read for one property");
+    test.display().change(|g| g.eyes[0].distortion.points[0].red[0] = 0.25);
+    wait_until("another lens arrives", || link.display().is_some_and(|d| d.geometry.eyes[0].distortion.points[0].red[0] == 0.25));
+}
+
+#[test]
+fn a_game_is_no_longer_being_started_once_it_draws_steadily() {
+    let test = TestRuntime::start();
+    let program = Program::start("steady", AppKind::Scene);
+    program.session.set_running(true);
+    let chain = program.swapchain(32, 32, 3);
+    let start = Instant::now();
+    while test.manager.is_launching() {
+        assert!(start.elapsed() < 30 * SECOND, "it draws, and nobody notices");
+        program.frame(&chain, [0.0; 4], [0.0; 4]).unwrap();
+    }
+    assert!(start.elapsed() > 2 * SECOND, "a few pictures aren't steady: {:?}", start.elapsed());
 }
 
 #[test]

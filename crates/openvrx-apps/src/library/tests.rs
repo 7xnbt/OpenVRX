@@ -235,7 +235,7 @@ fn a_manifest_that_says_nothing_usable_is_refused() {
     refused(&manifest(&pc, "c.vrmanifest", &[entry("a", "gone.exe", "Gone")]), "gone.exe is missing");
     refused(Path::new("d.vrmanifest"), "full path");
     refused(&pc.path().join("e.vrmanifest"), "can't be used");
-    assert!(!pc.path().join("data").exists(), "something was remembered");
+    assert!(!pc.path().join(r"data\applications.json").exists(), "something was remembered");
 }
 
 #[test]
@@ -281,7 +281,7 @@ fn only_what_can_be_started_is_added() {
         let path = pc.path().join(r"steamapps\common").join(program);
         assert_eq!(library.add(&path, Some("Mine")).unwrap().key, key);
     }
-    assert!(!pc.path().join("data").exists());
+    assert!(!pc.path().join(r"data\applications.json").exists());
     // The launcher itself is something else than the games it starts.
     assert_eq!(library.add(&pc.path().join(r"launcher\launcher.exe"), None).unwrap().key, "launcher.exe");
     // A game that Steam doesn't call a VR application has the key that it
@@ -356,6 +356,57 @@ fn without_steam_there_are_the_users_programs() {
 }
 
 #[test]
+fn the_next_start_knows_what_was_found_before_it_has_searched() {
+    let pc = pc("library-recall");
+    let first = open(&pc);
+    let own = manifest(&pc, r"launcher\more.vrmanifest", &[entry("maker.more", "launcher.exe", "More")]);
+    first.add_manifest(&own, false).unwrap();
+    first.add(&pc.write("game.exe", x64()), Some("Game")).unwrap();
+    assert_eq!(first.refresh(), []);
+    let known = (first.applications(), first.registered());
+    // It must not need any of this for it.
+    std::fs::rename(pc.path().join("steamapps"), pc.path().join("away")).unwrap();
+    std::fs::rename(pc.path().join("config"), pc.path().join("config-away")).unwrap();
+
+    let again = || AppLibrary::new(first.options.clone());
+    let next = again();
+    assert!(next.applications().is_empty());
+    assert!(next.recall());
+    assert_eq!((next.applications(), next.registered()), known);
+    // The search has the last word.
+    next.refresh();
+    assert_eq!(next.application("steam.app.1"), None);
+    assert!(next.recall());
+    assert_eq!(next.application("steam.app.1"), None, "what this search found is not replaced");
+
+    // A manifest that was taken back after the search doesn't come back.
+    next.remove_manifest(&own).unwrap();
+    let last = again();
+    assert!(last.recall());
+    assert_eq!(last.application("maker.more"), None);
+}
+
+#[test]
+fn a_damaged_or_foreign_memory_of_the_last_search_is_not_used() {
+    let pc = pc("library-recall-broken");
+    let first = open(&pc);
+    let file = pc.path().join("data").join("found.json");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let recalls = || AppLibrary::new(first.options.clone()).recall();
+    assert!(recalls());
+    let version = format!("\"version\":\"{}\"", env!("CARGO_PKG_VERSION"));
+    assert!(text.contains(&version));
+    for broken in [text.replace(&version, "\"version\":\"0.0.0\""), text[..text.len() / 2].to_owned(), String::new()] {
+        std::fs::write(&file, broken).unwrap();
+        assert!(!recalls());
+    }
+    std::fs::remove_file(&file).unwrap();
+    assert!(!recalls());
+    first.refresh();
+    assert!(recalls());
+}
+
+#[test]
 fn reading_never_waits_for_a_search() {
     let pc = pc("library-locks");
     let library = open(&pc);
@@ -371,6 +422,7 @@ fn a_change_that_cannot_be_written_is_not_made() {
     let pc = pc("library-unwritable");
     let library = open(&pc);
     // A file where the folder would have to be.
+    std::fs::remove_dir_all(pc.path().join("data")).unwrap();
     pc.write("data", "");
     let error = library.set_auto_launch("steam.app.1", true).unwrap_err();
     assert_eq!(error.code(), AppErrorCode::Internal);

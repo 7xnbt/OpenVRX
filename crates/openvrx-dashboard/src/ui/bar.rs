@@ -5,8 +5,9 @@
 use egui::{pos2, vec2, Color32, CornerRadius, Id, Rect, Sense, Stroke, StrokeKind, Ui};
 use openvrx_brand::elements::Element;
 use openvrx_brand::logo::LogoPose;
+use openvrx_brand::own_icon::IconPlace;
 use openvrx_brand::theme::{font, mix, palette, with_alpha};
-use openvrx_brand::{icons, mark, metrics, motion, styled};
+use openvrx_brand::{icon_paint, icons, mark, metrics, motion, styled};
 
 use super::header::{battery_color, battery_icon};
 use super::widgets::{self, lay_out, touch, touch_as, SMALL};
@@ -37,7 +38,8 @@ pub const HANDLE: Rect = Rect { min: pos2(BAR.x / 2.0 - 170.0, BAR_TOP + BAR_HEI
 struct Tab {
     name: String,
     label: String,
-    icon: &'static str,
+    /// None when its own is laid over the bar.
+    icon: Option<IconPlace>,
     on: bool,
     /// What a click asks for.
     actions: Vec<Action>,
@@ -106,7 +108,7 @@ fn tabs(state: &State) -> (Vec<Tab>, Vec<Tab>) {
     let monitors = monitors_in_bar(state).into_iter().map(|index| Tab {
         name: if index == 0 { "desktop".into() } else { format!("desktop:{}", index + 1) },
         label: if count > 1 { format!("Desktop {}", index + 1) } else { "Desktop".into() },
-        icon: icons::MONITOR,
+        icon: Some(IconPlace::DashMonitors),
         on: shown_monitor(state) == Some(index),
         actions: show_monitor(state, index),
     });
@@ -115,8 +117,7 @@ fn tabs(state: &State) -> (Vec<Tab>, Vec<Tab>) {
         Tab {
             name: format!("page:{}", page.overlay),
             label: page.name.clone(),
-            // Its own is laid over the bar.
-            icon: if page.icon.is_some() { "" } else { icons::APP_WINDOW },
+            icon: page.icon.is_none().then_some(IconPlace::DashPrograms),
             on: state.page == Page::Other(page.overlay),
             actions: vec![Action::Show(Page::Other(page.overlay))],
         }
@@ -138,9 +139,10 @@ fn tab(ui: &Ui, rect: Rect, tab: Tab, corner: CornerRadius, act: &mut Vec<Action
     let b = styled::of(Element::DashBarButton);
     let touch = touch(ui, rect, &tab.name, true);
     light(ui, rect, touch.hover, corner);
-    let ink = mix(b.text(p.text_dim), p.text_strong, touch.hover.max(if tab.on { 1.0 } else { 0.0 }));
-    if !tab.icon.is_empty() {
-        widgets::icon(ui, touch.rect.center(), tab.icon, 32.0, ink);
+    if let Some(icon) = tab.icon {
+        let lit = touch.hover.max(if tab.on { 1.0 } else { 0.0 });
+        let ink = mix(b.text(p.text_dim), p.text_strong, lit);
+        widgets::own_icon(ui, touch.rect.center(), (icon, icon_paint::glyph(icon)), 32.0, ink, lit, &[with_alpha(p.surface_hi, touch.hover)]);
     }
     shown_mark(ui, rect, &tab.name, tab.on);
     if touch.hover > 0.0 {
@@ -151,49 +153,59 @@ fn tab(ui: &Ui, rect: Rect, tab: Tab, corner: CornerRadius, act: &mut Vec<Action
     }
 }
 
-/// What runs or is being started: its picture and its frame rate.
+/// What runs, starts or closes: its picture, and what it is waited for.
 fn game(ui: &Ui, state: &State, rect: Rect, corner: CornerRadius, act: &mut Vec<Action>) {
     let p = palette();
-    let (name, key, words, live, runs) = match (state.running(), &state.starting) {
+    // What starts has the library as its page, all others the one for them.
+    let page = if state.running().is_none() && state.starting.is_some() { Page::Library } else { Page::Playing };
+    let (name, key, words, runs) = match (state.running(), &state.starting) {
         (Some(running), _) => {
-            let fps = running.session.fps;
-            let words = if fps >= 1.0 { format!("{fps:.0} fps") } else { "Waiting".into() };
-            (running.name().to_owned(), running.key().to_owned(), words, fps >= 1.0, true)
+            let words = if running.session.fps >= 1.0 { "" } else { "Waiting" };
+            (running.name().to_owned(), running.key().to_owned(), words, true)
         }
         (None, Some(starting)) => {
             let words = if state.waits_for().is_some() { "Waiting" } else { "Starting" };
-            (starting.name.clone(), starting.key.clone(), words.into(), false, false)
+            (starting.name.clone(), starting.key.clone(), words, false)
         }
-        (None, None) => return,
+        (None, None) => match state.leaving() {
+            Some(leaving) => (leaving.name.to_owned(), leaving.key.to_owned(), "Closing", false),
+            None => return,
+        },
     };
     let touch = touch(ui, rect, "playing", true);
     light(ui, rect, touch.hover, corner);
     let width = GAME - 26.0;
-    let picture = Rect::from_min_size(pos2(rect.center().x - width / 2.0, rect.top() + 9.0), vec2(width, width / (460.0 / 215.0)));
+    let size = vec2(width, width / (460.0 / 215.0));
+    // In the middle, and higher while there are words below it.
+    let up = motion::bool(ui.ctx(), Id::new("playing words"), !words.is_empty(), motion::FAST);
+    let middle = rect.center().y - size.y / 2.0;
+    let picture = Rect::from_min_size(pos2(rect.center().x - width / 2.0, middle + (rect.top() + 9.0 - middle) * up), size);
     widgets::picture(ui, picture, 4, state.pictures.get(&key), &name, if runs { 0.0 } else { 0.4 });
     if !runs {
         widgets::spinner(ui, picture.center(), 11.0);
     }
-    let words = lay_out(ui, &words, font::semibold(12.5), mix(p.text_dim, p.text_strong, touch.hover), width, 1);
-    let dot = if live { 12.0 } else { 0.0 };
-    let x = rect.center().x - (words.size().x + dot) / 2.0;
-    let y = (picture.bottom() + rect.bottom() - 5.0) / 2.0;
-    if live {
-        ui.painter().circle_filled(pos2(x + 3.5, y), 3.5, p.ok);
+    if !words.is_empty() {
+        let words = lay_out(ui, words, font::semibold(12.5), mix(p.text_dim, p.text_strong, touch.hover), width, 1);
+        let y = (picture.bottom() + rect.bottom() - 5.0) / 2.0;
+        ui.painter().galley(pos2(rect.center().x, y) - words.size() / 2.0, words, p.text);
     }
-    ui.painter().galley(pos2(x + dot, y - words.size().y / 2.0), words, p.text);
-    shown_mark(ui, rect, "playing", if runs { state.page == Page::Playing } else { false });
+    shown_mark(ui, rect, "playing", page == Page::Playing && state.page == page);
     if touch.hover > 0.0 {
         hint(ui, rect.center().x, &name, touch.hover);
     }
     if touch.clicked {
-        // While it starts, the library shows how that goes.
-        act.push(Action::Show(if runs { Page::Playing } else { Page::Library }));
+        act.push(Action::Show(page));
     }
 }
 
-/// A button on the right.  Returns whether it was clicked.
-fn tool(ui: &Ui, rect: Rect, name: &str, label: &str, glyph: &str, on: bool) -> bool {
+/// The shade over the right part of the bar.
+fn shade() -> Color32 {
+    with_alpha(palette().well, 0.55)
+}
+
+/// A round button, which stands on `under` on the plate.  Returns whether it
+/// was clicked.
+fn tool(ui: &Ui, rect: Rect, name: &str, label: &str, icon: (IconPlace, &str), under: Color32, on: bool) -> bool {
     let p = palette();
     let b = styled::of(Element::DashBarButton);
     let touch = touch(ui, rect, name, true);
@@ -201,7 +213,8 @@ fn tool(ui: &Ui, rect: Rect, name: &str, label: &str, glyph: &str, on: bool) -> 
     let part = motion::bool(ui.ctx(), Id::new((name, "on")), on, motion::FAST);
     let fill = mix(with_alpha(widgets::control(), touch.hover), b.accent(p.accent), part);
     ui.painter().rect_filled(round, metrics::corners().pill(round.height()), fill);
-    widgets::icon(ui, round.center(), glyph, 26.0, mix(mix(b.text(p.text_dim), p.text_strong, touch.hover), p.accent_ink, part));
+    let ink = mix(mix(b.text(p.text_dim), p.text_strong, touch.hover), p.accent_ink, part);
+    widgets::own_icon(ui, round.center(), icon, 26.0, ink, touch.hover.max(part), &[under, fill]);
     if touch.hover > 0.0 {
         hint(ui, rect.center().x, label, touch.hover);
     }
@@ -282,12 +295,13 @@ pub fn bar(ctx: &egui::Context, state: &State, act: &mut Vec<Action>) {
         let p = palette();
         let (mut monitors, mut pages) = tabs(state);
         let layout = &state.config.dashboard.layout;
-        let busy = (layout.game || state.page == Page::Playing) && (state.running().is_some() || state.starting.is_some());
+        let has_game = state.running().is_some() || state.leaving().is_some();
+        let busy = (layout.game || state.page == Page::Playing) && (has_game || state.starting.is_some());
         // The menu with everything that can be shown belongs to both kinds
         // of tabs.  Without them it is there while something of it is shown,
         // and while it is the only way to what runs.
         let has_more =
-            layout.monitors || layout.programs || matches!(state.page, Page::Desktop | Page::Other(_)) || (!layout.game && state.running().is_some());
+            layout.monitors || layout.programs || matches!(state.page, Page::Desktop | Page::Other(_)) || (!layout.game && has_game);
         let camera = state.camera.as_ref().filter(|c| layout.camera && c.present && c.allowed);
         let clock = if state.config.dashboard.clock { state.clock.as_str() } else { "" };
 
@@ -312,7 +326,7 @@ pub fn bar(ctx: &egui::Context, state: &State, act: &mut Vec<Action>) {
         // The right part is a little darker.
         let darker = Rect::from_min_max(pos2(main.right() - right, main.top()), main.max);
         let darker_corner = if left > 0.0 { CornerRadius { nw: 0, sw: 0, ..corner } } else { corner };
-        ui.painter().rect_filled(darker, darker_corner, with_alpha(p.well, 0.55));
+        ui.painter().rect_filled(darker, darker_corner, shade());
 
         let mut x = main.left();
         // Whatever is first has the round corners of the plate.
@@ -331,7 +345,8 @@ pub fn bar(ctx: &egui::Context, state: &State, act: &mut Vec<Action>) {
         }
         if has_more {
             let more = Rect::from_min_size(pos2(x, main.top()), vec2(TOOL, BAR_HEIGHT));
-            if tool(ui, more, "pages", "Show something else", icons::PLUS, state.popover == Some(Popover::Pages)) {
+            let icon = (IconPlace::DashMore, icon_paint::glyph(IconPlace::DashMore));
+            if tool(ui, more, "pages", "Show something else", icon, Color32::TRANSPARENT, state.popover == Some(Popover::Pages)) {
                 act.push(Action::Toggle(Popover::Pages, more.center()));
             }
         }
@@ -339,14 +354,15 @@ pub fn bar(ctx: &egui::Context, state: &State, act: &mut Vec<Action>) {
         let mut x = darker.left() + 4.0;
         let place = |x: f32| Rect::from_min_size(pos2(x, main.top()), vec2(TOOL, BAR_HEIGHT));
         if layout.recenter {
-            if tool(ui, place(x), "recenter", "Recenter", icons::PERSON_ARMS_SPREAD, false) {
+            let icon = (IconPlace::DashRecenter, icon_paint::glyph(IconPlace::DashRecenter));
+            if tool(ui, place(x), "recenter", "Recenter", icon, shade(), false) {
                 act.push(Action::Recenter);
             }
             x += TOOL;
         }
         if let Some(camera) = camera {
             let (label, glyph) = if camera.shown { ("Hide the room", icons::EYE) } else { ("See the room", icons::EYE_SLASH) };
-            if tool(ui, place(x), "camera", label, glyph, camera.shown) {
+            if tool(ui, place(x), "camera", label, (IconPlace::DashCamera, glyph), shade(), camera.shown) {
                 act.push(Action::ShowCamera(!camera.shown));
             }
             x += TOOL;
@@ -432,7 +448,7 @@ mod tests {
 
     #[test]
     fn tabs_that_do_not_fit_are_left_out_but_never_the_one_that_is_shown() {
-        let tab = |name: &str, on| Tab { name: name.into(), label: String::new(), icon: "", on, actions: Vec::new() };
+        let tab = |name: &str, on| Tab { name: name.into(), label: String::new(), icon: None, on, actions: Vec::new() };
         let left = |on: &str, most| {
             let make = |names: &[&str]| names.iter().map(|n| tab(n, *n == on)).collect::<Vec<_>>();
             let (mut monitors, mut pages) = (make(&["m1", "m2", "m3"]), make(&["p1", "p2"]));

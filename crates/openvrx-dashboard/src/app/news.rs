@@ -8,6 +8,7 @@ use openvrx_assets::tint::IconSkin;
 use openvrx_brand::elements::{Element, Style};
 use openvrx_brand::icons;
 use openvrx_brand::look::Appearance;
+use openvrx_brand::own_icon::{IconPlace, OwnIcon, OwnIcons};
 use openvrx_brand::theme::Tone;
 use openvrx_config::{refresh_rate, DashboardColors, DashboardConfig};
 use openvrx_core::properties::id as prop;
@@ -15,15 +16,15 @@ use openvrx_ipc::events;
 use openvrx_ipc::session::{AppKind, AppRequest, AppResponse};
 use openvrx_ipc::shared::SessionState;
 use openvrx_ipc::status::SessionSummary;
-use openvrx_ipc::switching::WaitingStart;
-use serde::{Deserialize, Serialize};
+use openvrx_ipc::switching::{Closing, WaitingStart};
+use serde::{Deserialize, Deserializer, Serialize};
 use windows::core::PCWSTR;
 use windows::Win32::Globalization::{GetTimeFormatEx, TIME_NOSECONDS};
 
 use super::devices::read_icon_skin;
 use super::App;
-use crate::state::{Page, Picture};
-use crate::worker::News;
+use crate::state::{LibraryOrder, Page, Picture};
+use crate::worker::{News, Order};
 
 /// Refreshes that the page with the timing keeps.
 const REFRESHES: usize = 360;
@@ -31,7 +32,7 @@ const REFRESHES: usize = 360;
 const STARTING: Duration = Duration::from_secs(75);
 /// What the user changed counts more than what is read back for this long.
 const OWN_CHANGE: Duration = Duration::from_millis(900);
-/// Applications that are remembered as started last.
+/// Applications that are remembered as played last.
 const RECENT: usize = 30;
 
 /// The look: from the app's settings, in the colours the dashboard's
@@ -110,12 +111,34 @@ fn read_advanced(file: &Path) -> bool {
     toml::from_str::<toml::Table>(&text).ok().and_then(|table| table.get("advanced")?.as_bool()).unwrap_or(false)
 }
 
-/// Read a look.  The styles of single elements are read one by one: one
-/// that can't be read keeps its stock look, and the rest of the file counts.
+/// The icons the user changed.  One that can't be read stays OpenVRX's.
+fn own_icons(icons: toml::Value) -> OwnIcons {
+    let mut own = OwnIcons::default();
+    let toml::Value::Table(icons) = icons else {
+        tracing::warn!("the icons of the user's aren't a table; OpenVRX's own stay");
+        return own;
+    };
+    for (key, value) in icons {
+        match (IconPlace::from_key(&key), value.try_into::<OwnIcon>()) {
+            (Some(place), Ok(icon)) => own.set(place, icon),
+            (Some(_), Err(error)) => tracing::warn!(key, %error, "an icon of the user's can't be read; OpenVRX's own stays"),
+            // Written by a newer OpenVRX, perhaps.
+            (None, _) => tracing::debug!(key, "an icon the dashboard doesn't know"),
+        }
+    }
+    own.sanitize();
+    own
+}
+
+/// Read a look.  The styles of single elements and the icons are read one by
+/// one: one that can't be read keeps its stock look, and the rest of the file
+/// counts.
 fn parse_look(text: &str) -> Result<Appearance, String> {
     let mut table: toml::Table = toml::from_str(text).map_err(|error| error.to_string())?;
     let elements = table.remove("elements");
+    let icons = table.remove("icons");
     let mut appearance: Appearance = table.try_into().map_err(|error| error.to_string())?;
+    appearance.look.icons = icons.map(own_icons).unwrap_or_default();
     let Some(elements) = elements else { return Ok(appearance) };
     let toml::Value::Table(elements) = elements else {
         tracing::warn!("the styles of single elements aren't a table; they keep their stock look");
@@ -140,8 +163,46 @@ fn parse_look(text: &str) -> Result<Appearance, String> {
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Memory {
-    /// Applications, the one started last first.
+    /// Applications, the one played last first.
     recent: Vec<String>,
+    /// Applications with a star.
+    favorites: Vec<String>,
+    /// What the library lists.
+    #[serde(deserialize_with = "known_order")]
+    order: LibraryOrder,
+}
+
+impl Memory {
+    /// Read it.  A file that can't be read is kept under another name, since
+    /// the next change writes a new one.
+    fn read(file: &Path) -> Self {
+        let read = match std::fs::read_to_string(file) {
+            // There is none before the first application was played.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Self::default(),
+            Err(error) => Err(error.to_string()),
+            Ok(text) => toml::from_str(&text).map_err(|error| error.to_string()),
+        };
+        read.unwrap_or_else(|error| {
+            let copy = file.with_extension("toml.broken");
+            let kept = std::fs::copy(file, &copy).map_or_else(|error| format!("it can't be kept: {error}"), |_| copy.display().to_string());
+            tracing::warn!(error, kept, "what was played last and the favorites can't be read and are forgotten");
+            Self::default()
+        })
+    }
+
+    /// Write it through a file next to it: the dashboard may end at any
+    /// moment, and half a file would cost the favorites.
+    fn write(&self, file: &Path) -> Result<(), String> {
+        let text = toml::to_string(self).map_err(|error| error.to_string())?;
+        let unfinished = file.with_extension("toml.tmp");
+        std::fs::write(&unfinished, text).and_then(|()| std::fs::rename(&unfinished, file)).map_err(|error| error.to_string())
+    }
+}
+
+/// An order that a newer dashboard wrote is the usual one here.  The rest of
+/// the file still counts.
+fn known_order<'de, D: Deserializer<'de>>(value: D) -> Result<LibraryOrder, D::Error> {
+    Ok(LibraryOrder::deserialize(toml::Value::deserialize(value)?).unwrap_or_default())
 }
 
 /// The time as the user has it in the taskbar.
@@ -194,18 +255,26 @@ impl App {
                 self.change_config(|shown| *shown = config);
             }
             News::Applications(Ok(applications)) => {
+                for name in super::wanted::outdated(self.state.applications.as_deref().unwrap_or_default(), &applications) {
+                    self.state.pictures.remove(&name);
+                    if let Some(loader) = &self.loader {
+                        loader.forget(&name);
+                    }
+                }
                 (self.state.applications, self.state.library_problem) = (Some(applications), None);
                 // A picture that wasn't there may be there now.
                 self.state.pictures.retain(|_, p| !matches!(p, Picture::Missing));
             }
             News::Applications(Err(problem)) => self.state.library_problem = Some(problem),
-            News::Sessions(sessions, waiting) => {
+            News::Sessions(sessions, waiting, closing) => {
                 self.waiting_changed(waiting);
-                self.sessions_changed(sessions);
+                self.sessions_changed(sessions, closing);
             }
+            News::Played(key) => self.remember(key),
             News::Compositor(status) => self.state.compositor = status,
             News::Camera(status) => self.state.camera = Some(status),
             News::Runtime(info) => self.state.runtime = Some(*info),
+            News::HeadsetTracker(answer) => self.state.headset_tracker = Some(*answer),
             News::Refreshes(refreshes) => {
                 self.state.refreshes.extend(refreshes);
                 let extra = self.state.refreshes.len().saturating_sub(REFRESHES);
@@ -259,21 +328,16 @@ impl App {
 
     /// Something waits until the game before it is gone, or doesn't any more.
     fn waiting_changed(&mut self, waiting: Option<WaitingStart>) {
-        if let Some(waiting) = &waiting {
-            match &mut self.state.starting {
-                // It starts only once the way is free, so its time does too.
-                Some(starting) if starting.key == waiting.key => starting.since = Instant::now(),
-                // Started on the PC.
-                _ if self.state.waiting.as_ref().is_none_or(|known| known.key != waiting.key) => {
-                    self.notices.add(icons::ROCKET_LAUNCH, Tone::Info, &waiting.name, &waiting.words());
-                }
-                _ => {}
+        if let (Some(waiting), Some(starting)) = (&waiting, &mut self.state.starting) {
+            // It starts only once the way is free, so its time does too.
+            if starting.key == waiting.key {
+                starting.since = Instant::now();
             }
         }
         self.state.waiting = waiting;
     }
 
-    fn sessions_changed(&mut self, sessions: Vec<SessionSummary>) {
+    fn sessions_changed(&mut self, sessions: Vec<SessionSummary>, closing: Vec<Closing>) {
         let scene = |s: &&SessionSummary| s.kind == AppKind::Scene && s.state != SessionState::Stopping;
         let known = |session: u32| self.state.sessions.iter().any(|s| s.session == session);
         let fresh = sessions.iter().filter(scene).any(|s| !known(s.session));
@@ -283,9 +347,19 @@ impl App {
             self.close();
         }
         self.state.sessions = sessions;
-        if self.state.page == Page::Playing && self.state.running().is_none() && self.state.starting.is_none() {
+        self.state.closing = closing;
+        // It has gone by itself, or the user came back to it.
+        let closing = &self.state.closing;
+        self.state.ending = self.state.ending.filter(|pid| closing.iter().any(|c| c.pid == *pid));
+        if self.state.page == Page::Playing && !self.has_game() && self.state.starting.is_none() {
             self.state.page = Page::Library;
         }
+    }
+
+    /// Whether there is something for [`Page::Playing`]: an application that
+    /// runs, or one that is closing.
+    pub(super) fn has_game(&self) -> bool {
+        self.state.running().is_some() || self.state.leaving().is_some()
     }
 
     /// Ask for everything other programs have for the dashboard.
@@ -298,7 +372,7 @@ impl App {
 
     /// React to the runtime's events.
     pub(super) fn hear_events(&mut self, session: u32) {
-        let (mut pages, mut targets, mut notices, mut keyboard) = (false, false, false, false);
+        let (mut pages, mut targets, mut notices, mut keyboard, mut game) = (false, false, false, false, false);
         let mut wanted = None;
         while let Some(event) = self.link.next_event(&mut self.events, session) {
             match event.kind {
@@ -309,6 +383,8 @@ impl App {
                 events::DASHBOARD_REQUESTED if event.overlay != 0 => wanted = Some(event.overlay),
                 events::DEVICE_ACTIVATED | events::DEVICE_UPDATED if event.device == 0 => self.read_headset(),
                 events::HEADSET_IPD_CHANGED => self.headset_ipd_moved(f32::from_bits(event.data[0])),
+                // Without a process, nothing draws the world any more.
+                events::SCENE_APPLICATION_CHANGED => game = event.data[0] != 0,
                 _ => {}
             }
         }
@@ -323,6 +399,9 @@ impl App {
         }
         if keyboard {
             self.read_keyboard();
+        }
+        if game {
+            self.worker.order(Order::WhatRuns);
         }
         if let Some(overlay) = wanted.filter(|o| self.state.others.iter().any(|p| p.overlay == *o)) {
             self.show_page(Page::Other(overlay));
@@ -349,24 +428,48 @@ impl App {
         self.folder.join("dashboard.toml")
     }
 
-    pub(super) fn read_recent(&mut self) {
-        // There is none before the first application was started.
-        let Ok(text) = std::fs::read_to_string(self.memory_file()) else { return };
-        match toml::from_str::<Memory>(&text) {
-            Ok(memory) => self.state.recent = memory.recent,
-            Err(error) => tracing::warn!(%error, "what was started last is forgotten"),
-        }
+    pub(super) fn read_memory(&mut self) {
+        let Memory { recent, favorites, order } = Memory::read(&self.memory_file());
+        (self.state.recent, self.state.favorites, self.state.order) = (recent, favorites, order);
     }
 
+    fn save_memory(&self) -> Result<(), String> {
+        let state = &self.state;
+        Memory { recent: state.recent.clone(), favorites: state.favorites.clone(), order: state.order }.write(&self.memory_file())
+    }
+
+    /// An application was started or is being played.
     fn remember(&mut self, key: String) {
+        if self.state.recent.first() == Some(&key) {
+            return;
+        }
         self.state.recent.retain(|k| *k != key);
         self.state.recent.insert(0, key);
         self.state.recent.truncate(RECENT);
-        let memory = Memory { recent: self.state.recent.clone() };
-        let text = toml::to_string(&memory).map_err(|error| error.to_string());
-        let written = text.and_then(|text| std::fs::write(self.memory_file(), text).map_err(|error| error.to_string()));
-        if let Err(error) = written {
-            tracing::warn!(error, "what was started last can't be saved");
+        if let Err(error) = self.save_memory() {
+            tracing::warn!(error, "what was played last can't be saved");
+        }
+    }
+
+    /// Give an application a star, or take it away.
+    pub(super) fn switch_favorite(&mut self, key: String) {
+        let favorites = &mut self.state.favorites;
+        match favorites.iter().position(|favorite| *favorite == key) {
+            Some(place) => drop(favorites.remove(place)),
+            None => favorites.push(key),
+        }
+        if let Err(error) = self.save_memory() {
+            tracing::warn!(error, "the favorites can't be saved");
+            self.state.problem = Some(format!("Your favorites can't be saved: {error}"));
+        }
+    }
+
+    /// List something else in the library.
+    pub(super) fn choose_order(&mut self, order: LibraryOrder) {
+        self.state.order = order;
+        if let Err(error) = self.save_memory() {
+            // It is as the user wants it until the dashboard ends.
+            tracing::warn!(error, "the order of the library can't be saved");
         }
     }
 }
@@ -379,9 +482,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn what_other_versions_remember_is_read() {
+        let read = |text: &str| toml::from_str::<Memory>(text).unwrap();
+        let old = read("recent = [\"a\", \"b\"]\n");
+        assert_eq!((old.recent.len(), old.favorites.len(), old.order), (2, 0, LibraryOrder::Recent));
+        let new = read("recent = [\"a\"]\nfavorites = [\"b\"]\norder = \"by_color\"\nwidth = 3\n");
+        assert_eq!((new.recent, new.favorites, new.order), (vec!["a".to_owned()], vec!["b".to_owned()], LibraryOrder::Recent));
+        for order in [LibraryOrder::Recent, LibraryOrder::Favorites, LibraryOrder::Name, LibraryOrder::Own] {
+            let text = toml::to_string(&Memory { order, ..Memory::default() }).unwrap();
+            assert_eq!(read(&text).order, order, "{text}");
+        }
+    }
+
+    #[test]
+    fn favorites_in_a_file_that_cannot_be_read_are_kept_beside_it() {
+        let folder = std::env::temp_dir().join(format!("openvrx-memory-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("dashboard.toml");
+        assert!(Memory::read(&file).favorites.is_empty() && !folder.join("dashboard.toml.broken").exists(), "there is none yet");
+        let half = "recent = [\"a\"]\nfavorites = [\"b\", \"c";
+        std::fs::write(&file, half).unwrap();
+        assert!(Memory::read(&file).favorites.is_empty());
+        Memory { favorites: vec!["d".into()], ..Memory::default() }.write(&file).unwrap();
+        assert_eq!(Memory::read(&file).favorites, ["d"]);
+        assert_eq!(std::fs::read_to_string(folder.join("dashboard.toml.broken")).unwrap(), half);
+        assert!(!folder.join("dashboard.toml.tmp").exists());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
     fn windows_tells_the_time() {
         let now = clock();
         assert!(now.len() >= 4 && now.chars().any(|c| c.is_ascii_digit()), "{now:?}");
+    }
+
+    #[test]
+    fn an_icon_that_cannot_be_read_costs_only_itself() {
+        let text = "mode = \"dark\"\n[icons.dash_room]\nscale = 1.25\n[icons.dash_power]\nscale = \"large\"\n[icons.of_later]\nscale = 2.0\n";
+        let look = parse_look(text).unwrap().look;
+        assert_eq!((look.mode, look.icons.get(IconPlace::DashRoom).unwrap().scale), (Mode::Dark, 1.25));
+        assert_eq!(look.icons.get(IconPlace::DashPower), None);
+        assert_eq!(look.in_headset(DashboardColors::Black).icons, look.icons, "they come along into the headset");
+        assert!(parse_look("icons = 3\nmode = \"dark\"\n").unwrap().look.icons.is_empty());
     }
 
     #[test]

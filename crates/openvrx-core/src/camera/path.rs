@@ -19,8 +19,8 @@ const AHEAD_NS: u64 = 50_000_000;
 const GAP_NS: u64 = 100_000_000;
 
 /// The head's poses of the last half second, oldest first.
-#[derive(Default)]
-pub(super) struct HeadPath(VecDeque<(u64, Pose)>);
+#[derive(Debug, Default, Clone)]
+pub struct HeadPath(VecDeque<(u64, Pose)>);
 
 impl HeadPath {
     /// The head was there at `at_ns` on the shared clock.
@@ -50,6 +50,15 @@ impl HeadPath {
         let (start_ns, start) = self.0.get(after.checked_sub(1)?)?;
         let gap = end_ns - start_ns;
         (gap <= GAP_NS).then(|| Pose::interpolate(start, end, ((at_ns - start_ns) as f64 / gap as f64) as f32))
+    }
+
+    /// The part of it that tells where the head was from one moment to
+    /// another, for whoever asks often: nobody has to wait for him.
+    pub fn between(&self, from_ns: u64, to_ns: u64) -> HeadPath {
+        // One more at each end, to be between two.
+        let start = self.0.partition_point(|(at, _)| *at <= from_ns).saturating_sub(1);
+        let end = (self.0.partition_point(|(at, _)| *at < to_ns) + 1).min(self.0.len());
+        HeadPath(self.0.range(start..end.max(start)).copied().collect())
     }
 
     pub fn clear(&mut self) {
@@ -87,6 +96,24 @@ mod tests {
         assert!(path.at(300 * MS).is_none(), "long after it");
         path.record(400 * MS, facing(0.5));
         assert!(path.at(300 * MS).is_none(), "in a gap");
+    }
+
+    #[test]
+    fn a_part_of_the_path_says_the_same_as_all_of_it() {
+        let mut path = HeadPath::default();
+        for step in 0..100 {
+            path.record((100 + step * 10) * MS, facing(step as f32 * 0.01));
+        }
+        let part = path.between(733 * MS, 856 * MS);
+        for at in [733, 800, 855, 856] {
+            assert_eq!(part.at(at * MS), path.at(at * MS), "at {at} ms");
+        }
+        assert_eq!(part.0.len(), 14, "no more than that");
+        assert!(part.at(720 * MS).is_none());
+        // The end is known by the velocity.
+        assert_eq!(path.between(1080 * MS, 1100 * MS).at(1100 * MS), path.at(1100 * MS));
+        assert!(path.between(5000 * MS, 6000 * MS).at(5500 * MS).is_none());
+        assert!(HeadPath::default().between(0, MS).at(0).is_none());
     }
 
     #[test]

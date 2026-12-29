@@ -14,7 +14,7 @@ use openvrx_ipc::status::{ApplicationEntry, CompositorStatus, RefreshTiming, Ses
 use openvrx_ipc::switching::WaitingStart;
 
 pub use self::frames::{FrameSummary, Spread, Verdict};
-pub use self::headset::{headset_troubles, panel_text, Fix, Trouble};
+pub use self::headset::{headset_troubles, is_unused, panel_text, Fix, Trouble};
 
 /// Display refreshes kept for the performance graph: half a minute at 120 Hz.
 pub const FRAMES_LEN: usize = 3600;

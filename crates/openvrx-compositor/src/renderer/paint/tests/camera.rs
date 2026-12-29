@@ -13,7 +13,7 @@ use openvrx_ipc::shared::Placement;
 use super::bench::{display, facing, Bench, Pixels};
 use crate::renderer::picture::{CameraPicture, CameraPlace, CameraTone};
 
-const AS_IT_IS: CameraTone = CameraTone { gain: 1.0, lift: 0.0, saturation: 1.0, opacity: 1.0 };
+pub const AS_IT_IS: CameraTone = CameraTone { gain: 1.0, lift: 0.0, saturation: 1.0, opacity: 1.0 };
 /// How far the cameras of an Index are turned outwards.
 const OUTWARDS: f32 = 0.09;
 
@@ -55,7 +55,7 @@ fn seen(lens: &Lens, turned: Quat, at: [f32; 2]) -> [u8; 4] {
     scene(turned * Vec3::new(across / radius * sin, up / radius * sin, -cos))
 }
 
-fn screen(side: u32, fov: Fov) -> DisplayGeometry {
+pub fn screen(side: u32, fov: Fov) -> DisplayGeometry {
     let mut screen = display();
     screen.window = PixelRect { x: 0, y: 0, width: side * 2, height: side };
     screen.recommended_size = [side; 2];
@@ -66,7 +66,7 @@ fn screen(side: u32, fov: Fov) -> DisplayGeometry {
     screen
 }
 
-fn save(name: &str, eye: &Pixels) {
+pub fn save(name: &str, eye: &Pixels) {
     let Some(folder) = std::env::var_os("OPENVRX_PICTURES") else { return };
     let picture = image::RgbImage::from_fn(eye.size[0], eye.size[1], |x, y| image::Rgb(eye.at(x, y)));
     if let Err(error) = picture.save(std::path::Path::new(&folder).join(format!("camera-{name}.png"))) {
@@ -109,7 +109,7 @@ fn stereo(bench: &Bench, lenses: &[Lens; 2]) -> [CameraPicture; 2] {
         image: image.clone(),
         part: FrameLayout::LeftRight.part(eye),
         tone: AS_IT_IS,
-        place: CameraPlace::Around { lens: lenses[eye], taken_at: [turned[eye]; 2] },
+        place: CameraPlace::Around { lens: lenses[eye], taken_at: [turned[eye]; 2], room: None },
     })
 }
 
@@ -149,7 +149,7 @@ fn a_picture_that_was_taken_row_by_row_is_straight() {
         seen(&lens, turned, [(x as f32 + 0.5) / 960.0, (y as f32 + 0.5) / 960.0])
     });
     bench.look(Placement::default());
-    let place = CameraPlace::Around { lens, taken_at: rows };
+    let place = CameraPlace::Around { lens, taken_at: rows, room: None };
     bench.picture.camera = vec![CameraPicture { eye: None, image, part: [0.0, 0.0, 1.0, 1.0], tone: AS_IT_IS, place }];
     let eyes = bench.draw();
     save("row-by-row", &eyes[0]);

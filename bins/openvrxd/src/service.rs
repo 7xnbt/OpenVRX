@@ -17,7 +17,7 @@ use openvrx_ipc::tools::{ToolRequest, ToolResponse};
 use openvrx_ipc::{BenchmarkLine, ProviderSummary, RuntimeInfo, Service, TimingSample};
 
 use crate::daemon::Daemon;
-use crate::{console, firmware, room};
+use crate::{console, firmware, headset_tracker, room};
 
 /// What a device does to show which one it is.
 const PULSE: HapticEvent = HapticEvent { duration_secs: 0.15, frequency_hz: 0.0, amplitude: 1.0 };
@@ -53,7 +53,7 @@ impl Service for Daemon {
     }
 
     async fn set_config_toml(&self, toml: &str) -> Result<(), String> {
-        self.apply_settings(openvrx_config::parse(toml).map_err(|e| e.to_string())?)
+        headset_tracker::apply_sent(self, openvrx_config::parse(toml).map_err(|e| e.to_string())?)
     }
 
     async fn room_setup_toml(&self) -> Result<String, String> {
@@ -222,6 +222,14 @@ impl Service for Daemon {
 
     async fn quit_session(&self, session: u32) -> Result<(), String> {
         self.sessions.quit_session(session)
+    }
+
+    async fn closing(&self) -> Vec<openvrx_ipc::switching::Closing> {
+        self.closing_programs()
+    }
+
+    async fn end_application(&self, pid: u32) -> Result<(), String> {
+        self.sessions.end_by_user(pid)
     }
 
     async fn applications(&self) -> Result<Vec<ApplicationEntry>, String> {
@@ -405,6 +413,11 @@ fn tool(daemon: &Daemon, request: ToolRequest) -> Result<Option<ToolResponse>, S
         ToolRequest::SetBaseStationChannel { address, channel } => ToolResponse::BaseStationChannel { channel: stations.set_channel(address, channel)? },
         ToolRequest::ForgetBaseStation { address } => ToolResponse::BaseStations { status: stations.forget(address, daemon)? },
         ToolRequest::Firmware => ToolResponse::Firmware { status: firmware::status(daemon) },
+        ToolRequest::HeadsetTracker => ToolResponse::HeadsetTracker { status: headset_tracker::status(daemon) },
+        ToolRequest::CalibrateHeadsetTracker { serial } => ToolResponse::HeadsetTracker { status: headset_tracker::calibrate(daemon, &serial)? },
+        ToolRequest::CancelHeadsetTrackerCalibration => ToolResponse::HeadsetTracker { status: headset_tracker::cancel(daemon) },
+        ToolRequest::ForgetHeadsetTrackerCalibration => ToolResponse::HeadsetTracker { status: headset_tracker::forget(daemon)? },
+        ToolRequest::UseHeadsetTracker { on, serial } => ToolResponse::HeadsetTracker { status: headset_tracker::turn(daemon, on, serial)? },
     };
     Ok(Some(answer))
 }

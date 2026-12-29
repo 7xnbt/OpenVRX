@@ -15,8 +15,11 @@ use openvrx_config::RuntimeConfig;
 use openvrx_core::runtime::RuntimeState;
 use openvrx_ipc::protocol::{CameraStatus, Request, Response, RuntimeInfo};
 use openvrx_ipc::room::RoomStatus;
+use openvrx_ipc::session::AppKind;
+use openvrx_ipc::shared::SessionState;
 use openvrx_ipc::status::{ApplicationEntry, CompositorStatus, RefreshTiming, SessionSummary};
-use openvrx_ipc::switching::WaitingStart;
+use openvrx_ipc::switching::{Closing, WaitingStart};
+use openvrx_ipc::tools::{HeadsetTrackerStatus, ToolRequest, ToolResponse};
 use openvrx_room_setup::{HeadsetTracking, RoomSetup, SetupPlace, Told};
 
 use crate::sound::{SoundControl, Wanted};
@@ -40,10 +43,11 @@ enum Topic {
     Sound,
     Camera,
     Runtime,
+    HeadsetTracker,
 }
 
 impl Topic {
-    const ALL: [Topic; 11] = [
+    const ALL: [Topic; 12] = [
         Topic::Status,
         Topic::Config,
         Topic::Sessions,
@@ -55,6 +59,7 @@ impl Topic {
         Topic::Sound,
         Topic::Camera,
         Topic::Runtime,
+        Topic::HeadsetTracker,
     ];
 
     /// How old an answer may get; `None` when nobody looks at it.
@@ -77,6 +82,7 @@ impl Topic {
             Topic::Sound if watch.open => 1.0,
             Topic::Camera if watch.open => 1.0,
             Topic::Runtime if watch.open && watch.drivers => 2.0,
+            Topic::HeadsetTracker if watch.open && watch.headset_tracker => 0.25,
             _ => return None,
         };
         Some(Duration::from_secs_f32(seconds))
@@ -94,6 +100,8 @@ pub struct Watch {
     pub room: bool,
     /// The settings of the drivers are shown.
     pub drivers: bool,
+    /// The settings of the headset tracker are shown.
+    pub headset_tracker: bool,
     /// An application was started and hasn't appeared.
     pub starting: bool,
 }
@@ -110,6 +118,11 @@ pub enum Order {
     CancelLaunch(String),
     /// Ask a session to quit.
     Quit(u32),
+    /// End the process of a program that was asked and doesn't.
+    EndApplication(u32),
+    /// Find out what the application that draws the world is called in the
+    /// library.
+    WhatRuns,
     /// End the runtime.
     Shutdown,
     /// Vibrate a device.
@@ -128,6 +141,8 @@ pub enum Order {
     Sound(SoundChange),
     /// Show the headset's camera, or stop.
     ShowCamera(bool),
+    /// Do something with the headset tracker.
+    HeadsetTracker(ToolRequest),
 }
 
 /// Something the runtime said.
@@ -136,8 +151,11 @@ pub enum News {
     Config(Box<RuntimeConfig>, u64),
     /// The applications, or why there is no list.
     Applications(Result<Vec<ApplicationEntry>, String>),
-    /// The programs that run, and what waits until one of them is gone.
-    Sessions(Vec<SessionSummary>, Option<WaitingStart>),
+    /// The programs that run, what waits until one of them is gone, and what
+    /// the user asked to quit.
+    Sessions(Vec<SessionSummary>, Option<WaitingStart>, Vec<Closing>),
+    /// An application of the library draws the world now.
+    Played(String),
     /// The compositor.
     Compositor(CompositorStatus),
     /// New refreshes.
@@ -154,6 +172,8 @@ pub enum News {
     Camera(CameraStatus),
     /// What the runtime runs.
     Runtime(Box<RuntimeInfo>),
+    /// The headset tracker, or why the runtime can't tell.
+    HeadsetTracker(Box<Result<HeadsetTrackerStatus, String>>),
     /// An application was told to start, or why it can't be.
     Launched(String, Result<(), String>),
     /// The start of an application was taken back, or couldn't be.
@@ -239,6 +259,16 @@ struct Work {
     refresh: u64,
     /// What was said last, so that it isn't said again.
     applications: Option<Result<Vec<ApplicationEntry>, String>>,
+}
+
+/// The application of the library that draws the world.  Programs that aren't
+/// in the library have none.
+fn played(sessions: &[SessionSummary], applications: &[ApplicationEntry]) -> Option<String> {
+    let game = sessions.iter().rev().find(|s| s.kind == AppKind::Scene && s.state != SessionState::Stopping)?;
+    // One that was started on the PC may only be known by its file.
+    let file = |e: &ApplicationEntry| Some(std::path::Path::new(e.executable.as_ref()?).file_name()?.to_string_lossy().to_lowercase());
+    let by_file = || applications.iter().find(|e| e.running && file(e).as_deref() == Some(game.app_key.to_lowercase().as_str()));
+    applications.iter().find(|e| e.key == game.app_key).or_else(by_file).map(|e| e.key.clone())
 }
 
 fn unexpected() -> String {
@@ -339,6 +369,16 @@ impl Work {
                 self.refresh(Topic::Sessions);
                 self.request(Request::QuitSession { session }).map(|_| ())
             }
+            Order::EndApplication(pid) => {
+                self.refresh(Topic::Sessions);
+                self.request(Request::EndApplication { pid }).map(|_| ())
+            }
+            Order::WhatRuns => {
+                if let Err(problem) = self.tell_what_is_played() {
+                    tracing::warn!(problem, "the library doesn't know what is being played");
+                }
+                Ok(())
+            }
             Order::Shutdown => self.request(Request::Shutdown).map(|_| ()),
             Order::Identify(device) => self.request(Request::IdentifyDevice { device }).map(|_| ()),
             Order::TurnOff(device) => {
@@ -350,6 +390,7 @@ impl Work {
                 self.refresh(Topic::Camera);
                 self.request(Request::ShowCamera { visible }).map(|_| ())
             }
+            Order::HeadsetTracker(request) => self.headset_tracker(request).map(|status| self.tell(News::HeadsetTracker(Box::new(Ok(status))))),
             Order::Room(room) => {
                 self.refresh(Topic::Room);
                 let text = toml::to_string(&*room).map_err(|error| format!("The room can't be saved: {error}"));
@@ -394,11 +435,32 @@ impl Work {
         })
     }
 
+    /// Ask about the headset tracker, or have something done with it.  Every
+    /// answer says how it is after that.
+    fn headset_tracker(&self, tool: ToolRequest) -> Result<HeadsetTrackerStatus, String> {
+        match self.request(Request::Tool { tool })? {
+            Response::Tool { tool: ToolResponse::HeadsetTracker { status } } => Ok(status),
+            _ => Err(unexpected()),
+        }
+    }
+
     fn config(&self) -> Result<RuntimeConfig, String> {
         match self.request(Request::GetConfig)? {
             Response::Config { toml } => openvrx_config::parse(&toml).map_err(|error| format!("The settings can't be read: {error}")),
             _ => Err(unexpected()),
         }
+    }
+
+    fn tell_what_is_played(&self) -> Result<(), String> {
+        let Response::Sessions { sessions, .. } = self.request(Request::GetSessions)? else { return Err(unexpected()) };
+        if !sessions.iter().any(|s| s.kind == AppKind::Scene) {
+            return Ok(());
+        }
+        let Response::Applications { applications } = self.request(Request::GetApplications)? else { return Err(unexpected()) };
+        if let Some(key) = played(&sessions, &applications) {
+            self.tell(News::Played(key));
+        }
+        Ok(())
     }
 
     /// Write changes of the settings into the newest ones there are: the app
@@ -445,6 +507,10 @@ impl Work {
             Topic::Room => self.request(Request::GetRoomSetup),
             Topic::Camera => self.request(Request::GetCamera),
             Topic::Runtime => self.request(Request::GetRuntimeInfo),
+            Topic::HeadsetTracker => {
+                let answer = self.headset_tracker(ToolRequest::HeadsetTracker);
+                return self.tell(News::HeadsetTracker(Box::new(answer)));
+            }
             Topic::Sound => {
                 self.wanted = self.link.device(0).map(|headset| Wanted::of(&headset.properties)).unwrap_or_default();
                 let sound = self.sound.read(&self.wanted);
@@ -453,7 +519,7 @@ impl Work {
         };
         match answer {
             Ok(Response::Status { state: RuntimeState::Stopping, .. }) => self.tell(News::Ended),
-            Ok(Response::Sessions { sessions, waiting }) => self.tell(News::Sessions(sessions, waiting)),
+            Ok(Response::Sessions { sessions, waiting, closing }) => self.tell(News::Sessions(sessions, waiting, closing)),
             Ok(Response::Devices { devices }) => {
                 self.tell(News::Tracking(openvrx_room_setup::headset_tracking(&devices)));
                 self.tell(News::Devices(devices.iter().filter_map(Device::new).collect()));
@@ -491,6 +557,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_game_is_found_in_the_library_by_its_key_or_its_file() {
+        let mut applications = crate::sample::applications();
+        for (index, entry) in applications.iter_mut().enumerate() {
+            entry.running = false;
+            entry.executable = Some(format!(r"C:\Games\{index}\Game.exe"));
+        }
+        let of = |key: &str, state| SessionSummary { app_key: key.into(), state, kind: AppKind::Scene, ..crate::sample::session() };
+        let key = applications[2].key.clone();
+        assert_eq!(played(&[of(&key, SessionState::Visible)], &applications), Some(key.clone()));
+        assert_eq!(played(&[of(&key, SessionState::Stopping)], &applications), None, "it is on its way out");
+        // The file alone isn't enough: many are called the same.
+        let by_file = [of("game.exe", SessionState::Visible)];
+        assert_eq!(played(&by_file, &applications), None);
+        applications[2].running = true;
+        assert_eq!(played(&by_file, &applications), Some(key));
+        assert_eq!(played(&[of("other.exe", SessionState::Visible)], &applications), None);
+    }
+
+    #[test]
     fn little_is_asked_while_the_dashboard_is_closed() {
         let closed = Watch::default();
         let asked: Vec<Topic> = Topic::ALL.into_iter().filter(|t| t.interval(closed).is_some()).collect();
@@ -499,6 +584,8 @@ mod tests {
         let open = Watch { open: true, ..closed };
         assert!(Topic::Refreshes.interval(open).is_none());
         assert!(Topic::Room.interval(Watch { room: true, ..open }) < Topic::Room.interval(open), "more often on its page");
+        assert!(Topic::HeadsetTracker.interval(open).is_none());
+        assert!(Topic::HeadsetTracker.interval(Watch { headset_tracker: true, ..open }) <= Some(Duration::from_millis(250)), "a calibration goes on");
         assert!(Topic::Runtime.interval(open).is_none() && Topic::Runtime.interval(Watch { drivers: true, ..open }).is_some());
     }
 }

@@ -26,7 +26,7 @@ use crate::device;
 use crate::display;
 use crate::driver::{property_event, Driver, Run, Shared, NOT_RUNNING, NO_DEVICE};
 use crate::interfaces::{forget_queues, HostObjects};
-use crate::library::{in_words, is_loaded, DriverLibrary};
+use crate::library::{in_words, is_loaded, without_headset, DriverLibrary, LET_GO};
 use crate::marker::Stage;
 use crate::openvr::driver_side::call;
 use crate::openvr::numbers::{event, vr_state};
@@ -242,6 +242,9 @@ impl Worker {
                 forget_marker(&shared, driver);
             }
         }
+        if let Some(running) = self.running.first() {
+            shared.bridge.look_after(&shared, running.run.context.now());
+        }
         shared.settings.save_when_due();
     }
 
@@ -252,25 +255,36 @@ impl Worker {
         if !driver.take_turn(&shared, ticket) {
             return;
         }
-        if let Err(problem) = self.try_to_start(&shared, driver, context) {
+        if let Some(problem) = self.still_loaded(driver) {
+            tracing::warn!(driver = driver.name(), "the driver couldn't be started: {problem}");
+            driver.set_needs_restart(&shared, problem.clone());
+            context.emit(RuntimeEvent::ProviderError { provider: driver.name().to_owned(), message: problem });
+        } else if let Err(problem) = self.try_to_start(&shared, driver, context) {
             tracing::warn!(driver = driver.name(), "the driver couldn't be started: {problem}");
             driver.set_state(&shared, DriverState::Failed, problem.clone());
-            context.emit(RuntimeEvent::ProviderError { provider: driver.name().to_owned(), message: problem });
+            let provider = driver.name().to_owned();
+            context.emit(if without_headset(&problem) {
+                RuntimeEvent::ProviderUnused { provider, message: problem }
+            } else {
+                RuntimeEvent::ProviderError { provider, message: problem }
+            });
         }
         if self.running.is_empty() {
             self.timer = None;
         }
     }
 
+    /// Why a driver can't be started again in this process, if its library
+    /// is still loaded since the last time.
+    fn still_loaded(&mut self, driver: &Driver) -> Option<String> {
+        if !is_loaded(&driver.installed.library()) {
+            self.leftovers.remove(&driver.number);
+        }
+        self.leftovers.get(&driver.number).map(|why| format!("it can only start again after a restart of the runtime: {why}"))
+    }
+
     fn try_to_start(&mut self, shared: &Arc<Shared>, driver: &Driver, context: &ProviderContext) -> Result<(), String> {
         let file = driver.installed.library();
-        if let Some(why) = self.leftovers.remove(&driver.number) {
-            if is_loaded(&file) {
-                let problem = format!("it can't be started a second time before OpenVRX is: {why}");
-                self.leftovers.insert(driver.number, why);
-                return Err(problem);
-            }
-        }
         if !file.is_file() {
             return Err(Reason::LibraryMissing(file).to_string());
         }
@@ -367,15 +381,21 @@ impl Worker {
     /// Unload a library, or remember that it stays.  Returns what is to be
     /// told about the driver.
     fn unload(&mut self, driver: &Driver, library: DriverLibrary) -> String {
-        match self.shared.inside(driver, "the end of its library", || library.unload()) {
+        // When everything ends, nobody will start it again.
+        let patience = if self.shared.exiting.load(Ordering::SeqCst) { Duration::ZERO } else { LET_GO };
+        match self.shared.inside(driver, "the end of its library", || library.unload(patience)) {
             Ok(()) => NOT_RUNNING.into(),
             Err(why) => self.keep(driver, why),
         }
     }
 
     fn keep(&mut self, driver: &Driver, why: String) -> String {
-        tracing::warn!(driver = driver.name(), "the driver's library stays loaded: {why}");
-        let text = format!("{NOT_RUNNING}, and can't be started again before OpenVRX is: {why}");
+        if self.shared.exiting.load(Ordering::SeqCst) {
+            tracing::info!(driver = driver.name(), "the driver's library stays loaded until OpenVRX has ended: {why}");
+        } else {
+            tracing::warn!(driver = driver.name(), "the driver's library stays loaded: {why}");
+        }
+        let text = format!("{NOT_RUNNING}: it can only start again after a restart of the runtime: {why}");
         self.leftovers.insert(driver.number, why);
         text
     }

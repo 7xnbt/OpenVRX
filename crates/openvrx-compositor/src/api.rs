@@ -62,6 +62,12 @@ pub enum CompositorEvent {
         /// The session.
         session: u32,
     },
+    /// The user waits for a scene application that is still loading and hasn't
+    /// drawn steadily yet, or doesn't wait any more.
+    Loading {
+        /// Its session; `None` when there is nothing to wait for any more.
+        session: Option<u32>,
+    },
     /// A session can't go on: its program died, or the graphics device
     /// everything lived on was lost.
     SessionLost {

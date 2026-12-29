@@ -14,6 +14,7 @@ use egui::{Event, Modifiers, MouseWheelUnit, PointerButton, Pos2};
 use glam::{Quat, Vec2, Vec3};
 use openvrx_brand::color::{Mode, Rgb, Swatches};
 use openvrx_brand::look::{Appearance, Corners, DashboardColors, Look};
+use openvrx_brand::own_icon::{IconPlace, OwnIcon, OwnIcons, Shape};
 use openvrx_config::{Covers, DashboardLayout, RailButton, RailSide, TileSize};
 use openvrx_dashboard::desktop::keymap::Purpose;
 use openvrx_dashboard::easel::{Easel, Panel};
@@ -21,7 +22,8 @@ use openvrx_dashboard::geometry::{Ray, Surface};
 use openvrx_dashboard::gpu::{Adapter, Canvas, Gpu};
 use openvrx_dashboard::placement::{Arrangement, Stand, PANEL};
 use openvrx_dashboard::sample;
-use openvrx_dashboard::state::{DesktopView, Floor, IpdView, Page, Popover, Section, State, Typing};
+use openvrx_dashboard::state::{DesktopView, Floor, IpdView, LibraryOrder, Page, Popover, Section, State, Typing};
+use openvrx_ipc::headset_tracker::sample::headset_tracker;
 use openvrx_ipc::shared::Placement;
 use openvrx_room_setup::{CalibrationQuality, HeadsetTracking, Lying, Method, SetupPlace, SpaceKind, Stage, Wizard};
 
@@ -66,6 +68,12 @@ fn advanced_tracking(state: &mut State) {
     section(state, Section::Tracking);
 }
 
+/// The settings of the headset tracker in one of the sample's states.
+fn tracker(state: &mut State, name: &str) {
+    advanced_tracking(state);
+    state.headset_tracker = Some(Ok(headset_tracker(name)));
+}
+
 /// The boundary with everything that can be set about it.
 fn advanced_boundary(state: &mut State) {
     state.advanced = true;
@@ -90,7 +98,20 @@ fn layout(state: &mut State) -> &mut DashboardLayout {
 }
 
 const SHOTS: &[Shot] = &[
+    down("video-smoothing", |state| {
+        section(state, Section::Video);
+        state.config.compositor.set_smoothing(openvrx_config::MotionSmoothing::WhenLate);
+    }, 300.0),
     pointed("library", Panel::Main, |_| {}, "app:sample.app.2"),
+    pointed("library-star", Panel::Main, |s| s.favorites = vec!["sample.app.1".into(), "sample.app.7".into()], "star:app:sample.app.3"),
+    shot("library-favorites", Panel::Main, |s| {
+        s.favorites = ["sample.app.3", "sample.app.7", "sample.app.2", "sample.app.5", "sample.app.9"].map(Into::into).into();
+        s.order = LibraryOrder::Favorites;
+    }),
+    shot("library-closing", Panel::Main, |s| {
+        sample::closing(s, true, false);
+        s.page = Page::Library;
+    }),
     shot("library-starting", Panel::Main, sample::starting),
     shot("library-empty", Panel::Main, |s| s.applications = Some(Vec::new())),
     shot("library-problem", Panel::Main, |s| {
@@ -99,6 +120,19 @@ const SHOTS: &[Shot] = &[
     }),
     shot("library-failed", Panel::Main, |s| s.problem = Some(sample::PROBLEM.into())),
     pointed("playing", Panel::Main, |s| s.page = Page::Playing, "resume"),
+    shot("closing", Panel::Main, |s| sample::closing(s, true, false)),
+    pointed("closing-can-end", Panel::Main, |s| sample::closing(s, true, true), "end"),
+    shot("closing-on-the-pc", Panel::Main, |s| sample::closing(s, false, true)),
+    pointed(
+        "closing-sure",
+        Panel::Main,
+        |s| {
+            sample::closing(s, true, true);
+            s.ending = Some(s.closing[0].pid);
+        },
+        "keep-waiting",
+    ),
+    shot("bar-closing", Panel::Bar, |s| sample::closing(s, true, false)),
     shot("playing-limited", Panel::Main, |s| {
         s.page = Page::Playing;
         let profile = s.config.applications.entry("sample.app.1".into()).or_default();
@@ -302,7 +336,16 @@ const SHOTS: &[Shot] = &[
     shot("settings-camera", Panel::Main, |s| section(s, Section::Camera)),
     down("settings-camera-look", |s| section(s, Section::Camera), 500.0),
     shot("settings-tracking", Panel::Main, advanced_tracking),
-    down("settings-tracking-advanced", advanced_tracking, 450.0),
+    down("settings-tracking-advanced", advanced_tracking, 1150.0),
+    pointed("settings-tracker-new", Panel::Main, |s| tracker(s, "new"), "headset-tracker-device:1"),
+    down("settings-tracker-new-lower", |s| tracker(s, "new"), 200.0),
+    shot("settings-tracker-no-device", Panel::Main, |s| tracker(s, "no-device")),
+    shot("settings-tracker-calibrating", Panel::Main, |s| tracker(s, "calibrating")),
+    shot("settings-tracker-calibrating-end", Panel::Main, |s| tracker(s, "calibrating-end")),
+    shot("settings-tracker-failed", Panel::Main, |s| tracker(s, "failed")),
+    down("settings-tracker-working-lower", |s| tracker(s, "working"), 260.0),
+    shot("settings-tracker-other-headset", Panel::Main, |s| tracker(s, "other-headset")),
+    shot("settings-tracker-other-driver", Panel::Main, |s| tracker(s, "other-driver")),
     shot("settings-steamvr", Panel::Main, |s| section(s, Section::SteamVr)),
     down("settings-steamvr-games", |s| section(s, Section::SteamVr), 500.0),
     shot("settings-output-monitor", Panel::Main, |s| {
@@ -381,6 +424,8 @@ struct Studio {
     /// Each panel keeps its canvas, because only changes are painted.
     canvases: HashMap<Panel, Rc<Canvas>>,
     time: f64,
+    /// The look has pictures, which take a moment to be read.
+    waits: bool,
 }
 
 impl Studio {
@@ -390,7 +435,7 @@ impl Studio {
         // As the dashboard itself does it.
         let appearance = Appearance { look: look.in_headset(colors), ..Appearance::default() };
         let easel = Easel::new(&gpu, &appearance)?;
-        Ok(Self { gpu, easel, canvases: HashMap::new(), time: 1.0 })
+        Ok(Self { gpu, easel, canvases: HashMap::new(), time: 1.0, waits: !look.icons.is_empty() })
     }
 
     fn pass(&mut self, canvas: &Canvas, panel: Panel, state: &State, events: Vec<Event>) -> Result<(), Failed> {
@@ -413,6 +458,9 @@ impl Studio {
         let canvas = Rc::clone(&self.canvases[&panel]);
         for _ in 0..3 {
             self.pass(&canvas, panel, state, Vec::new())?;
+            if self.waits {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
         }
         if panel == Panel::Main {
             // Over the right part of the panel, where pages scroll: back to
@@ -637,7 +685,7 @@ struct Style {
 
 /// The stock look dark and light with everything, and a few pictures with
 /// colours like those of themes.
-fn styles() -> Vec<Style> {
+fn styles(folder: &Path) -> Result<Vec<Style>, Failed> {
     let themed = |name, mode, [sage, ice, sky, slate]: [u32; 4], corners| Style {
         name,
         look: Look {
@@ -649,13 +697,56 @@ fn styles() -> Vec<Style> {
         colors: DashboardColors::Theme,
         only: &["library", "library-below", "settings-dashboard", "quick", "menu", "whole", "whole-leave"],
     };
-    vec![
+    let own = |name, colors| -> Result<Style, Failed> {
+        Ok(Style {
+            name,
+            look: Look { icons: own_icons(folder)?, ..Look::default() },
+            colors,
+            only: &["rail", "rail-settings", "bar", "bar-desktop", "whole"],
+        })
+    };
+    Ok(vec![
+        own("own-icons", DashboardColors::Theme)?,
+        own("own-icons-light", DashboardColors::Light)?,
         Style { name: "dark", look: Look::default(), colors: DashboardColors::Theme, only: &[] },
         Style { name: "light", look: Look::default(), colors: DashboardColors::Light, only: &[] },
         themed("ember", Mode::Dark, [0xD5CDC8, 0xFAF6F3, 0xEFA37A, 0x6E6560], Corners::Soft),
         themed("lagoon", Mode::Dark, [0xD8E2E0, 0xF7F9F9, 0x8FCBD0, 0x25797F], Corners::Round),
         themed("sandbar", Mode::Light, [0xE4DFD7, 0xFAF9F6, 0xDCC19A, 0x80613B], Corners::Soft),
-    ]
+    ])
+}
+
+/// Icons as somebody might choose them: a wide picture of many colors cut in
+/// every way, a mark with a see-through ground, and other colors and sizes.
+fn own_icons(folder: &Path) -> Result<OwnIcons, Failed> {
+    let (photo, mark) = (folder.join("own-photo.png"), folder.join("own-mark.png"));
+    let sky = |x: u32, y: u32| {
+        let hill = 110.0 + 30.0 * (x as f32 / 40.0).sin();
+        let ground = y as f32 > hill;
+        image::Rgba(if ground { [60, 140, 80, 255] } else { [250, 120 + y as u8 / 2, 90 + y as u8 / 2, 255] })
+    };
+    image::RgbaImage::from_fn(240, 180, sky).save(&photo)?;
+    let ring = |x: u32, y: u32| {
+        let from = (x as f32 - 100.0).hypot(y as f32 - 100.0);
+        image::Rgba([90, 60, 200, if (55.0..95.0).contains(&from) || from < 25.0 { 255 } else { 0 }])
+    };
+    image::RgbaImage::from_fn(200, 200, ring).save(&mark)?;
+    let mut icons = OwnIcons::default();
+    let with = |picture: &Path, shape| OwnIcon { picture: Some(picture.to_owned()), shape, ..OwnIcon::default() };
+    icons.set(IconPlace::DashLibrary, with(&photo, Shape::Whole));
+    icons.set(IconPlace::DashRoom, with(&photo, Shape::Rounded));
+    icons.set(IconPlace::DashDevices, OwnIcon { scale: 1.5, ..with(&photo, Shape::Circle) });
+    icons.set(IconPlace::DashSurroundings, with(&mark, Shape::Whole));
+    icons.set(IconPlace::DashStatus, OwnIcon { recolor: true, ..with(&mark, Shape::Whole) });
+    icons.set(IconPlace::DashSettings, OwnIcon { color: Some(Rgb::hex(0xFFB020)), ..OwnIcon::default() });
+    // As dark as the panel, or as light: it still has to be seen.
+    icons.set(IconPlace::DashPower, OwnIcon { color: Some(Rgb::hex(0x101418)), ..OwnIcon::default() });
+    icons.set(IconPlace::DashMonitors, OwnIcon { recolor: true, color: Some(Rgb::hex(0xE05080)), ..with(&mark, Shape::Whole) });
+    icons.set(IconPlace::DashPrograms, OwnIcon { scale: 0.5, ..OwnIcon::default() });
+    icons.set(IconPlace::DashMore, OwnIcon { scale: 1.5, ..OwnIcon::default() });
+    icons.set(IconPlace::DashRecenter, with(&photo, Shape::Circle));
+    icons.set(IconPlace::DashCamera, OwnIcon { color: Some(Rgb::hex(0xF4F4F4)), ..OwnIcon::default() });
+    Ok(icons)
 }
 
 fn run() -> Result<usize, Failed> {
@@ -664,7 +755,7 @@ fn run() -> Result<usize, Failed> {
     let part = arguments.next().unwrap_or_default();
     std::fs::create_dir_all(&folder)?;
     let mut count = 0;
-    for Style { name, look, colors, only } in styles() {
+    for Style { name, look, colors, only } in styles(&folder)? {
         let wanted = |what: &str| (only.is_empty() || only.contains(&what)) && format!("{name}-{what}").contains(&part);
         let mut studio = Studio::new(&look, colors)?;
         let light = look.in_headset(colors).mode == Mode::Light;

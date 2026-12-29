@@ -1,7 +1,7 @@
 //! What the PC app's device tools ask the runtime: pairing controllers and
 //! trackers with the `lighthouse` driver's radio dongles, the base stations
-//! (their Bluetooth power management, blinking and channels), and which
-//! devices need a firmware update.
+//! (their Bluetooth power management, blinking and channels), which devices
+//! need a firmware update, and the headset tracker ([`HeadsetTrackerStatus`]).
 //!
 //! The runtime does the work because it has the drivers and the devices;
 //! the app only shows it.  Everything is one [`Request::Tool`] with a
@@ -13,6 +13,10 @@
 //! [`Response::Error`]: crate::Response::Error
 
 use serde::{Deserialize, Serialize};
+
+pub use crate::headset_tracker::{
+    HeadMovement, HeadsetTrackerCalibration, HeadsetTrackerDevice, HeadsetTrackerDisagreement, HeadsetTrackerState, HeadsetTrackerStatus, TrackedPart,
+};
 
 /// What a device tool asks for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,6 +77,32 @@ pub enum ToolRequest {
     /// Which devices need a firmware update, and how.  Answered by
     /// [`ToolResponse::Firmware`].
     Firmware,
+    /// The device that is fixed to the headset, and how lining up the rooms
+    /// goes.  Cheap enough to ask several times a second.  Answered by
+    /// [`ToolResponse::HeadsetTracker`], as are the next four.
+    HeadsetTracker,
+    /// Turn the headset tracker on with this device and find out anew how it
+    /// is fixed to the headset, while the user moves.
+    CalibrateHeadsetTracker {
+        /// The device's serial number.
+        serial: String,
+    },
+    /// Give up a calibration that runs.  The one before is used again;
+    /// without one, the headset tracker is turned off.
+    CancelHeadsetTrackerCalibration,
+    /// Turn the headset tracker off and forget its calibration.
+    ForgetHeadsetTrackerCalibration,
+    /// Turn the headset tracker on or off.  Refused with the reason when
+    /// another driver does the same.  It calibrates itself while the user
+    /// moves.
+    UseHeadsetTracker {
+        /// On.
+        on: bool,
+        /// Serial number of the device that is fixed to the headset, when it
+        /// is another one than before.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        serial: Option<String>,
+    },
 }
 
 /// What the runtime answers a [`ToolRequest`].
@@ -103,6 +133,11 @@ pub enum ToolResponse {
     Firmware {
         /// The state.
         status: FirmwareStatus,
+    },
+    /// The headset tracker.
+    HeadsetTracker {
+        /// The state.
+        status: HeadsetTrackerStatus,
     },
 }
 
@@ -293,6 +328,12 @@ mod tests {
             ToolRequest::SetBaseStationChannel { address: 3, channel: 16 },
             ToolRequest::ForgetBaseStation { address: 4 },
             ToolRequest::Firmware,
+            ToolRequest::HeadsetTracker,
+            ToolRequest::CalibrateHeadsetTracker { serial: "LHR-00000001".into() },
+            ToolRequest::CancelHeadsetTrackerCalibration,
+            ToolRequest::ForgetHeadsetTrackerCalibration,
+            ToolRequest::UseHeadsetTracker { on: true, serial: None },
+            ToolRequest::UseHeadsetTracker { on: true, serial: Some("LHR-00000001".into()) },
         ];
         for (id, tool) in requests.into_iter().enumerate() {
             round_trip(IpcMessage::Request { id: id as u32, request: Request::Tool { tool } });

@@ -30,16 +30,37 @@ pub struct Trouble {
 }
 
 /// What is wrong with the headsets that are plugged in; nothing while they
-/// are ready or the runtime doesn't look for them.
+/// are ready or the runtime doesn't look for them.  That a driver is turned
+/// off is left out when the user doesn't want to be told
+/// ([`tell_when_off`](openvrx_config::DriverConfig::tell_when_off)).
 pub fn headset_troubles(model: &Model, config: Option<&RuntimeConfig>) -> Vec<Trouble> {
     let Some(Ok(report)) = &model.live.hardware else { return Vec::new() };
     report
         .headsets()
+        .filter(|item| !(is_unused(item, model, config) && config.is_some_and(|c| !c.drivers.tell_when_off)))
         .filter_map(|item| {
             let (tone, text, fix) = trouble(item, model, config)?;
             Some(Trouble { key: item.key.clone(), name: item.name.clone(), tone, text, fix })
         })
         .collect()
+}
+
+/// How the runtime begins its reason for a driver that it doesn't run.
+const NOT_RUNNING: &str = "it isn't running";
+
+/// Whether nothing is wrong with a headset but that its driver is there and
+/// isn't run: the user turned it off, or the runtime runs another headset's.
+pub fn is_unused(item: &HardwareItem, model: &Model, config: Option<&RuntimeConfig>) -> bool {
+    let DriverMatch::Installed { name, .. } = &item.driver else { return false };
+    if model.simulated() {
+        return false;
+    }
+    if config.is_some_and(|c| !c.drivers.allow_native_drivers || c.drivers.disabled.contains(name)) {
+        return true;
+    }
+    let Some(info) = &model.info else { return false };
+    let is_well = |error: Option<&str>| error.is_none_or(|text| text.starts_with(NOT_RUNNING));
+    info.native_drivers.iter().any(|d| d.name == *name && !d.selected && d.unused && is_well(d.error.as_deref()))
 }
 
 fn trouble(item: &HardwareItem, model: &Model, config: Option<&RuntimeConfig>) -> Option<(Tone, String, Option<Fix>)> {
@@ -65,13 +86,17 @@ fn trouble(item: &HardwareItem, model: &Model, config: Option<&RuntimeConfig>) -
     }
     let info = model.info.as_ref();
     let summary = info.and_then(|info| info.native_drivers.iter().find(|d| d.name == *driver));
-    if let Some(error) = summary.and_then(|d| d.error.as_deref()) {
+    if let Some(error) = summary.and_then(|d| d.error.as_deref()).filter(|text| !text.starts_with(NOT_RUNNING)) {
         return say(Tone::Bad, format!("Its driver, {driver}, doesn't work: {error}"));
     }
-    if summary.is_some_and(|d| !d.selected) {
+    if let Some(summary) = summary.filter(|d| !d.selected) {
         // The runtime knows better why than can be seen from here.
-        let why = info.and_then(|info| info.problems.first()).cloned();
-        return say(Tone::Warn, why.unwrap_or_else(|| format!("Its driver, {driver}, isn't running. Settings → Drivers can turn it on.")));
+        let why = summary.error.as_deref().and_then(|text| text.strip_prefix(NOT_RUNNING)?.strip_prefix(": ")).filter(|_| !summary.unused);
+        let text = match why {
+            Some(why) => format!("Its driver, {driver}, isn't running: {why}."),
+            None => format!("Its driver, {driver}, isn't running. Settings → Drivers can turn it on."),
+        };
+        return say(Tone::Warn, text);
     }
     let tracked = model.devices.iter().any(|d| d.descriptor.class == DeviceClass::HeadMountedDisplay && d.connected);
     if item.panel == PanelState::Missing {
@@ -158,21 +183,18 @@ mod tests {
         let mut model = headset(lighthouse(), PanelState::Missing);
         let mut summary = NativeDriverSummary {
             name: "lighthouse".into(),
-            binary: String::new(),
-            directory: String::new(),
-            loaded: false,
-            selected: false,
-            interfaces: Vec::new(),
-            refused: Vec::new(),
-            error: None,
+            error: Some("it isn't running: SteamVR is running and uses the same hardware; close SteamVR first".into()),
+            ..NativeDriverSummary::default()
         };
         let info = |summary: &NativeDriverSummary| RuntimeInfo {
             native_drivers: vec![summary.clone()],
-            problems: vec!["SteamVR is running and uses the headset.".into()],
+            problems: vec!["The sound devices can't be switched.".into()],
             ..RuntimeInfo::default()
         };
         model.info = Some(info(&summary));
-        assert_eq!(only(&model, &config).text, "SteamVR is running and uses the headset.");
+        let said = "Its driver, lighthouse, isn't running: SteamVR is running and uses the same hardware; close SteamVR first.";
+        assert_eq!(only(&model, &config).text, said);
+        assert!(!is_unused(&model.live.hardware.as_ref().unwrap().as_ref().unwrap().items[0], &model, Some(&config)));
         summary.selected = true;
         summary.error = Some("it ended while it was starting".into());
         model.info = Some(info(&summary));
@@ -193,5 +215,38 @@ mod tests {
         assert_eq!(only(&model, &config).text, "The display can't be opened.");
         model.live.compositor = Some(CompositorStatus { presenting: true, ..CompositorStatus::default() });
         assert!(headset_troubles(&model, Some(&config)).is_empty());
+    }
+
+    #[test]
+    fn who_leaves_a_headset_unused_is_not_told_so_again_and_again() {
+        let mut config = RuntimeConfig::default();
+        config.drivers.disabled.push("lighthouse".into());
+        let off = headset(lighthouse(), PanelState::Reserved { target: 1 });
+        assert!(only(&off, &config).text.ends_with("is turned off."));
+        config.drivers.tell_when_off = false;
+        assert!(headset_troubles(&off, Some(&config)).is_empty());
+        config.drivers.allow_native_drivers = false;
+        assert!(headset_troubles(&off, Some(&config)).is_empty());
+
+        // Nor when another headset's driver runs, whatever else is wrong.
+        let on = RuntimeConfig { drivers: openvrx_config::DriverConfig { tell_when_off: false, ..Default::default() }, ..Default::default() };
+        let mut other = headset(lighthouse(), PanelState::Reserved { target: 1 });
+        other.info = Some(RuntimeInfo {
+            native_drivers: vec![NativeDriverSummary {
+                name: "lighthouse".into(),
+                error: Some("it isn't running: the driver `oculus` runs the headset".into()),
+                unused: true,
+                ..NativeDriverSummary::default()
+            }],
+            problems: vec!["The sound devices can't be switched.".into()],
+            ..RuntimeInfo::default()
+        });
+        assert!(headset_troubles(&other, Some(&on)).is_empty());
+        assert!(only(&other, &RuntimeConfig::default()).text.ends_with("Settings → Drivers can turn it on."));
+
+        // Everything else is still said.
+        let missing = DriverMatch::Missing { name: "oasis".into(), get: String::new() };
+        assert_eq!(headset_troubles(&headset(missing, PanelState::Missing), Some(&config)).len(), 1);
+        assert_eq!(headset_troubles(&headset(lighthouse(), PanelState::Missing), Some(&on)).len(), 1, "its cable");
     }
 }

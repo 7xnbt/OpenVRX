@@ -46,6 +46,7 @@ const PATIENCE: Patience = Patience {
     asks_user: Duration::from_millis(1500),
     longest: Duration::from_millis(3000),
     remembered: Duration::from_millis(1000),
+    before_user_ends: Duration::from_millis(1200),
 };
 
 /// Whether the user has answered what a game asks: a file next to it.
@@ -89,7 +90,7 @@ unsafe extern "system" fn window(window: HWND, message: u32, w: WPARAM, l: LPARA
 /// that it `needs-time`, is an `overlay`, `starts-another`, `leaves-vr` when
 /// asked and goes on without, `asks` the user something when its window is
 /// closed or `asks-at-once` when asked to quit, `says-it-asks`, `replaces` its
-/// window, shows it only then (`late`) or `hangs` when asked, `reopens` its session after a second, has a
+/// window, shows it only then (`late`) or `hangs` when asked, `reopens` its session after a second, `goes-by-itself` out of VR a second after that, has a
 /// `key=`, or `starts-the-runtime`, which is another one of these that starts
 /// the next game.
 #[test]
@@ -136,6 +137,9 @@ fn game() {
             drop(session.take());
             std::thread::sleep(100 * MS);
             session = Some(link.open_session(AppApi::OpenVr, kind, None).unwrap());
+        }
+        if plays("goes-by-itself") && started.elapsed() > 2000 * MS {
+            session = None;
         }
         if session.as_ref().is_some_and(|session| session.should_quit()) {
             if plays("leaves-vr") {
@@ -296,10 +300,7 @@ fn a_game_that_hangs_is_ended_and_the_user_is_told() {
             told.push(text);
         }
     }
-    assert_eq!(
-        told,
-        ["old is still open. Closing its window to make room for new.", "old didn't close and was ended to make room for new."]
-    );
+    assert_eq!(told, ["old didn't close and was ended to make room for new."]);
 }
 
 #[test]
@@ -388,6 +389,122 @@ fn a_game_the_user_quit_that_goes_on_is_closed_by_the_next_one() {
     stage.stays(old);
     stage.start("new", "");
     assert_eq!(stage.end_of(old), BY_WINDOW);
+}
+
+/// The processes that the user asked to quit and that are still there, and
+/// whether they may be ended.
+fn closing(stage: &Stage) -> Vec<(u32, bool)> {
+    stage.test.manager.closing_by_user().iter().map(|c| (c.pid, c.can_end)).collect()
+}
+
+#[test]
+fn a_game_that_ignores_the_user_is_listed_and_ended_only_when_the_user_wants_it() {
+    let mut stage = Stage::new(true);
+    let old = stage.start("old", "hangs");
+    let pid = stage.pid(old);
+    assert_eq!(closing(&stage), [], "nobody asked it to quit");
+    assert!(stage.test.manager.end_by_user(pid).is_err(), "a game that runs isn't ended");
+    let session = stage.test.manager.sessions()[0].session;
+    stage.test.manager.quit_session(session).unwrap();
+    assert_eq!(closing(&stage), [(pid, false)]);
+    let problem = stage.test.manager.end_by_user(pid).unwrap_err();
+    assert!(problem.contains("only just"), "{problem}");
+    // Nothing happens to it by itself, however long it takes.
+    stage.stays(old);
+    let listed = stage.test.manager.closing_by_user();
+    assert_eq!((listed[0].name.as_str(), listed[0].key.as_str(), listed[0].in_vr, listed[0].can_end), ("old", "test.old", true, true));
+    assert!(listed[0].seconds >= 1);
+    // Asking once more doesn't begin anew.
+    stage.test.manager.quit_session(session).unwrap();
+    assert_eq!(closing(&stage), [(pid, true)]);
+    stage.test.manager.end_by_user(pid).unwrap();
+    assert_eq!(stage.end_of(old), 1, "its process was ended");
+    wait_until("it is gone from the list", || closing(&stage).is_empty());
+    assert!(stage.test.manager.end_by_user(pid).is_err(), "there is nothing to end any more");
+}
+
+#[test]
+fn only_what_the_user_asked_to_quit_can_be_ended() {
+    let mut stage = Stage::new(true);
+    let old = stage.start("old", "");
+    let other = stage.start("tool", "overlay");
+    let session = |stage: &Stage, game: usize| stage.test.manager.sessions().iter().find(|s| s.pid == stage.pid(game)).unwrap().session;
+    // Neither a tool, nor this process, nor one that OpenVRX never saw.
+    stage.test.manager.quit_session(session(&stage, other)).unwrap();
+    std::thread::sleep(PATIENCE.before_user_ends + 100 * MS);
+    // It waits for a line that never comes.
+    let mut stranger = Command::new("cmd").args(["/c", "set /p line="]).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+    for pid in [stage.pid(other), std::process::id(), stranger.id(), stage.pid(old), 0] {
+        assert!(stage.test.manager.end_by_user(pid).is_err(), "{pid}");
+    }
+    assert_eq!(stranger.try_wait().unwrap(), None);
+    stranger.kill().unwrap();
+    let _ = stranger.wait();
+    // One that makes room for another game has its own steps.
+    let (session, pid) = (session(&stage, old), stage.pid(old));
+    stage.test.manager.quit_session(session).unwrap();
+    assert_eq!(closing(&stage), [(pid, false)]);
+    stage.test.manager.set_patience(Patience { before_windows: Duration::from_secs(20), before_user_ends: Duration::ZERO, ..PATIENCE });
+    let leaving = stage.test.manager.make_room("new");
+    assert_eq!((closing(&stage), stage.test.manager.end_by_user(pid).is_err()), (Vec::new(), true));
+    // When that is taken back, the user still wants it gone.
+    stage.test.manager.leave_alone(&leaving);
+    assert_eq!(closing(&stage), [(pid, true)]);
+}
+
+#[test]
+fn a_game_that_quits_or_comes_back_is_not_closing() {
+    let mut stage = Stage::new(true);
+    let old = stage.start("old", "quits");
+    stage.test.manager.quit_session(stage.test.manager.sessions()[0].session).unwrap();
+    assert_eq!(stage.end_of(old), BY_REQUEST);
+    assert_eq!(closing(&stage), []);
+    drop(stage);
+
+    // One that opens another session goes on, and is asked anew.
+    let mut stage = Stage::new(true);
+    stage.test.manager.set_patience(Patience { remembered: Duration::from_secs(60), ..PATIENCE });
+    let old = stage.start("old", "reopens");
+    let pid = stage.pid(old);
+    let first = stage.test.manager.sessions()[0].session;
+    stage.test.manager.quit_session(first).unwrap();
+    assert_eq!(closing(&stage), [(pid, false)]);
+    wait_until("another session", || stage.test.manager.sessions().iter().any(|s| s.pid == pid && s.session != first));
+    assert_eq!(closing(&stage), [], "the user has it back");
+    assert!(stage.test.manager.end_by_user(pid).is_err());
+    std::thread::sleep(PATIENCE.before_user_ends);
+    stage.test.manager.quit_session(stage.test.manager.sessions()[0].session).unwrap();
+    assert_eq!(closing(&stage), [(pid, false)], "it has all its time again");
+}
+
+#[test]
+fn a_game_the_user_came_back_to_isnt_closing_when_it_leaves_vr_by_itself() {
+    let mut stage = Stage::new(true);
+    stage.test.manager.set_patience(Patience { remembered: Duration::from_secs(60), before_user_ends: Duration::ZERO, ..PATIENCE });
+    let old = stage.start("old", "reopens goes-by-itself");
+    let pid = stage.pid(old);
+    let first = stage.test.manager.sessions()[0].session;
+    stage.test.manager.quit_session(first).unwrap();
+    assert_eq!(closing(&stage), [(pid, true)]);
+    wait_until("another session", || stage.test.manager.sessions().iter().any(|s| s.pid == pid && s.session != first));
+    wait_until("it leaves VR", || stage.test.manager.sessions().is_empty());
+    assert_eq!(closing(&stage), [], "nobody asked for that");
+    assert!(stage.test.manager.end_by_user(pid).is_err());
+    stage.stays(old);
+}
+
+#[test]
+fn a_program_that_left_vr_is_listed_for_a_while_and_then_belongs_to_the_pc() {
+    let mut stage = Stage::new(true);
+    let old = stage.start("old", "leaves-vr");
+    let pid = stage.pid(old);
+    stage.test.manager.quit_session(stage.test.manager.sessions()[0].session).unwrap();
+    wait_until("it leaves VR", || stage.test.manager.sessions().is_empty());
+    let listed = stage.test.manager.closing_by_user();
+    assert_eq!((listed[0].pid, listed[0].in_vr), (pid, false));
+    wait_until("it is forgotten", || closing(&stage).is_empty());
+    assert!(stage.test.manager.end_by_user(pid).is_err(), "OpenVRX has no business with it any more");
+    stage.stays(old);
 }
 
 /// A program that left VR when the user asked it to, and what the next game

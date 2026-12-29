@@ -20,10 +20,46 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, TerminateProcess,
-    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcess, GetCurrentThread, GetExitCodeProcess, GetProcessTimes, GetThreadPriority, OpenProcess, OpenProcessToken,
+    QueryFullProcessImageNameW, SetThreadPriority, TerminateProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    THREAD_PRIORITY_LOWEST,
 };
 use windows_sys::Win32::UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath};
+
+/// While this exists, the thread that made it lets the others of its process
+/// go first.
+///
+/// The runtime runs at high priority for the sake of the drivers, some of
+/// which track the headset on ordinary threads in the same process.  Reading
+/// hundreds of files must not compete with those.
+pub(crate) struct StandBack {
+    /// What to go back to, if anything was changed.
+    before: Option<i32>,
+    /// It has to be dropped on the same thread.
+    _here: std::marker::PhantomData<*mut ()>,
+}
+
+impl StandBack {
+    pub fn now() -> Self {
+        // SAFETY: plain calls for the current thread.  A failed question is
+        // answered with a very large number, which changes nothing.
+        let before = unsafe {
+            let before = GetThreadPriority(GetCurrentThread());
+            let lower = (THREAD_PRIORITY_LOWEST + 1..=15).contains(&before);
+            (lower && SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST) != 0).then_some(before)
+        };
+        Self { before, _here: std::marker::PhantomData }
+    }
+}
+
+impl Drop for StandBack {
+    fn drop(&mut self) {
+        if let Some(before) = self.before {
+            // SAFETY: as above.
+            unsafe { SetThreadPriority(GetCurrentThread(), before) };
+        }
+    }
+}
 
 /// Text for Windows, with the zero at its end.
 pub(crate) fn wide(text: &OsStr) -> io::Result<Vec<u16>> {

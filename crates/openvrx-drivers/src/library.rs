@@ -27,6 +27,10 @@ use crate::system;
 const MOST_INTERFACES: usize = 200;
 /// How long the threads of a driver that was cleaned up may take to end.
 const THREADS_END: Duration = Duration::from_millis(500);
+/// How long others that use a driver's library may take to let go of it.
+pub(crate) const LET_GO: Duration = Duration::from_millis(500);
+/// Time between two looks at either.
+const LOOK_AGAIN: Duration = Duration::from_millis(10);
 
 /// The current folder of the process is a driver's while its library loads,
 /// as in SteamVR.  Libraries that come with a driver count on it: the one for
@@ -116,8 +120,9 @@ impl DriverLibrary {
     }
 
     /// Unload it, as SteamVR does right after `Cleanup`.  Not if that would
-    /// end in a crash; the error says why it stays loaded.
-    pub fn unload(self) -> Result<(), String> {
+    /// end in a crash; the error says why it stays loaded.  `patience` is for
+    /// others that still use it.
+    pub fn unload(self, patience: Duration) -> Result<(), String> {
         let replaced = functions_led_into(&self.range);
         if !replaced.is_empty() {
             return Err(format!("it still replaces functions of OpenVRX ({})", replaced.join(", ")));
@@ -126,7 +131,7 @@ impl DriverLibrary {
         loop {
             match system::threads_started_in(&self.range) {
                 Ok(0) => break,
-                Ok(_) if start.elapsed() < THREADS_END => std::thread::sleep(Duration::from_millis(10)),
+                Ok(_) if start.elapsed() < THREADS_END => std::thread::sleep(LOOK_AGAIN),
                 Ok(count) => return Err(format!("it didn't end its threads ({count} are left)")),
                 Err(error) => return Err(format!("it can't be told whether its threads have ended: {error}")),
             }
@@ -136,15 +141,26 @@ impl DriverLibrary {
         if unsafe { FreeLibrary(self.module) } == 0 {
             return Err(format!("Windows can't unload it: {}", io::Error::last_os_error()));
         }
+        // Some have a reference of their own, like a thread of Windows' that
+        // is about to end.  It isn't for us to give back.
+        let start = Instant::now();
+        while self.is_there() {
+            if start.elapsed() >= patience {
+                return Err("something still uses its library".into());
+            }
+            std::thread::sleep(LOOK_AGAIN);
+        }
+        Ok(())
+    }
+
+    /// Whether it is still loaded after it was given back.
+    fn is_there(&self) -> bool {
         let mut there = null_mut();
         let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
         // SAFETY: with these flags the address is only looked up, and no
         // reference is taken.
         let found = unsafe { GetModuleHandleExW(flags, self.module.cast(), &mut there) };
-        if found != 0 && there == self.module {
-            return Err("something still uses its library".into());
-        }
-        Ok(())
+        found != 0 && there == self.module
     }
 }
 
@@ -181,6 +197,13 @@ unsafe fn provider(module: HMODULE) -> Result<Pointer<ServerProviderVtable>, Str
         }
         _ => Err(in_words(error)),
     }
+}
+
+/// Whether these are the words of [`in_words`] for a driver that only misses
+/// its headset, which is no fault of anything.
+pub fn without_headset(problem: &str) -> bool {
+    use init_error::{HMD_NOT_FOUND, HMD_NOT_FOUND_PRESENCE_FAILED, WIRELESS_HMD_NOT_CONNECTED};
+    [HMD_NOT_FOUND, HMD_NOT_FOUND_PRESENCE_FAILED, WIRELESS_HMD_NOT_CONNECTED].iter().any(|error| problem == in_words(*error))
 }
 
 /// What an `EVRInitError` from a driver means, with its number.
@@ -237,5 +260,6 @@ mod tests {
     fn errors_are_told_in_words() {
         assert_eq!(in_words(init_error::HMD_NOT_FOUND), "its headset isn't connected (error 108)");
         assert_eq!(in_words(4711), "it failed with error 4711");
+        assert!(without_headset(&in_words(init_error::HMD_NOT_FOUND)) && !without_headset(&in_words(4711)));
     }
 }

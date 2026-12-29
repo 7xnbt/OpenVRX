@@ -30,6 +30,9 @@
 //!
 //! [elements.card]          # see `crate::elements`
 //! corner = 4.0
+//!
+//! [icons.dash_power]       # see `crate::own_icon`
+//! color = "#D5615C"
 //! ```
 
 use std::path::PathBuf;
@@ -38,6 +41,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::color::{status, Mode, Rgb, Swatches};
 use crate::elements::Elements;
+use crate::own_icon::OwnIcons;
 
 /// What a theme decides about an interface.  The default is the stock look.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -64,6 +68,9 @@ pub struct Look {
     /// Single elements that differ from the rest of the look.
     #[serde(skip_serializing_if = "Elements::is_empty")]
     pub elements: Elements,
+    /// Icons of buttons and pages that the user changed.
+    #[serde(skip_serializing_if = "OwnIcons::is_empty")]
+    pub icons: OwnIcons,
     /// Neutral near-black surfaces in place of the ones made from the
     /// swatches, while it is dark: for the dashboard in the headset, which
     /// lies over whatever a game draws.  Never part of a theme.
@@ -321,6 +328,7 @@ impl FontChoice {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::own_icon::{IconPlace, OwnIcon, Shape};
 
     #[test]
     fn a_look_can_be_handed_over_as_text() {
@@ -337,6 +345,13 @@ mod tests {
                 let mut elements = Elements::default();
                 elements.edit(crate::elements::Element::Card, |s| s.corner = Some(4.0));
                 elements
+            },
+            icons: {
+                let mut icons = OwnIcons::default();
+                let picture = Some(PathBuf::from(r"D:\pictures\cat.png"));
+                icons.set(IconPlace::DashPower, OwnIcon { picture, shape: Shape::Circle, recolor: true, color: Some(Rgb(4, 5, 6)), scale: 1.25 });
+                icons.set(IconPlace::PageAbout, OwnIcon { scale: 0.75, ..OwnIcon::default() });
+                icons
             },
             night: false,
             hued: false,

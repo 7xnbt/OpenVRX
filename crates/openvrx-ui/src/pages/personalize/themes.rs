@@ -293,10 +293,17 @@ pub fn export(ctx: &mut PageCtx<'_>, saved: &Path, to: &Path) {
 
 /// What somebody who gets the file has to know about pictures and fonts.
 fn left_out(theme: &Theme) -> String {
-    let files: Vec<String> = theme.files().into_iter().map(editors::name_of).collect();
-    if files.is_empty() {
-        return String::new();
+    let mut files = theme.files();
+    files.sort_unstable();
+    files.dedup();
+    match files.len() {
+        0 => String::new(),
+        1 => format!("{} isn't part of the file; on another PC, choose it there.", editors::name_of(files[0])),
+        2 | 3 => {
+            let names: Vec<String> = files.into_iter().map(editors::name_of).collect();
+            format!("{} aren't part of the file; on another PC, choose them there.", names.join(" and "))
+        }
+        // Somebody with a picture for every icon.
+        many => format!("Its {many} pictures and other files aren't part of the file; on another PC, choose them there."),
     }
-    let verb = if files.len() == 1 { "isn't" } else { "aren't" };
-    format!("{} {verb} part of the file; on another PC, choose it there.", files.join(" and "))
 }

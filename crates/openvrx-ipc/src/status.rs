@@ -66,7 +66,7 @@ pub struct RefreshTiming {
     /// else.
     #[serde(default)]
     pub mistimed: u32,
-    /// Time the application took from its ticket to submitting.
+    /// Time the application took from beginning its frame to submitting it.
     pub app_cpu_ms: f32,
     /// Time from submitting until its GPU work was done.
     pub app_gpu_ms: f32,

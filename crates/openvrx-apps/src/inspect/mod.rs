@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use openvrx_ipc::session::AppApi;
 pub(crate) use pe::Machine;
+use serde::{Deserialize, Serialize};
 
 /// The library of each interface that programs bring along.
 const LIBRARIES: [(AppApi, &str); 2] = [(AppApi::OpenVr, "openvr_api.dll"), (AppApi::OpenXr, "openxr_loader.dll")];
@@ -21,7 +22,7 @@ const GUARDS: [(&str, &str); 3] =
     [("EasyAntiCheat", "Easy Anti-Cheat"), ("start_protected_game.exe", "Easy Anti-Cheat"), ("BattlEye", "BattlEye")];
 
 /// What was found out about a program.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Findings {
     /// The interfaces whose libraries are there.  Empty doesn't mean that it
     /// uses none: the OpenXR loader can be part of the program itself.

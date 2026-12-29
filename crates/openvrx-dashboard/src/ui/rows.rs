@@ -203,6 +203,36 @@ impl Rows {
         widgets::button(ui, place, name, weight, "", label, enabled)
     }
 
+    /// Something to read, in as many lines as it needs, under a title unless
+    /// that is empty.  Below it is how far something has got, if it says so.
+    pub fn read(&mut self, ui: &mut Ui, title: &str, text: &str, part: Option<f32>) {
+        let p = palette();
+        let width = ui.available_width() - 2.0 * PAD;
+        let text = widgets::lay_out(ui, text, font::regular(SMALL), p.text_dim, width, 6);
+        let above = if title.is_empty() { 0.0 } else { 24.0 };
+        let below = if part.is_some() { 20.0 } else { 0.0 };
+        let rect = self.next(ui, 24.0 + above + text.size().y + below);
+        let left = rect.left() + PAD;
+        if !title.is_empty() {
+            widgets::line(ui, pos2(left, rect.top() + 22.0), Align2::LEFT_CENTER, title, font::regular(BODY), p.text_strong, width);
+        }
+        ui.painter().galley(pos2(left, rect.top() + 12.0 + above), text, p.text_dim);
+        if let Some(part) = part {
+            let bar = Rect::from_min_size(pos2(left, rect.bottom() - 20.0), vec2(width, 8.0));
+            openvrx_brand::widgets::paint_meter(ui.painter(), bar, part, p.accent);
+        }
+    }
+
+    /// Something that has to be done, and whether it is.
+    pub fn task(&mut self, ui: &mut Ui, text: &str, done: bool) {
+        let p = palette();
+        let rect = self.next(ui, 44.0);
+        let (icon, color, ink) = if done { (icons::CHECK_CIRCLE, p.ok, p.text_dim) } else { (icons::CIRCLE_DASHED, p.text_dim, p.text_strong) };
+        let left = rect.left() + PAD;
+        widgets::icon(ui, pos2(left + 11.0, rect.center().y), icon, 22.0, color);
+        widgets::line(ui, pos2(left + 34.0, rect.center().y), Align2::LEFT_CENTER, text, font::regular(BODY), ink, rect.width() - 2.0 * PAD - 34.0);
+    }
+
     /// Something to know.
     pub fn value(&mut self, ui: &mut Ui, title: &str, value: &str) {
         let place = self.describe(ui, title, "", CONTROL, 30.0);

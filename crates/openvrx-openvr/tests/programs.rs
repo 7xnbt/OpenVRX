@@ -475,3 +475,15 @@ fn a_model_that_nobody_has_is_reported() {
         assert_eq!(call!(models, GetRenderModelName(count, room.as_mut_ptr(), 300u32) -> u32), 0);
     }
 }
+
+#[test]
+fn the_logs_of_these_tests_stay_out_of_the_users_folder() {
+    let _test = TestRuntime::start();
+    let library = Library::load();
+    let _program = library.start(BACKGROUND).unwrap();
+    let mut log = openvrx_core::logging::app_log_dir().join(std::env::current_exe().unwrap().file_stem().unwrap());
+    log.as_mut_os_string().push(".log");
+    assert!(log.is_file(), "{log:?}");
+    let users = std::env::var_os("LOCALAPPDATA").map(|folder| std::path::PathBuf::from(folder).join("OpenVRX"));
+    assert!(users.is_some_and(|users| !log.starts_with(users)), "{log:?}");
+}

@@ -21,7 +21,10 @@
 //! the same effect by other means.  Nothing is done about that, but it can be
 //! recognised afterwards: [`Launched::restarted_by_steam`].
 
+mod ahead;
 mod process;
+
+pub use ahead::{open_ahead, open_ahead_of};
 
 use std::ffi::OsString;
 use std::io;
@@ -183,6 +186,10 @@ pub(crate) fn start(order: Order, runtime: &RuntimeFiles) -> Result<Launched, St
     let environment = process::environment(std::env::vars_os(), &changes).map_err(|error| format!("Its environment can't be made: {error}"))?;
     let (process, pid) = process::create(order.program, &order.arguments, order.folder, &environment).map_err(|error| refusal(&error))?;
     tracing::info!(key = order.key, program = %order.program.display(), arguments = order.arguments, pid, "started an application");
+    // The game doesn't wait for this.
+    if let Some(folder) = order.steam.map(|(_, folder)| folder).or_else(|| order.program.parent()) {
+        open_ahead(folder);
+    }
     Ok(Launched {
         pid,
         key: order.key.to_owned(),

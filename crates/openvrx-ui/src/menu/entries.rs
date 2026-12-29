@@ -80,7 +80,8 @@ pub(super) fn main_menu(env: &MenuEnv<'_>) -> Vec<Entry> {
             ],
         },
         Entry::Sep,
-        Entry::when(up, NOT_RUNNING, icons::FILE_TEXT, "Create system report", AppAction::Report { reveal: true }),
+        // Also without a runtime: it may have crashed.
+        Entry::item(icons::FILE_TEXT, "Create system report", AppAction::Report { reveal: true }),
         Entry::Sep,
         Entry::item(icons::GEAR_SIX, "Settings", AppAction::Open(WindowKind::Settings)),
         Entry::Sub {
@@ -109,7 +110,7 @@ pub(super) fn main_menu(env: &MenuEnv<'_>) -> Vec<Entry> {
             label: "Help",
             items: vec![
                 Entry::item(icons::ROCKET, "Getting started", AppAction::Open(WindowKind::Guide)),
-                Entry::missing(icons::LIFEBUOY, "Support", "OpenVRX has no support site yet."),
+                Entry::item(icons::LIFEBUOY, "Report a problem", AppAction::Open(WindowKind::Report)),
                 Entry::missing(icons::USERS, "Community", "OpenVRX has no community pages yet."),
                 Entry::Sep,
                 Entry::item(icons::INFO, "About OpenVRX", AppAction::Navigate(Page::About)),

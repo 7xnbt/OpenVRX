@@ -5,6 +5,7 @@
 #![cfg(windows)]
 
 mod common;
+mod loading;
 mod places;
 mod programs;
 mod trouble;

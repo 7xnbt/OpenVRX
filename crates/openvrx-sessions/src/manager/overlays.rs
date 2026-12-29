@@ -137,6 +137,12 @@ impl SessionManager {
         self.publisher.announce(AppEvent { kind, device: u32::MAX, session, overlay, ..Default::default() });
     }
 
+    /// Whether there was an overlay with this number, and is none any more.
+    pub(super) fn is_gone(&self, overlay: u32) -> bool {
+        let inner = lock(&self.inner);
+        (1..=inner.last_overlay).contains(&overlay) && !inner.overlays.contains_key(&overlay)
+    }
+
     /// The session of the client, if the overlay belongs to it.
     pub(super) fn own_overlay(&self, client: &ClientIdentity, overlay: u32) -> Result<u32, ApiError> {
         let session = self.session_of(client)?;

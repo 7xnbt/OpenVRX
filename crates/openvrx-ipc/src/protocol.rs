@@ -33,7 +33,8 @@ pub use self::camera::{CameraLens, CameraPart, CameraStatus};
 ///
 /// v2: runtime info, diagnostics reports, extended device snapshots.
 /// v4: application sessions ([`crate::session`]).
-pub const PROTOCOL_VERSION: u32 = 5;
+/// v6: lens corrections as one text.
+pub const PROTOCOL_VERSION: u32 = 6;
 
 /// Name of the IPC endpoint.
 pub const ENDPOINT_NAME: &str = "openvrx-runtime";
@@ -85,7 +86,9 @@ pub enum Request {
     GetStatus,
     /// Read the runtime configuration.
     GetConfig,
-    /// Replace the runtime configuration.
+    /// Replace the runtime configuration.  The section `headset_tracker` stays
+    /// as it is: only the runtime changes it, when it is asked to with a
+    /// [`crate::tools::ToolRequest`].
     SetConfig {
         /// TOML text of the new configuration.
         toml: String,
@@ -173,6 +176,13 @@ pub enum Request {
     QuitSession {
         /// Its session.
         session: u32,
+    },
+    /// End the process of a program that the user asked to quit and that
+    /// didn't: one of [`Response::Sessions`]' `closing` that `can_end`.  Every
+    /// other process is refused.
+    EndApplication {
+        /// Its process.
+        pid: u32,
     },
     /// List the VR applications on this PC.
     GetApplications,
@@ -336,6 +346,9 @@ pub enum Response {
         /// What is to start as soon as the game before it is gone.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         waiting: Option<crate::switching::WaitingStart>,
+        /// Programs that the user asked to quit and that are still there.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        closing: Vec<crate::switching::Closing>,
     },
     /// VR applications on this PC.
     Applications {
@@ -458,6 +471,13 @@ pub struct NativeDriverSummary {
     pub refused: Vec<String>,
     /// Why it is not loaded, when it failed.
     pub error: Option<String>,
+    /// It was to start again, but can only after a restart of the runtime.
+    #[serde(default)]
+    pub needs_restart: bool,
+    /// It isn't run and nothing is wrong with that: it is turned off, or
+    /// another headset's driver runs.
+    #[serde(default)]
+    pub unused: bool,
 }
 
 /// One benchmark result line for the UI/CLI.
@@ -643,6 +663,13 @@ mod tests {
     }
 
     #[test]
+    fn a_driver_of_an_older_runtime_needs_no_restart() {
+        let mut old = serde_json::to_value(NativeDriverSummary { needs_restart: true, ..Default::default() }).unwrap();
+        old.as_object_mut().unwrap().remove("needs_restart").expect("it is sent");
+        assert!(!serde_json::from_value::<NativeDriverSummary>(old).unwrap().needs_restart);
+    }
+
+    #[test]
     fn partial_frames_wait_for_more_data() {
         let frame = encode(&IpcMessage::Response {
             id: 1,
@@ -737,6 +764,18 @@ mod tests {
         let status = RoomStatus { set_up_by: Some(SetupPlace::Pc), space: Some("lighthouse:7".into()), dashboard: true };
         let room = Response::RoomSetup { toml: String::new(), status };
         assert_eq!(serde_json::from_str::<Response>(&serde_json::to_string(&room).unwrap()).unwrap(), room);
+    }
+
+    #[test]
+    fn what_is_closing_may_be_left_out() {
+        // As a runtime from before that writes it.
+        let old: Response = serde_json::from_str(r#"{"response":"sessions","sessions":[]}"#).unwrap();
+        let nothing = Response::Sessions { sessions: Vec::new(), waiting: None, closing: Vec::new() };
+        assert_eq!(old, nothing);
+        assert!(!serde_json::to_string(&nothing).unwrap().contains("closing"));
+        let one = crate::switching::Closing { pid: 7, key: "a".into(), name: "A".into(), seconds: 9, in_vr: true, can_end: true };
+        let some = Response::Sessions { sessions: Vec::new(), waiting: None, closing: vec![one] };
+        assert_eq!(serde_json::from_str::<Response>(&serde_json::to_string(&some).unwrap()).unwrap(), some);
     }
 
     #[test]

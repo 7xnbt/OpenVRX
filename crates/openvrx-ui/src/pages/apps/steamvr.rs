@@ -67,7 +67,7 @@ fn profile(key: &str, section: &Map<String, Value>, hz: f32, global: &RuntimeCon
         profile.asynchronous_reprojection = Some(false);
     }
     if number("motionSmoothingOverride") == Some(1.0) {
-        notes.push(format!("{key}: motion smoothing, which OpenVRX doesn't have yet"));
+        profile.motion_smoothing = Some(true);
     }
     if let Some(rate) = number("preferredRefreshRate").filter(|v| *v > 0.0) {
         notes.push(format!("{key}: a refresh rate of its own ({rate:.0} Hz); OpenVRX has one for everything"));
@@ -95,6 +95,7 @@ pub fn apply(import: &Import, config: &mut RuntimeConfig) {
         profile.field_of_view = new.field_of_view.or(profile.field_of_view);
         profile.frame_rate_cap = new.frame_rate_cap.or(profile.frame_rate_cap);
         profile.asynchronous_reprojection = new.asynchronous_reprojection.or(profile.asynchronous_reprojection);
+        profile.motion_smoothing = new.motion_smoothing.or(profile.motion_smoothing);
     }
 }
 
@@ -120,17 +121,19 @@ mod tests {
         assert_eq!(first.world_scale, Some(0.8), "both say how large the world is");
         assert_eq!((first.field_of_view, first.frame_rate_cap), (Some(0.9), Some(45.0)));
         assert_eq!(first.asynchronous_reprojection, Some(false));
+        assert_eq!((first.motion_smoothing, import.profiles[1].1.motion_smoothing), (None, Some(true)));
     }
 
     #[test]
     fn what_is_left_out_or_changed_is_told_and_the_result_is_valid() {
         let import = read(FILE, 90.0, &RuntimeConfig::default()).unwrap();
-        assert_eq!(import.notes.len(), 4, "{:?}", import.notes);
+        assert_eq!(import.notes.len(), 3, "{:?}", import.notes);
         assert!(import.notes.iter().all(|note| note.starts_with("steam.app.3: ")));
         let mut config = RuntimeConfig::default();
         apply(&import, &mut config);
         config.validate().unwrap();
         assert_eq!(config.applications.len(), 2);
+        assert_eq!(config.applications["steam.app.3"].motion_smoothing, Some(true));
     }
 
     #[test]

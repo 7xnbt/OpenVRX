@@ -230,7 +230,7 @@ impl SetupApp {
             Page::Here => {
                 let Start::Here { installed, .. } = &self.start else { return };
                 title(ui, &format!("OpenVRX {} is installed", installed.version));
-                para(ui, "To update it, open the new version's openvrx.exe and install that. To remove OpenVRX from this PC, choose Uninstall.");
+                para(ui, "To update it, open the installer of the new version. To remove OpenVRX from this PC, choose Uninstall.");
             }
             Page::ConfirmUninstall => {
                 let Some((dir, data)) = target else { return };

@@ -1,6 +1,7 @@
 //! The categories of the Settings window.
 
-use openvrx_brand::icons;
+use openvrx_brand::icon_paint;
+use openvrx_brand::own_icon::IconPlace;
 
 /// Settings categories.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -100,7 +101,7 @@ impl Page {
             Page::Dashboard => "The panel in the headset: its look, its place and what is on it",
             Page::Devices => "Headsets, controllers, trackers and base stations",
             Page::Bluetooth => "Base stations over this PC's Bluetooth",
-            Page::Tracking => "Filtering, prediction and live tracking quality",
+            Page::Tracking => "A tracker on the headset, filtering, prediction and live quality",
             Page::Room => "Play area, boundary, floor height and seated position",
             Page::Drivers => "SteamVR's drivers and what else provides devices",
             Page::Apps => "Your VR applications and their settings",
@@ -111,25 +112,30 @@ impl Page {
         }
     }
 
-    /// Sidebar icon.
-    pub fn icon(self) -> &'static str {
+    /// Where its icon in the sidebar can be changed.
+    pub fn place(self) -> IconPlace {
         match self {
-            Page::General => icons::SLIDERS,
-            Page::Video => icons::MONITOR,
-            Page::Audio => icons::SPEAKER_HIGH,
-            Page::Camera => icons::VIDEO_CAMERA,
-            Page::Dashboard => icons::SQUARES_FOUR,
-            Page::Devices => icons::VIRTUAL_REALITY,
-            Page::Bluetooth => icons::BLUETOOTH,
-            Page::Tracking => icons::CROSSHAIR,
-            Page::Room => icons::BOUNDING_BOX,
-            Page::Drivers => icons::PUZZLE_PIECE,
-            Page::Apps => icons::APP_WINDOW,
-            Page::Personalize => icons::PAINT_BRUSH,
-            Page::Developer => icons::CODE,
-            Page::Startup => icons::POWER,
-            Page::About => icons::INFO,
+            Page::General => IconPlace::PageGeneral,
+            Page::Video => IconPlace::PageVideo,
+            Page::Audio => IconPlace::PageAudio,
+            Page::Camera => IconPlace::PageCamera,
+            Page::Dashboard => IconPlace::PageDashboard,
+            Page::Devices => IconPlace::PageDevices,
+            Page::Bluetooth => IconPlace::PageBluetooth,
+            Page::Tracking => IconPlace::PageTracking,
+            Page::Room => IconPlace::PageRoom,
+            Page::Drivers => IconPlace::PageDrivers,
+            Page::Apps => IconPlace::PageApps,
+            Page::Personalize => IconPlace::PagePersonalize,
+            Page::Developer => IconPlace::PageDeveloper,
+            Page::Startup => IconPlace::PageStartup,
+            Page::About => IconPlace::PageAbout,
         }
+    }
+
+    /// OpenVRX's icon in the sidebar.
+    pub fn icon(self) -> &'static str {
+        icon_paint::glyph(self.place())
     }
 
     /// Shown only with "Advanced settings" on.
@@ -145,7 +151,18 @@ impl Page {
 
 #[cfg(test)]
 mod tests {
+    use openvrx_brand::own_icon::IconArea;
+
     use super::*;
+
+    #[test]
+    fn every_page_has_an_icon_that_can_be_changed_under_its_name() {
+        let places: Vec<IconPlace> = IconPlace::ALL.iter().copied().filter(|place| place.area() == IconArea::Settings).collect();
+        assert_eq!(Page::ALL.map(Page::place).to_vec(), places, "in the order of the sidebar");
+        for page in Page::ALL {
+            assert_eq!(page.place().label(), page.title());
+        }
+    }
 
     #[test]
     fn tracking_is_for_the_advanced_settings() {

@@ -264,3 +264,81 @@ fn an_element_that_cannot_be_read_costs_only_itself() {
     assert_eq!(elements.get(Element::ButtonPrimary).corner, Some(2.0));
     assert!(problems.len() == 1 && problems[0].starts_with("look.elements.dash_beam.accent"), "{problems:?}");
 }
+
+#[test]
+fn a_theme_carries_icons_of_kinds_but_never_of_single_devices() {
+    use openvrx_assets::tint::DeviceIcon;
+    use openvrx_assets::IconKind;
+
+    let icon = |file: &str| DeviceIcon { picture: Some(file.into()), ..Default::default() };
+    let mut prefs = Prefs::default();
+    prefs.skin.icons.kinds.insert(IconKind::Headset, icon("C:/icons/one.png"));
+    prefs.skin.icons.devices.insert("LHR-00000001".into(), icon("C:/icons/two.png"));
+    let theme = Theme::of(&prefs, "Mine");
+    assert!(!theme.text().unwrap().contains("LHR-"), "serial numbers aren't for others");
+    assert!(theme.is_used(&prefs));
+    assert!(theme.files().contains(&std::path::Path::new("C:/icons/one.png")));
+
+    // Somebody else's devices keep their icons.
+    let mut other = Prefs::default();
+    other.skin.icons.devices.insert("LHR-00000002".into(), icon("C:/icons/three.png"));
+    theme.apply(&mut other);
+    assert_eq!(other.skin.icons.kinds, prefs.skin.icons.kinds);
+    assert_eq!(other.skin.icons.devices.keys().collect::<Vec<_>>(), ["LHR-00000002"]);
+    assert!(theme.is_used(&other));
+
+    // A theme without icons leaves the user's alone, ours included.
+    let plain = Theme::of(&Prefs::default(), "Plain");
+    plain.apply(&mut other);
+    assert!(plain.is_used(&other));
+    for built_in in built_in(&other.skin) {
+        built_in.apply(&mut other);
+        assert_eq!((other.skin.icons.kinds.len(), other.skin.icons.devices.len()), (1, 1), "{}", built_in.name);
+    }
+}
+
+#[test]
+fn a_theme_carries_the_icons_of_buttons_and_pages() {
+    use openvrx_brand::own_icon::{IconPlace, OwnIcon};
+
+    let icon = |file: &str| OwnIcon { picture: Some(local(file)), scale: 1.25, ..OwnIcon::default() };
+    let mut prefs = Prefs::default();
+    prefs.look.icons.set(IconPlace::DashPower, icon("power.png"));
+    prefs.look.icons.set(IconPlace::PageAbout, OwnIcon { color: Some(Rgb(1, 2, 3)), ..OwnIcon::default() });
+    let theme = Theme::of(&prefs, "Mine");
+    assert_eq!(Theme::parse(&theme.text().unwrap()).unwrap(), (theme.clone(), vec![]));
+    assert_eq!(theme.files(), [local("power.png")]);
+    let mut other = Prefs::default();
+    other.look.icons.set(IconPlace::DashRoom, icon("room.png"));
+    assert!(!theme.is_used(&other));
+    theme.apply(&mut other);
+    assert!(theme.is_used(&other));
+    assert_eq!(other.look.icons, prefs.look.icons, "its icons replace those that were there");
+
+    // Those without icons leave the user's alone, ours included.
+    for plain in built_in(&other.skin).into_iter().chain([Theme::of(&Prefs::default(), "Plain")]) {
+        plain.apply(&mut other);
+        assert_eq!(other.look.icons, prefs.look.icons, "{}", plain.name);
+        assert!(plain.is_used(&other), "{}", plain.name);
+    }
+
+    // One value that can't be read, and a picture on another PC.
+    let text = theme.text().unwrap().replace("scale = 1.25", "scale = \"large\"");
+    let (read, problems) = Theme::parse(&text).unwrap();
+    assert_eq!(read.look.unwrap().icons.get(IconPlace::DashPower), Some(&OwnIcon { scale: 1.0, ..icon("power.png") }));
+    assert!(problems.len() == 1 && problems[0].starts_with("look.icons.dash_power.scale"), "{problems:?}");
+    prefs.look.icons.set(IconPlace::DashPower, OwnIcon { picture: Some("//server/share/a.png".into()), ..icon("") });
+    let (read, problems) = Theme::parse(&Theme::of(&prefs, "Trap").text().unwrap()).unwrap();
+    assert_eq!((read.files(), problems.len()), (Vec::<&Path>::new(), 1), "{problems:?}");
+    assert_eq!(read.look.unwrap().icons.get(IconPlace::DashPower), Some(&OwnIcon { scale: 1.25, ..OwnIcon::default() }));
+}
+
+#[test]
+#[cfg(windows)]
+fn icons_on_other_computers_arent_used() {
+    let text = "openvrx_theme = 1\nname = \"x\"\n[skin.icons.kinds.headset]\npicture = '\\\\server\\share\\a.png'\nscale = 1.5\n";
+    let (theme, problems) = Theme::parse(text).unwrap();
+    let icon = &theme.skin.unwrap().icons.kinds[&openvrx_assets::IconKind::Headset];
+    assert_eq!((icon.picture.as_ref(), icon.scale), (None, Some(1.5)));
+    assert_eq!(problems.len(), 1, "{problems:?}");
+}

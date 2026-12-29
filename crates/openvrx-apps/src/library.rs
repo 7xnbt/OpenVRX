@@ -14,7 +14,7 @@ use crate::launch::{self, Order};
 use crate::manifest::{check_key, Manifest, Start};
 use crate::store::{take_out, Content, OwnProgram, Store};
 use crate::view::{name_of, new_key, Record, Sources, View};
-use crate::{steam, steamvr, win, AppError, Launched, RuntimeFiles, ScanProblem};
+use crate::{recall, steam, steamvr, win, AppError, Launched, RuntimeFiles, ScanProblem};
 
 /// Where something is.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -117,9 +117,30 @@ impl AppLibrary {
         view.find(key).or_else(called).map(|record| record.application.clone())
     }
 
+    /// Start with what the last search found, before the first one of this
+    /// time is over.  False when nothing is known from then.
+    ///
+    /// What was installed or removed since then is only noticed by
+    /// [`refresh`](Self::refresh), so an application that can't be started may
+    /// be gone, and one that isn't in the list may be there.
+    pub fn recall(&self) -> bool {
+        // Whoever searches already knows better in a moment.
+        let mut sources = lock(&self.sources);
+        if !self.view().records.is_empty() {
+            return true;
+        }
+        let Some(found) = recall::read(&self.options.data, &self.language) else { return false };
+        let remembered = lock(&self.store).content().manifest_paths.clone();
+        let own = found.own.into_iter().filter(|manifest| remembered.iter().any(|path| same_path(path, &manifest.path)));
+        *sources = Sources { own: own.collect(), ..found };
+        self.publish(&mut sources);
+        !self.view().records.is_empty()
+    }
+
     /// Look for applications again, and say what couldn't be read.  The list
     /// stays as it was until this is done.
     pub fn refresh(&self) -> Vec<ScanProblem> {
+        let _others_first = win::StandBack::now();
         let mut problems = std::mem::take(&mut *lock(&self.found_at_start));
         let mut sources = lock(&self.sources);
         let own_paths = lock(&self.store).content().manifest_paths.clone();
@@ -146,6 +167,7 @@ impl AppLibrary {
         }
         sources.findings.clear();
         self.publish(&mut sources);
+        recall::write(&self.options.data, &self.language, &sources);
         problems
     }
 

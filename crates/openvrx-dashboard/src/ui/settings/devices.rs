@@ -8,7 +8,7 @@
 use egui::{pos2, vec2, Align2, Rect, Ui};
 use openvrx_brand::icons;
 use openvrx_brand::theme::{font, palette};
-use openvrx_config::models::{MODEL_OPACITY_RANGE, MODEL_TINT_RANGE};
+use openvrx_config::models::{MODEL_OPACITY_RANGE, MODEL_REFLECTIONS_RANGE, MODEL_TINT_RANGE};
 use openvrx_config::power::{HEADSET_IDLE_RANGE, IDLE_OFF_RANGE, STICK_DEADZONE_RANGE};
 use openvrx_config::{BaseStationPower, HexColor};
 
@@ -69,7 +69,7 @@ fn show_device(ui: &Ui, rect: Rect, device: &Device, state: &State, act: &mut Ve
         }
         Some(Picture::Loading) => {}
         Some(Picture::Missing) | None => {
-            let color = if device.connected { state.icon_colors(&p).glyph(device.icon.state, device.role.color(&p)) } else { p.text_faint };
+            let color = if device.connected { state.icon_colors(&p).glyph(device.icon.state, device.role.color(&p), &state.icon_skin.own(device.icon.kind, &device.serial)) } else { p.text_faint };
             widgets::icon(ui, place.center(), glyph, 28.0, color);
         }
     }
@@ -189,5 +189,7 @@ fn models(ui: &mut Ui, state: &State, act: &mut Vec<Action>) {
         let detail = "None leaves them as their drivers made them";
         let strength = span(MODEL_TINT_RANGE, 0.05);
         number!(ui, rows, state, act, "models-strength", "Tint strength", detail, device_models.tint_strength, strength, percent);
+        let (detail, span) = ("How much of the light that falls on them they reflect", span(MODEL_REFLECTIONS_RANGE, 0.05));
+        number!(ui, rows, state, act, "models-reflections", "Reflections", detail, device_models.reflections, span, percent);
     });
 }

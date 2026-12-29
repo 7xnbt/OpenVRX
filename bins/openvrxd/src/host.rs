@@ -8,7 +8,7 @@ use openvrx_config::RuntimeConfig;
 use openvrx_drivers::{DriverError, SettingsError};
 use openvrx_ipc::session::{AppErrorCode, InstalledDriver, RegisteredApplication, SettingValue};
 use openvrx_room_setup::RoomSetup;
-use openvrx_sessions::{Host, HostResult};
+use openvrx_sessions::{lock, Host, HostResult};
 
 use crate::daemon::Daemon;
 use crate::names;
@@ -58,10 +58,14 @@ impl Host for DaemonHost {
 
     fn set_setting(&self, section: &str, key: &str, value: SettingValue) -> HostResult<bool> {
         let daemon = self.daemon()?;
-        let mut config = RuntimeConfig::clone(&daemon.settings.current());
-        if let Some(written) = names::write(&mut config, section, key, &value) {
-            written.map_err(|problem| ApiError::new(AppErrorCode::Invalid, problem))?;
-            return Self::apply(&daemon, config);
+        {
+            // So that a calibration that is saved right now isn't undone.
+            let _nobody_else = lock(&daemon.headset_tracker);
+            let mut config = RuntimeConfig::clone(&daemon.settings.current());
+            if let Some(written) = names::write(&mut config, section, key, &value) {
+                written.map_err(|problem| ApiError::new(AppErrorCode::Invalid, problem))?;
+                return Self::apply(&daemon, config);
+            }
         }
         let host = &daemon.devices.host;
         let value = to_driver(value);

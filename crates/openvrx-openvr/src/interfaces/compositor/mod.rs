@@ -17,7 +17,7 @@ use openvrx_client::graphics::vulkan::Vulkan;
 use openvrx_client::space::Space;
 use openvrx_ipc::room::{Sky, SkyImage, SkyLayout};
 use openvrx_ipc::session::{AppRequest, SceneState};
-use openvrx_ipc::shared::LAYER_FLIPPED;
+use openvrx_ipc::shared::{LAYER_FLIPPED, LIMIT_MOTION_SMOOTHING};
 
 use crate::abi::{error_codes, method, method_returning_struct, In, Method, Out, Text};
 use crate::interfaces::system;
@@ -441,14 +441,14 @@ fn get_vulkan_device_extensions_required(_: &Program, _card: *mut c_void, out: O
     list(Vulkan::device_extensions(), out, room)
 }
 
-/// OpenVRX's compositor turns old pictures to the new pose of the head.  It
-/// doesn't guess how what is in them moves.
-fn is_motion_smoothing_enabled(_: &Program) -> bool {
-    false
+/// Whether the compositor guesses how what is in this program's frames moves on.
+fn is_motion_smoothing_enabled(program: &Program) -> bool {
+    program.limits().flags & LIMIT_MOTION_SMOOTHING != 0
 }
 
+/// It can do that on every graphics card.
 fn is_motion_smoothing_supported(_: &Program) -> bool {
-    false
+    true
 }
 
 fn is_fullscreen(_: &Program) -> bool {

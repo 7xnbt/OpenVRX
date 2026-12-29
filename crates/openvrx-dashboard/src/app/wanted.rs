@@ -67,6 +67,14 @@ pub(super) fn pictures(state: &State) -> Vec<Wanted> {
         }
         wishes.image(entry);
     }
+    if let Some(entry) = state.leaving().and_then(|l| state.applications.iter().flatten().find(|e| e.key == l.key)) {
+        for (key, path) in [(hero_key(&entry.key), &entry.hero), (logo_key(&entry.key), &entry.logo)] {
+            if path.is_some() {
+                wishes.add(key, path.as_ref(), Size::Wide);
+            }
+        }
+        wishes.image(entry);
+    }
     let entries = state.library();
     let layout = &state.config.dashboard.layout;
     if layout.shelf {
@@ -88,6 +96,22 @@ pub(super) fn pictures(state: &State) -> Vec<Wanted> {
         }
     }
     wishes.list
+}
+
+/// The names of the pictures whose file is another one than `before`: the
+/// user chose a picture, or took it back.
+pub(super) fn outdated(before: &[ApplicationEntry], now: &[ApplicationEntry]) -> Vec<String> {
+    fn files(entry: &ApplicationEntry) -> [&Option<String>; 4] {
+        [&entry.image, &entry.poster, &entry.hero, &entry.logo]
+    }
+    let mut names = Vec::new();
+    for entry in now {
+        let Some(old) = before.iter().find(|old| old.key == entry.key) else { continue };
+        let of = [entry.key.clone(), poster_key(&entry.key), hero_key(&entry.key), logo_key(&entry.key)];
+        let changed = files(old).into_iter().zip(files(entry)).map(|(old, new)| old != new);
+        names.extend(of.into_iter().zip(changed).filter(|(_, changed)| *changed).map(|(name, _)| name));
+    }
+    names
 }
 
 #[cfg(test)]
@@ -134,6 +158,10 @@ mod tests {
         }
         state.starting = Some(crate::state::Starting { key: app(7), name: "Starts".into(), since: std::time::Instant::now() });
         assert_eq!(names(&state)[1..4], [hero_key(&app(7)), logo_key(&app(7)), app(7)]);
+        // What closes is shown just as large.
+        state.starting = None;
+        state.sessions[0].state = openvrx_ipc::shared::SessionState::Stopping;
+        assert_eq!(names(&state)[..3], [hero_key(&app(10)), logo_key(&app(10)), app(10)]);
     }
 
     #[test]
@@ -159,6 +187,21 @@ mod tests {
         let names = names(&state);
         assert!(names.contains(&app(8)) && !names.contains(&poster_key(&app(8))));
         assert!(names.contains(&app(3)) && !names.contains(&poster_key(&app(3))));
+    }
+
+    #[test]
+    fn another_picture_is_read_again_and_the_rest_stays() {
+        let before = state().applications.unwrap();
+        assert!(outdated(&before, &before).is_empty());
+        let mut now = before.clone();
+        let own = Some("covers/cat.png".to_owned());
+        (now[3].image, now[3].poster, now[3].hero, now[3].logo) = (own.clone(), own.clone(), own, None);
+        let four = [app(4), poster_key(&app(4)), hero_key(&app(4)), logo_key(&app(4))];
+        assert_eq!(outdated(&before, &now), four);
+        assert_eq!(outdated(&now, &before), four, "and back");
+        now[3] = before[3].clone();
+        now[5].poster = None;
+        assert_eq!(outdated(&before, &now), [poster_key(&app(6))]);
     }
 
     #[test]

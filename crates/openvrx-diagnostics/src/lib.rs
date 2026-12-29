@@ -7,11 +7,18 @@
 //! * **tracking quality** — per-device residual/jitter/latency from
 //!   [`openvrx_tracking::quality`], plus the synthetic benchmark scenarios,
 //! * **runtime state** — device snapshots, errors and the environment, bundled
-//!   into a JSON report users can attach to bug reports.
+//!   into a JSON report.
+//!
+//! [`bundle`] puts that report and the logs into one text file that people can
+//! attach when they report a problem, without the names and serial numbers
+//! that [`clean`] recognizes.
 //!
 //! Everything is cheap enough to run in production (ring buffers, no
 //! per-frame allocation) because diagnostics that cost more than the thing they
 //! measure are useless.
+
+pub mod bundle;
+pub mod clean;
 
 use std::collections::VecDeque;
 

@@ -145,6 +145,19 @@ impl PathValues {
         value.as_int32().map(i64::from).or_else(|| value.as_uint64().and_then(|number| i64::try_from(number).ok()))
     }
 
+    /// The number with a fraction a driver filed under a path, if it did.
+    pub(super) fn fraction(&self, root: Root, name: &str) -> Option<f32> {
+        let path = paths().handle(name).ok()?;
+        self.get(root, path)?.as_float()
+    }
+
+    /// What a driver would do, for the tests of others.
+    #[cfg(test)]
+    pub(super) fn file(&self, root: Root, name: &str, value: PropertyValue) {
+        let path = paths().handle(name).unwrap();
+        self.set(root, path, Some(value));
+    }
+
     /// Change a value, or forget it.  Returns whether it was another one
     /// before.
     fn set(&self, root: Root, path: u64, value: Option<PropertyValue>) -> bool {

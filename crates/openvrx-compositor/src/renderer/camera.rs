@@ -9,15 +9,16 @@
 //! own camera, the lens's distortion is taken out, and the picture stays
 //! where the head was when it was taken, which the picture brings along.
 //! That needs what the driver says about the lens; without it the picture is
-//! on a screen, in its own shape.
+//! on a screen, in its own shape.  What is near also needs to be known as
+//! such, because the camera isn't where the eye is ([`room`]).
 
 use std::sync::Arc;
 
-use glam::{Quat, Vec3};
+use glam::{Affine3A, Quat, Vec3};
 use openvrx_config::{CameraConfig, CameraEyes, CameraView};
 use openvrx_core::camera::{CameraFeed, CameraFrame, CameraInfo, FrameLayout, Watching};
 use openvrx_core::pose::Pose;
-use openvrx_ipc::shared::Placement;
+use openvrx_ipc::shared::{Placement, RoomOrigins};
 use windows::core::Result;
 use windows::Win32::Graphics::Direct3D11::{ID3D11Texture2D, D3D11_BIND_SHADER_RESOURCE, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT};
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_SAMPLE_DESC};
@@ -25,6 +26,8 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DX
 use super::paint::tools::{missing, slice_view};
 use super::picture::{CameraPicture, CameraPlace, CameraTone, Sampled};
 use crate::gpu::Gpu;
+
+mod room;
 
 /// A picture older than this isn't shown: the camera has stopped.
 const STALE_NS: u64 = 1_000_000_000;
@@ -40,6 +43,8 @@ struct Uploaded {
     /// Where the head was when its first and its last row were taken; where
     /// it is when it lights up first, if that isn't known.  `None` until then.
     heads: Option<[Placement; 2]>,
+    /// The headset was tracked then.
+    tracked: bool,
 }
 
 /// What the compositor knows of the camera.
@@ -52,6 +57,11 @@ pub struct CameraLayer {
     watching: Option<Watching>,
     /// Where the screen stays when it doesn't follow the head.
     anchor: Option<Placement>,
+    /// How far away the room is.
+    distance: room::Distance,
+    /// Where the driver said the cameras are on the head last, and whether
+    /// that can be used.
+    checked: Option<(FrameLayout, [Option<Affine3A>; 2], bool)>,
 }
 
 /// How much the camera is seen, 0 to 1, and why.
@@ -79,7 +89,7 @@ impl Showing {
 
 impl CameraLayer {
     pub fn new(feed: Arc<CameraFeed>) -> Self {
-        Self { feed, uploaded: None, watching: None, anchor: None }
+        Self { feed, uploaded: None, watching: None, anchor: None, distance: room::Distance::default(), checked: None }
     }
 
     /// The user has the camera on.
@@ -105,6 +115,7 @@ impl CameraLayer {
         let Some(frame) = self.feed.latest().filter(|f| now_ns.saturating_sub(f.received_ns) < STALE_NS) else {
             // The last one would look as if it were live.
             self.uploaded = None;
+            self.distance.forget();
             return Ok(false);
         };
         if self.uploaded.as_ref().is_some_and(|u| Arc::ptr_eq(&u.frame, &frame)) {
@@ -118,28 +129,64 @@ impl CameraLayer {
         // SAFETY: the texture is as large as the picture, whose rows are
         // `4 * width` bytes; the frame loop owns the immediate context.
         unsafe { gpu.context.UpdateSubresource(&texture, 0, None, frame.rgba.as_ptr().cast(), frame.size[0] * 4, 0) };
-        self.uploaded = Some(Uploaded { texture, image, frame, heads: None });
+        self.distance.learn(frame.distance);
+        let tracked = frame.heads.is_none_or(|heads| heads.iter().all(|head| head.result.is_valid()));
+        self.uploaded = Some(Uploaded { texture, image, frame, heads: None, tracked });
         Ok(true)
+    }
+
+    /// Whether the driver says where the cameras are on the head.  Without
+    /// that only how they are turned counts, and the log tells why once.
+    fn know_places(&mut self, info: &CameraInfo) -> bool {
+        if let Some((.., known)) = self.checked.filter(|(layout, places, _)| *layout == info.layout && *places == info.to_head) {
+            return known;
+        }
+        let doubt = room::doubt(info);
+        if let Some(why) = &doubt {
+            tracing::warn!("{why}; near things won't be quite where they are in the camera's view all around");
+        }
+        self.checked = Some((info.layout, info.to_head, doubt.is_none()));
+        doubt.is_none()
     }
 
     /// Where the camera is seen at `head`, where the head is when this
     /// picture lights up at `lights_up_ns`, given how much it is wanted.
-    pub fn place(&mut self, settings: &CameraConfig, showing: Showing, head: &Placement, lights_up_ns: u64, into: &mut Vec<CameraPicture>) {
+    /// `floor`: the height of the room's floor, if it is known.
+    pub fn place(
+        &mut self,
+        settings: &CameraConfig,
+        showing: Showing,
+        head: &Placement,
+        floor: Option<f32>,
+        lights_up_ns: u64,
+        into: &mut Vec<CameraPicture>,
+    ) {
+        // Whoever finds out how far away the walls are needs it too.
+        self.feed.set_floor(floor);
         let weight = showing.weight(settings);
-        let Some(uploaded) = self.uploaded.as_mut().filter(|_| weight > 0.0 && self.feed.allowed()) else { return };
+        if weight <= 0.0 || !self.feed.allowed() || self.uploaded.is_none() {
+            return;
+        }
         let info = self.feed.info().unwrap_or_default();
+        let cameras = pick(settings.eyes, info.layout);
+        let around = settings.view == CameraView::Full && cameras.iter().all(|camera| info.lens[*camera].is_some());
+        let known = around && self.know_places(&info);
+        let distance = self.distance.at(lights_up_ns, settings.room_distance);
+        let Some(uploaded) = self.uploaded.as_mut() else { return };
         let tone = tone(settings, weight);
         let heads = *uploaded.heads.get_or_insert_with(|| {
             self.feed.lit(&uploaded.frame, lights_up_ns);
             let known = |pose: Pose| Placement::new(pose.position, pose.orientation);
             uploaded.frame.heads.map_or([*head; 2], |heads| heads.map(known))
         });
-        let (image, cameras) = (&uploaded.image, pick(settings.eyes, info.layout));
+        let image = &uploaded.image;
         let picture = |eye, camera: usize, place| CameraPicture { eye, image: image.clone(), part: info.layout.part(camera), tone, place };
         if let (CameraView::Full, [Some(left), Some(right)]) = (settings.view, cameras.map(|camera| info.lens[camera])) {
+            let heads = room::heads_then(heads, uploaded.tracked, head);
+            let room = known.then(|| room::shape(&heads, distance, floor));
             for (eye, lens) in [left, right].into_iter().enumerate() {
                 let taken_at = heads.map(|head| head.then(&camera_on_head(&info, cameras[eye])));
-                into.push(picture(Some(eye), cameras[eye], CameraPlace::Around { lens, taken_at }));
+                into.push(picture(Some(eye), cameras[eye], CameraPlace::Around { lens, taken_at, room }));
             }
             return;
         }
@@ -187,6 +234,14 @@ fn made(gpu: &Gpu, size: [u32; 2]) -> Result<(ID3D11Texture2D, Sampled)> {
     Ok((texture, Sampled { view, size, mips: 1, encoded: false }))
 }
 
+/// The height of the room's floor.  `None` before anybody has set the room up:
+/// then the origin is wherever the tracking has it, which may be just below the
+/// head.
+pub fn floor(room: &RoomOrigins) -> Option<f32> {
+    let height = room.standing.position[1];
+    (height != 0.0 || room.play_area != [0.0; 2]).then_some(height)
+}
+
 /// Which camera each eye sees.
 fn pick(eyes: CameraEyes, layout: FrameLayout) -> [usize; 2] {
     if layout.cameras() < 2 {
@@ -200,7 +255,7 @@ fn pick(eyes: CameraEyes, layout: FrameLayout) -> [usize; 2] {
 }
 
 /// Where a camera is on the head; straight ahead from the middle when the
-/// driver doesn't say.  Only its turn matters to a view all around.
+/// driver doesn't say.
 fn camera_on_head(info: &CameraInfo, camera: usize) -> Placement {
     info.to_head[camera].map_or_else(Placement::default, |to_head| {
         let (_, rotation, translation) = to_head.to_scale_rotation_translation();
@@ -229,9 +284,11 @@ fn tone(settings: &CameraConfig, weight: f32) -> CameraTone {
 #[cfg(test)]
 mod tests {
     use openvrx_core::camera::{Bend, CameraState, Lens, StreamRequest};
+    use openvrx_core::pose::TrackingResult;
 
     use super::*;
     use crate::gpu::AdapterChoice;
+    use crate::renderer::picture::RoomShape;
 
     #[test]
     fn the_camera_shows_when_turned_on_behind_the_dashboard_or_near_the_edge() {
@@ -256,12 +313,12 @@ mod tests {
         let mut seen = |now_ns: u64| {
             let fresh = layer.refresh(&gpu, &settings, false, now_ns).expect("the picture is taken");
             let mut drawn = Vec::new();
-            layer.place(&settings, Showing { shown: true, dashboard: false, near_edge: 0.0 }, &Placement::default(), now_ns, &mut drawn);
+            layer.place(&settings, Showing { shown: true, dashboard: false, near_edge: 0.0 }, &Placement::default(), None, now_ns, &mut drawn);
             assert_eq!(fresh, !drawn.is_empty());
             fresh
         };
         let publish = |received_ns| {
-            feed.publish(CameraFrame { size: [2, 2], rgba: vec![128; 16], sequence: 1, received_ns, taken_ns: received_ns, heads: None });
+            feed.publish(CameraFrame { size: [2, 2], rgba: vec![128; 16], sequence: 1, received_ns, taken_ns: received_ns, heads: None, distance: None });
         };
         assert!(!seen(0), "nothing has come yet");
         publish(10);
@@ -283,11 +340,11 @@ mod tests {
         feed.set_info(Some(CameraInfo { lens: [lens, None], ..CameraInfo::default() }));
         let (mut layer, settings) = (CameraLayer::new(Arc::clone(&feed)), CameraConfig::default());
         let facing = |yaw: f32| Pose { orientation: Quat::from_rotation_y(yaw), ..Pose::identity_valid() };
-        let publish = |heads| feed.publish(CameraFrame { size: [2, 2], rgba: vec![128; 16], sequence: 1, received_ns: 50, taken_ns: 20, heads });
+        let publish = |heads| feed.publish(CameraFrame { size: [2, 2], rgba: vec![128; 16], sequence: 1, received_ns: 50, taken_ns: 20, heads, distance: None });
         let mut seen = |yaw: f32, lights_up_ns: u64| {
             layer.refresh(&gpu, &settings, false, 60).expect("the picture is taken");
             let (mut drawn, now) = (Vec::new(), Placement::new(Vec3::ZERO, Quat::from_rotation_y(yaw)));
-            layer.place(&settings, Showing { shown: true, dashboard: false, near_edge: 0.0 }, &now, lights_up_ns, &mut drawn);
+            layer.place(&settings, Showing { shown: true, dashboard: false, near_edge: 0.0 }, &now, None, lights_up_ns, &mut drawn);
             let CameraPlace::Around { taken_at, .. } = drawn[0].place else { panic!("{:?}", drawn[0].place) };
             taken_at.map(|at| (at.rotation().to_scaled_axis().y * 1000.0).round())
         };
@@ -296,6 +353,44 @@ mod tests {
         assert_eq!(feed.take_lit(), [5.0], "each picture counts once");
         publish(None);
         assert_eq!((seen(0.5, 70), seen(0.7, 80)), ([500.0; 2], [500.0; 2]), "it stays where it was first shown");
+    }
+
+    #[test]
+    fn the_room_is_only_used_when_the_driver_says_where_its_cameras_are() {
+        let gpu = Gpu::new(AdapterChoice::Software, false).expect("the software renderer works everywhere");
+        let feed = Arc::new(CameraFeed::default());
+        feed.set_allowed(true, StreamRequest::default());
+        feed.set_shown(true);
+        let lens = Lens::from_pixels([1.0; 2], [1.0; 2], [2, 2], Bend::Straight);
+        let mut layer = CameraLayer::new(Arc::clone(&feed));
+        let head = Placement::new(Vec3::new(0.3, 1.6, 0.0), Quat::IDENTITY);
+        let mut seen = |at: Option<Vec3>, result: TrackingResult, settings: &CameraConfig| {
+            feed.set_info(Some(CameraInfo { lens: [lens, None], to_head: [at.map(Affine3A::from_translation), None], ..CameraInfo::default() }));
+            let then = Pose { position: Vec3::new(0.2, 1.6, 0.0), result, ..Pose::identity_valid() };
+            let (size, rgba) = ([2, 2], vec![128; 16]);
+            feed.publish(CameraFrame { size, rgba, sequence: 1, received_ns: 50, taken_ns: 20, heads: Some([then; 2]), distance: Some(3.0) });
+            layer.refresh(&gpu, settings, false, 60).expect("the picture is taken");
+            let mut drawn = Vec::new();
+            layer.place(settings, Showing { shown: true, dashboard: false, near_edge: 0.0 }, &head, Some(0.0), 60, &mut drawn);
+            let CameraPlace::Around { room, taken_at, .. } = drawn[0].place else { panic!("{:?}", drawn[0].place) };
+            (room, taken_at[0].position[0])
+        };
+        let (on_head, stock) = (Some(Vec3::new(0.0, 0.0, -0.06)), CameraConfig::default());
+        let room = |x| Some(RoomShape { middle: Vec3::new(x, 1.6, 0.0), distance: 3.0, floor: Some(0.0) });
+        assert_eq!(seen(on_head, TrackingResult::Valid, &stock), (room(0.2), 0.2));
+        assert_eq!(seen(on_head, TrackingResult::OutOfRange, &stock), (room(0.3), 0.3), "the head only turns");
+        assert_eq!(seen(None, TrackingResult::Valid, &stock).0, None);
+        assert_eq!(seen(Some(Vec3::X), TrackingResult::Valid, &stock).0, None, "that isn't on the head");
+        assert!(seen(on_head, TrackingResult::Valid, &stock).0.is_some());
+        assert_eq!(feed.floor(), Some(0.0), "whoever measures the distance knows the floor too");
+    }
+
+    #[test]
+    fn the_floor_of_a_room_that_wasnt_set_up_isnt_known() {
+        let room = |height, play_area| RoomOrigins { standing: Placement::new(Vec3::Y * height, Quat::IDENTITY), play_area, ..Default::default() };
+        assert_eq!(floor(&RoomOrigins::default()), None);
+        assert_eq!(floor(&room(0.0, [2.0, 1.5])), Some(0.0));
+        assert_eq!(floor(&room(-1.4, [0.0; 2])), Some(-1.4), "a place to stand has no play area");
     }
 
     #[test]

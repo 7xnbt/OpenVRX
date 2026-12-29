@@ -43,6 +43,15 @@ pub enum HostEvent {
         /// The new distance in metres.
         metres: f32,
     },
+    /// The headset tracker is calibrated, or better than before, and that is
+    /// used from now on.
+    /// The settings are to be kept, and given to
+    /// [`DriverHost::set_bridge`](crate::DriverHost::set_bridge) at the next
+    /// start.
+    BridgeCalibrated {
+        /// The settings with the new calibration, turned on.
+        settings: crate::bridge::BridgeSettings,
+    },
     /// Steam Link's driver is ready for a headset to connect, and has filed
     /// how to reach it under `/steam/vr_connection_ready`.  SteamVR's server
     /// hands that to the Steam client, which tells the headset; without its
@@ -107,6 +116,9 @@ pub struct DriverStatus {
     /// The interfaces it asked for that OpenVRX doesn't have.  Many drivers
     /// ask for some they can do without.
     pub refused_interfaces: Vec<String>,
+    /// It was to start again, but something still uses its library since the
+    /// last time.  It can start after a restart of the runtime.
+    pub needs_restart: bool,
     /// How many devices it has.
     pub device_count: usize,
 }

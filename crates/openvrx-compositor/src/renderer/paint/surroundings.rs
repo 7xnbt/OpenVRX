@@ -87,7 +87,7 @@ pub fn draw(tools: &Tools, eye: usize, view: &EyeView, place: &Surroundings) -> 
                     // A quarter of the horizon: 45 degrees to each side.
                     shape: Shape::View { fov: Fov { left: -1.0, right: 1.0, up: 1.0, down: -1.0 }, drawn_for },
                 };
-                layers::draw(tools, view, &face, Depth::Flat)?;
+                layers::draw(tools, view, &face, None, Depth::Flat)?;
             }
             Ok(())
         }

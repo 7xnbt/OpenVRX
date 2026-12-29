@@ -8,7 +8,13 @@
 //! The compositor says with a ticket when a program should start on which
 //! frame; `xrWaitFrame` waits for it.  Without a ticket, for example while
 //! the headset is unplugged, a program goes on slowly and draws nothing.
+//!
+//! While a program loads and nobody sees its frames, it gets its tickets faster
+//! than the display refreshes ([`openvrx_client::Session::is_hurried`]), and
+//! doesn't wait long for one that is late.  It is always told the display's own
+//! period, because some programs take their speed from the first one they hear.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -42,8 +48,10 @@ pub struct Frame {
     pub ticket: u64,
     /// When it will be seen.
     pub display_time: XrTime,
-    /// Time until the frame after it.
+    /// Time until the frame after it, as the program is told.
     pub period: XrDuration,
+    /// How much later than the frame before it is at least.
+    pub step: XrDuration,
     /// Whether anybody will see it.
     pub should_render: bool,
 }
@@ -65,6 +73,8 @@ struct Loop {
 pub struct Frames {
     state: Mutex<Loop>,
     changed: Condvar,
+    /// The newest ticket was one of a program that loads.
+    hurried: AtomicBool,
     /// What became of fixed foveated rendering.
     foveation: Mutex<Report>,
 }
@@ -143,7 +153,7 @@ impl Drop for Turn<'_> {
 /// Display times must go up.  Predictions don't always do: when they get
 /// better, two frames may be expected at nearly the same moment.
 fn later(last: XrTime, frame: &Frame) -> XrTime {
-    frame.display_time.max(last.saturating_add(frame.period / 2))
+    frame.display_time.max(last.saturating_add(frame.step))
 }
 
 fn begin_ticket(session: &Session, frame: &Frame) {
@@ -168,37 +178,52 @@ fn is_stale(ticket: &FrameTicket, now: u64) -> bool {
     ticket.display_time_ns <= now
 }
 
+/// Time between two refreshes of the display, or what stands in for it.
+fn refresh(session: &Session) -> XrDuration {
+    let refresh = session.link().block().display.load().refresh_ns as XrDuration;
+    if refresh > 0 { refresh } else { IDLE_PERIOD_NS }
+}
+
 /// The next frame the compositor wants.
 fn next_frame(session: &Session) -> Outcome<(XrResult, Frame)> {
     let start = Instant::now();
+    let one_refresh = Duration::from_nanos(refresh(session) as u64);
     let mut skipped = 0;
     loop {
+        // A program that loads goes on without a ticket after a refresh.  One
+        // that has had none yet waits for it: what it draws without is lost.
+        let longest = if session.frames.hurried.load(Ordering::Acquire) { one_refresh } else { IDLE_INTERVAL };
         session.follow();
         let code = check(session)?;
-        match session.client.wait_frame(LOOK_INTERVAL) {
+        match session.client.wait_frame(LOOK_INTERVAL.min(longest.saturating_sub(start.elapsed()))) {
             Ok(ticket) if is_stale(&ticket, time::now() as u64) && skipped < MAX_SKIPPED => {
                 tracing::debug!(ticket = ticket.index, "the program is too late for a frame");
+                session.frames.hurried.store(session.client.is_hurried(&ticket), Ordering::Release);
                 session.client.begin_frame(ticket.index);
                 skipped += 1;
             }
             Ok(ticket) => {
                 session.follow();
+                let hurried = session.client.is_hurried(&ticket);
+                session.frames.hurried.store(hurried, Ordering::Release);
+                let period = ticket.period_ns as XrDuration;
                 let frame = Frame {
                     ticket: ticket.index,
                     display_time: ticket.display_time_ns as XrTime,
-                    period: ticket.period_ns as XrDuration,
+                    period: if hurried { refresh(session) } else { period },
+                    step: period / 2,
                     should_render: ticket.should_render != 0 && session.life().is_visible(),
                 };
                 return Ok((code, frame));
             }
-            Err(ClientError::Timeout) if start.elapsed() < IDLE_INTERVAL => {}
+            Err(ClientError::Timeout) if start.elapsed() < longest => {}
             // Also when the runtime has ended: the program has to hear about
             // that from the event first, and must not run wild until then.
             Err(ClientError::Timeout | ClientError::Disconnected(_)) => {
-                std::thread::sleep(Duration::from_nanos(IDLE_PERIOD_NS as u64).saturating_sub(start.elapsed()));
+                std::thread::sleep(one_refresh.saturating_sub(start.elapsed()));
                 session.follow();
-                let display_time = time::now() + IDLE_PERIOD_NS;
-                return Ok((check(session)?, Frame { ticket: 0, display_time, period: IDLE_PERIOD_NS, should_render: false }));
+                let period = refresh(session);
+                return Ok((check(session)?, Frame { ticket: 0, display_time: time::now() + period, period, step: period / 4, should_render: false }));
             }
             Err(error) => return Err(Failure::runtime("cannot wait for a frame", &error)),
         }
@@ -236,10 +261,9 @@ pub unsafe extern "system" fn wait(session: XrSession, info: *const XrFrameWaitI
 /// keeps it from spinning.
 fn idle(session: &Session) -> Outcome<(XrResult, Frame)> {
     let turn = session.frames.take_turn(session)?;
-    let refresh = session.link().block().display.load().refresh_ns as XrDuration;
-    let period = if refresh > 0 { refresh } else { IDLE_PERIOD_NS };
+    let period = refresh(session);
     std::thread::sleep(Duration::from_nanos(period as u64));
-    let mut frame = Frame { ticket: 0, display_time: time::now() + period, period, should_render: false };
+    let mut frame = Frame { ticket: 0, display_time: time::now() + period, period, step: period / 2, should_render: false };
     let code = check(session)?;
     turn.finish(&mut frame);
     Ok((code, frame))
@@ -327,7 +351,7 @@ mod tests {
 
     #[test]
     fn display_times_only_go_up() {
-        let frame = |display_time| Frame { ticket: 1, display_time, period: 100, should_render: true };
+        let frame = |display_time| Frame { ticket: 1, display_time, period: 100, step: 50, should_render: true };
         assert_eq!(later(0, &frame(1000)), 1000);
         assert_eq!(later(1000, &frame(1100)), 1100);
         assert_eq!(later(1000, &frame(1010)), 1050, "two frames at once would make a program divide by zero");

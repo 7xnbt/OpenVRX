@@ -81,6 +81,9 @@ pub struct AppLimits {
     pub frame_rate_cap: f32,
     /// Fill in missing frames from motion between the last two.
     pub motion_smoothing: bool,
+    /// The program draws every second frame, and motion smoothing the others.
+    #[serde(default)]
+    pub smoothing_half_rate: bool,
     /// Turn late frames to the newest head rotation.
     pub asynchronous_reprojection: bool,
     /// Strength of fixed foveated rendering, 0 (off) to 1.
@@ -96,6 +99,7 @@ impl Default for AppLimits {
             field_of_view: 1.0,
             frame_rate_cap: 0.0,
             motion_smoothing: false,
+            smoothing_half_rate: false,
             asynchronous_reprojection: true,
             fixed_foveated: 0.0,
         }

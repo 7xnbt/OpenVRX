@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use openvrx_ipc::shared::SessionState;
-use openvrx_ipc::switching::{ClosingStep, WaitingStart};
+use openvrx_ipc::switching::{Closing, ClosingStep, WaitingStart};
 use openvrx_sessions::lock;
 use openvrx_sessions::process::program_of;
 
@@ -49,11 +49,21 @@ impl Apps {
 }
 
 impl Daemon {
+    /// The programs that the user asked to quit and that are still there,
+    /// under the keys and names the library has for them.
+    pub fn closing_programs(&self) -> Vec<Closing> {
+        let called = |closing: Closing| match self.apps.library.application(&closing.key) {
+            Some(application) => Closing { key: application.key, name: application.name, ..closing },
+            None => closing,
+        };
+        self.sessions.closing_by_user().into_iter().map(called).collect()
+    }
+
     /// Start an application that the user wants, by its key.  Takes a
     /// moment; a game may have to wait for the one before it, which
     /// [`Apps::waiting`] tells.
     pub fn launch(&self, key: &str) -> Result<(), String> {
-        self.apps.search_once();
+        self.apps.know(key);
         let _changing = lock(&self.apps.changing);
         let library = &self.apps.library;
         let Some(application) = library.application(key) else { return self.start_now(key) };
@@ -68,6 +78,7 @@ impl Daemon {
         if self.sessions.application_sessions().iter().any(runs) {
             return Err(format!("{name} is already running."));
         }
+        self.sessions.launch_asked(&application.key, &name);
         if !self.settings.current().games.close_running || !library.expects_world(key) {
             let may_draw = library.may_draw_world(key);
             self.start_now(key)?;
@@ -77,7 +88,7 @@ impl Daemon {
             return Ok(());
         }
         // Nothing is closed for something that can't start.
-        library.check(key, self.apps.files()).map_err(|error| error.to_string())?;
+        self.apps.with_known(key, |library| library.check(key, self.apps.files()))?;
         let mut pids = self.sessions.make_room(&name);
         pids.extend(self.close_starting(&name));
         let Some((closing, step)) = self.sessions.still_leaving(&pids) else {

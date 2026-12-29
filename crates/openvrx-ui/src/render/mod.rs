@@ -52,6 +52,9 @@ pub struct Scene {
     /// Play area outline on the floor (world XZ), clockwise or not.
     pub area: Vec<[f32; 2]>,
     pub objects: Vec<SceneObject>,
+    /// How strongly the devices reflect the light that falls on them, as in
+    /// the headset.
+    pub reflections: f32,
 }
 
 /// Timing of the 3D views, for the performance graph.
@@ -546,9 +549,10 @@ impl Renderer {
         gl.use_program(Some(p.program));
         gl.uniform_1_f32(p.u("u_brightness"), c.brightness);
         gl.uniform_3_f32_slice(p.u("u_sun_dir"), &c.sun_dir);
-        gl.uniform_3_f32_slice(p.u("u_sun_color"), &c.sun_color);
-        gl.uniform_3_f32_slice(p.u("u_sky"), &c.sky_ambient);
-        gl.uniform_3_f32_slice(p.u("u_ground"), &c.ground_ambient);
+        let around = openvrx_config::light_around(scene.reflections);
+        gl.uniform_3_f32_slice(p.u("u_sun_color"), &c.sun_color.map(|c| c * scene.reflections));
+        gl.uniform_3_f32_slice(p.u("u_sky"), &c.sky_ambient.map(|c| c * around));
+        gl.uniform_3_f32_slice(p.u("u_ground"), &c.ground_ambient.map(|c| c * around));
         gl.uniform_3_f32_slice(p.u("u_eye"), &scene.eye.to_array());
         gl.uniform_3_f32_slice(p.u("u_fog_color"), &c.fog);
         gl.uniform_1_f32(p.u("u_fog_density"), c.fog_density);

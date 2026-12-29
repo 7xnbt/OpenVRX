@@ -1,18 +1,22 @@
-//! The Settings window: categories on the left (with an "Advanced" switch
-//! at the bottom, like SteamVR's), the chosen category on the right.
+//! The Settings window: a search and the categories on the left (with an
+//! "Advanced" switch at the bottom, like SteamVR's), the chosen category on
+//! the right.
 
-use egui::{Align, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin, RichText, Ui};
+use egui::{pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Frame, Id, Key, Layout, Margin, Modifiers, Rect, RichText, Sense, Ui};
 use openvrx_brand::elements::{Element, Place, Weight};
 use openvrx_brand::motion::easing;
-use openvrx_brand::theme::{font, palette, rgb, Tone};
-use openvrx_brand::{styled, widgets};
+use openvrx_brand::theme::{self, font, palette, rgb, with_alpha, Palette, Tone};
+use openvrx_brand::widgets::spot::{Search, Spot};
+use openvrx_brand::{icons, motion, styled, widgets};
 
-use crate::app::Page;
+use crate::app::{AppAction, Page};
+use crate::pages::find::{self, Hit};
 use crate::pages::{self, PageCtx};
 use crate::skin::{self, BackgroundCache, Ink};
 
-/// Space above the first category.
-const SIDE_TOP: f32 = 30.0;
+/// Space above the search field, and above the first category.
+const SIDE_TOP: f32 = 18.0;
+const LIST_TOP: f32 = 10.0;
 
 /// Settings window state.
 pub struct SettingsWindow {
@@ -24,11 +28,29 @@ pub struct SettingsWindow {
     revealed: Option<Page>,
     /// The status window's background, when the sidebar has it too.
     background: BackgroundCache,
+    /// What is searched for.  The hits stand where the categories are.
+    pub search: String,
+    /// What was opened last from the hits.
+    opened: Option<Hit>,
+    /// Where on the page it is, until it was shown.
+    spot: Option<Spot>,
+    /// Nothing had the keyboard in the last frame.
+    idle: bool,
 }
 
 impl Default for SettingsWindow {
     fn default() -> Self {
-        SettingsWindow { page: Page::General, since: 0.0, scroll_to: None, revealed: None, background: BackgroundCache::default() }
+        SettingsWindow {
+            page: Page::General,
+            since: 0.0,
+            scroll_to: None,
+            revealed: None,
+            background: BackgroundCache::default(),
+            search: String::new(),
+            opened: None,
+            spot: None,
+            idle: true,
+        }
     }
 }
 
@@ -38,7 +60,20 @@ impl SettingsWindow {
         if page != self.page {
             self.page = page;
             self.since = now;
+            self.spot = None;
         }
+    }
+
+    /// Open the page of something that was found, at its place.
+    pub fn open(&mut self, hit: Hit, ctx: &mut PageCtx<'_>) {
+        let advanced = ctx.prefs.advanced;
+        let spot = hit.prepare(ctx);
+        if ctx.prefs.advanced != advanced {
+            ctx.actions.push(AppAction::SavePrefs);
+        }
+        self.go(hit.page, ctx.now);
+        ctx.prefs.last_category = hit.page.key().to_owned();
+        (self.spot, self.opened) = (spot, Some(hit));
     }
 
     pub fn show(&mut self, ui: &mut Ui, ctx: &mut PageCtx<'_>) {
@@ -84,14 +119,21 @@ impl SettingsWindow {
                             }
                         });
                     });
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.add_space(SIDE_TOP);
+                let first = self.search_field(ui, &side);
+                if !self.search.trim().is_empty() {
+                    self.hits(ui, ctx, &side, first);
+                    return;
+                }
                 egui::ScrollArea::vertical().id_salt("settings-pages").auto_shrink([false, false]).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.add_space(SIDE_TOP);
+                    ui.add_space(LIST_TOP);
                     for page in Page::ALL {
                         if page.advanced() && !ctx.prefs.advanced {
                             continue;
                         }
-                        let item = widgets::nav_item_in(ui, &side, page.icon(), page.title(), self.page == page, None);
+                        let item = widgets::nav_item_in(ui, &side, (page.icon(), Some(page.place())), page.title(), self.page == page, None);
                         // Opened from elsewhere, it may be below the others.
                         if self.page == page && self.revealed != Some(page) {
                             item.scroll_to_me(None);
@@ -129,11 +171,143 @@ impl SettingsWindow {
                 ui.set_max_width(width);
                 ui.multiply_opacity(t);
                 ui.add_space((1.0 - t) * 10.0);
-                pages::show(page, ui, ctx, height);
+                match self.spot.take() {
+                    None => pages::show(page, ui, ctx, height),
+                    Some(spot) => match spot.show(ui, |ui| pages::show(page, ui, ctx, height)) {
+                        Search::Going(spot) => self.spot = Some(spot),
+                        Search::Over => {}
+                        Search::Missing => self.missing(ctx),
+                    },
+                }
                 ui.add_space(24.0);
             });
         });
+        self.idle = ui.memory(|m| m.focused()).is_none();
     }
+
+    /// Whether the page is still led to a place, and whether the place was
+    /// drawn already or is the page as a whole.
+    #[cfg(test)]
+    pub fn leads(&self) -> bool {
+        self.spot.is_some()
+    }
+
+    #[cfg(test)]
+    pub fn is_there(&self) -> bool {
+        self.spot.is_none_or(|spot| spot.is_reached())
+    }
+
+    /// Say that what was opened isn't on its page.  Without the runtime the
+    /// page itself says why.
+    fn missing(&self, ctx: &mut PageCtx<'_>) {
+        if let Some(hit) = self.opened.filter(|_| ctx.model.connected()) {
+            let title = format!("“{}” isn't on the page at the moment", hit.title());
+            ctx.notify(Tone::Info, title, "It shows up once what it belongs to is there: a device, a play area or another setting.");
+        }
+    }
+
+    /// The field above the categories.  True when the first hit is to be
+    /// opened.
+    fn search_field(&mut self, ui: &mut Ui, side: &Palette) -> bool {
+        const BUTTON: f32 = 26.0;
+        ui.scope(|ui| {
+            // On the sidebar's own background.
+            let mut visuals = theme::visuals(side);
+            visuals.override_text_color = Some(side.text);
+            ui.style_mut().visuals = visuals;
+            let id = Id::new("settings-search");
+            let field = widgets::text_field(&mut self.search, RichText::new("Search settings").color(side.text_dim)).id(id);
+            let field = field.margin(Margin { left: 32, right: BUTTON as i8 + 4, top: 5, bottom: 5 });
+            let row = ui.horizontal(|ui| {
+                ui.add_space(14.0);
+                let width = ui.available_width() - 14.0;
+                ui.add(field.desired_width(width - 36.0 - BUTTON))
+            });
+            let response = row.inner;
+            // The field says where its text is, without the margins.
+            let rect = Rect::from_min_max(response.rect.min - vec2(32.0, 0.0), response.rect.max + vec2(BUTTON + 4.0, 0.0));
+            ui.painter().text(rect.left_center() + vec2(17.0, 0.0), Align2::CENTER_CENTER, icons::MAGNIFYING_GLASS, font::icon(15.0), side.text_dim);
+            let escape = ui.input(|i| i.key_pressed(Key::Escape)) && (response.lost_focus() || self.idle) && !ui.memory(|m| m.any_popup_open());
+            let mut clear = escape;
+            if !self.search.is_empty() {
+                let area = Rect::from_center_size(pos2(rect.right() - 4.0 - BUTTON * 0.5, rect.center().y), vec2(BUTTON, BUTTON));
+                let button = ui.interact(area, id.with("clear"), Sense::click()).on_hover_text("Show all categories again");
+                button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Clear the search"));
+                let color = if button.hovered() || button.has_focus() { side.text_strong } else { side.text_dim };
+                ui.painter().text(area.center(), Align2::CENTER_CENTER, icons::X, font::icon(13.0), color);
+                clear |= button.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+            }
+            if clear {
+                self.search.clear();
+            }
+            if response.changed() || clear {
+                self.opened = None;
+                self.revealed = None;
+            }
+            if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
+                response.request_focus();
+            }
+            response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
+        })
+        .inner
+    }
+
+    /// What was found, in place of the categories.  `first` opens the first.
+    fn hits(&mut self, ui: &mut Ui, ctx: &mut PageCtx<'_>, side: &Palette, first: bool) {
+        let hits = find::found(&self.search);
+        let mut open = hits.first().copied().filter(|_| first);
+        egui::ScrollArea::vertical().id_salt(("settings-hits", &self.search)).auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.add_space(LIST_TOP);
+            if hits.is_empty() {
+                Frame::new().inner_margin(Margin::symmetric(20, 8)).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.add(egui::Label::new(RichText::new("No setting is called that").font(font::semibold(14.0)).color(side.text_strong)).wrap());
+                    let hint = RichText::new("Try another word, like “battery” or “sound”.").font(font::regular(12.5)).color(side.text_dim);
+                    ui.add(egui::Label::new(hint).wrap());
+                });
+            }
+            for hit in hits {
+                if hit_line(ui, side, &hit, self.opened == Some(hit), !ctx.prefs.advanced) {
+                    open = Some(hit);
+                }
+            }
+            ui.add_space(LIST_TOP);
+        });
+        if let Some(hit) = open {
+            self.open(hit, ctx);
+        }
+    }
+}
+
+/// Something that was found: its title with the place it is at below.  True
+/// when it is clicked.
+fn hit_line(ui: &mut Ui, side: &Palette, hit: &Hit, chosen: bool, hidden: bool) -> bool {
+    let s = styled::with(Element::NavItem, side);
+    let width = ui.available_width();
+    let text_w = width - 34.0;
+    let title_font = if chosen { s.font(Weight::Semibold, s.text_size(14.0)) } else { s.font(Weight::Regular, s.text_size(14.0)) };
+    let title = ui.fonts(|f| f.layout(hit.title().to_owned(), title_font, s.text(side.text_strong), text_w));
+    let place = widgets::elided(ui, &hit.place(hidden), font::regular(12.0), side.text_dim, text_w);
+    let cut = place.elided;
+    let height = title.size().y + place.size().y + 14.0;
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, chosen, hit.title()));
+    if ui.is_rect_visible(rect) {
+        let hover = motion::bool(ui.ctx(), response.id.with("hover"), response.hovered() || response.has_focus(), motion::FAST);
+        let fill = s.fill(side.surface_hi);
+        let painter = ui.painter();
+        painter.rect_filled(rect, CornerRadius::ZERO, if chosen { fill } else { with_alpha(fill, hover * 0.75) });
+        if chosen {
+            painter.rect_filled(rect.with_max_x(rect.left() + 3.0), CornerRadius::same(1), s.accent(side.accent));
+        }
+        let top = rect.left_top() + vec2(20.0, 7.0);
+        let below = top + vec2(0.0, title.size().y);
+        painter.galley(top, title, side.text_strong);
+        painter.galley(below, place, side.text_dim);
+    }
+    let response = if cut { response.on_hover_text(hit.place(hidden)) } else { response };
+    response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
 /// The page's title, with its buttons beside it or, where they don't fit,

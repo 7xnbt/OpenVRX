@@ -7,8 +7,10 @@
 pub mod bench;
 pub mod brake;
 mod camera;
+mod camera_room;
 mod layers;
 mod looks;
+mod motion;
 mod places;
 mod scenes;
 mod walls;

@@ -47,11 +47,13 @@ mod keyvalues;
 mod launch;
 mod library;
 mod manifest;
+mod recall;
 mod steam;
 mod steamvr;
 mod store;
 #[cfg(test)]
 mod testing;
+mod together;
 mod view;
 mod win;
 
@@ -63,7 +65,7 @@ pub use defaults::{
     default_runtimes, make_default, openvr_path_file, restore_default, DefaultError, DefaultOf, DefaultRuntimes, Restored, PATH_FILE_VARIABLE,
 };
 pub use error::AppError;
-pub use launch::{Launched, RuntimeFiles};
+pub use launch::{open_ahead, open_ahead_of, Launched, RuntimeFiles};
 pub use library::{AppLibrary, LibraryOptions, Place};
 pub use steam::game_folders as steam_game_folders;
 pub(crate) use manifest::MAX_KEY;

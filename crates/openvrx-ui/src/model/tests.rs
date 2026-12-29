@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 
+use openvrx_ipc::status::SessionSummary;
+
 use super::*;
 
 #[test]
@@ -88,4 +90,38 @@ fn the_line_of_this_app_is_not_taken_for_the_headsets() {
     let status = RoomStatus { set_up_by: Some(SetupPlace::Headset), space: Some("lighthouse:7".into()), dashboard: true };
     model.apply(Update::Room(toml::to_string(&RoomSetup::default()).unwrap(), status.clone()));
     assert!(model.live.dashboard && model.room_status == status && model.room.is_some());
+}
+
+#[test]
+fn only_what_the_user_has_to_know_is_a_warning() {
+    let mut model = Model::default();
+    let mut tones = |event: RuntimeEvent| model.apply(Update::Event(event)).iter().map(|n| n.tone).collect::<Vec<_>>();
+    let (provider, message) = ("oasis".to_owned(), "its headset isn't connected (error 108)".to_owned());
+    assert_eq!(tones(RuntimeEvent::ProviderUnused { provider: provider.clone(), message }), [], "that is no error");
+    let broken = RuntimeEvent::ProviderError { provider, message: "it failed with error 4711".into() };
+    assert_eq!(tones(broken.clone()), [Tone::Bad]);
+    assert_eq!(tones(broken), [], "once is enough");
+    let device = openvrx_core::device::DeviceId(4);
+    assert_eq!(tones(RuntimeEvent::DeviceRemoved { device, at: Default::default() }), [Tone::Info]);
+}
+
+#[test]
+fn a_program_that_connects_is_called_by_its_name() {
+    let mut model = Model::default();
+    let event = RuntimeEvent::ApplicationLaunched { app_key: "test.game".into(), pid: None };
+    assert!(model.apply(Update::Event(event.clone())).is_empty(), "the status window shows it");
+    assert_eq!(describe_event(&model, &event).2, "test.game connected", "all that is known");
+    let session = SessionSummary {
+        session: 1,
+        api: openvrx_ipc::session::AppApi::OpenVr,
+        kind: openvrx_ipc::session::AppKind::Scene,
+        name: "Sample game".into(),
+        app_key: "test.game".into(),
+        pid: 1,
+        state: openvrx_ipc::shared::SessionState::Focused,
+        fps: 90.0,
+        render_size: [0, 0],
+    };
+    model.live.sessions = vec![session];
+    assert_eq!(describe_event(&model, &event).2, "Sample game connected");
 }

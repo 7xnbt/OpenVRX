@@ -17,7 +17,7 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThread, GetProcessTimes, OpenProcess, OpenThread, ProcessPowerThrottling, SetProcessInformation,
     SetThreadPriority, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
-    PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_LIMITED_INFORMATION, THREAD_PRIORITY_ABOVE_NORMAL, THREAD_QUERY_INFORMATION,
+    PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_LIMITED_INFORMATION, THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_LOWEST, THREAD_QUERY_INFORMATION,
 };
 
 /// A handle that is closed when it's dropped.
@@ -136,6 +136,13 @@ pub(crate) fn come_first() {
     // SAFETY: a plain call for the current thread.  If it fails, the thread
     // keeps its priority, which only matters on a very busy processor.
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) };
+}
+
+/// Let the calling thread go after all others: for work nobody waits for.
+pub(crate) fn go_last() {
+    // SAFETY: as above; with another priority it only takes a little more of
+    // the time of others.
+    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST) };
 }
 
 impl FineTimer {

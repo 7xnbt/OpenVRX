@@ -56,6 +56,7 @@ impl App {
         match self.daemon.start() {
             Ok(()) => {
                 self.stop_asked = None;
+                self.told_to_end = false;
                 self.action = Action::Starting(now);
                 self.backend.send(Command::Refresh);
             }
@@ -97,21 +98,28 @@ impl App {
     }
 
     pub(super) fn supervise(&mut self, now: f64) {
-        if let Some(exit) = self.daemon.poll() {
-            let expected = matches!(self.action, Action::Stopping(_) | Action::Restarting(_));
+        // "Close OpenVRX" in the headset, or nobody used it for long.
+        self.told_to_end |= self.runtime_leaves || self.model.state == Some(RuntimeState::Stopping);
+        let pid = self.daemon.pid();
+        if let Some(mut exit) = self.daemon.poll() {
+            // A driver that is told of crashes may end the process with a code
+            // of its own.  What the runtime wrote down says what it was.
+            if let (Exit::Failed(_) | Exit::AlreadyRunning, Some(pid)) = (&exit, pid) {
+                if let Some(report) = self.crashes.report(pid) {
+                    exit = Exit::Crashed { pid, code: report.code };
+                }
+            }
+            let why = exit.problem().unwrap_or_default();
             match exit {
-                Exit::Failed(why) if !expected => {
-                    let log = openvrx_core::logging::daemon_log_path();
+                Exit::Failed(_) if !self.is_expected_to_end() => {
+                    let text = format!("{why}. Its log is at {}.", self.crashes.log().display());
                     self.last_failure = Some("The runtime stopped unexpectedly".into());
-                    self.notify(Notice::new(Tone::Bad, "The runtime stopped unexpectedly", format!("{why}. Its log is at {}.", log.display())), now);
+                    self.notify(Notice::new(Tone::Bad, "The runtime stopped unexpectedly", text), now);
                     self.action = Action::None;
                 }
                 // It ends itself when something in it doesn't stop.
-                Exit::Failed(why) => {
-                    let log = openvrx_core::logging::daemon_log_path();
-                    let text = format!("{why}. Base stations or controllers may still be on. Its log is at {}.", log.display());
-                    self.notify(Notice::new(Tone::Warn, "The runtime didn't stop cleanly", text), now);
-                }
+                Exit::Failed(_) => self.tell_of_unclean_end(&format!("{why}."), now),
+                Exit::Crashed { pid, .. } => self.after_crash(pid, &why, now),
                 Exit::AlreadyRunning => {
                     // It may be the one of an OpenVRX that was just closed,
                     // and end any moment.
@@ -182,6 +190,41 @@ impl App {
                 }
             }
             Action::None => {}
+        }
+    }
+
+    /// Whether somebody wants the runtime to end.
+    fn is_expected_to_end(&self) -> bool {
+        self.told_to_end || matches!(self.action, Action::Stopping(_) | Action::Restarting(_))
+    }
+
+    fn tell_of_unclean_end(&mut self, why: &str, now: f64) {
+        let text = format!("{why} Base stations or controllers may still be on. Its log is at {}.", self.crashes.log().display());
+        self.notify(Notice::new(Tone::Warn, "The runtime didn't stop cleanly", text), now);
+    }
+
+    /// The runtime crashed.  It is started again unless it was to end anyway
+    /// or crashes all the time.
+    fn after_crash(&mut self, pid: u32, why: &str, now: f64) {
+        let report = self.crashes.report(pid);
+        let place = super::crashes::describe(report.as_ref(), why);
+        // The runtime may have crashed before it could say that it ends.
+        if self.is_expected_to_end() || report.as_ref().is_some_and(|report| report.ending) {
+            return self.tell_of_unclean_end(&place, now);
+        }
+        self.action = Action::None;
+        let driver = report.as_ref().and_then(|report| report.driver());
+        if self.crashes.note(driver, now) {
+            let log = self.crashes.keep_log();
+            // It starts as soon as the connection is known to be gone, and
+            // not if the user presses Stop or a program was faster.
+            (self.autostart_pending, self.found) = (true, None);
+            let text = format!("{place} VR programs that were running have to be started again. The log of the crash is at {}.", log.display());
+            self.notify(Notice::new(Tone::Bad, "The runtime crashed and starts again", text), now);
+        } else {
+            let text = format!("{place} Its log is at {}.", self.crashes.log().display());
+            self.last_failure = Some("The runtime crashed again and stays off".into());
+            self.notify(Notice::new(Tone::Bad, "The runtime crashed again and stays off", text), now);
         }
     }
 

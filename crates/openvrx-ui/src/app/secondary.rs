@@ -176,7 +176,7 @@ impl App {
                     WindowKind::Performance => perf.show(ui, model, render_stats, vr_open, actions),
                     WindowKind::Console => console.show(ui, model, actions),
                     WindowKind::Report => report.show(ui, model, now, actions),
-                    WindowKind::Guide => guide::show(ui, model, prefs, view, now, actions),
+                    WindowKind::Guide => guide::show(ui, model, state.config.current(model).as_ref(), prefs, view, now, actions),
                 });
             });
             if let Some(place) = place {

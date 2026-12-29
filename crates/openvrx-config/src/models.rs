@@ -16,6 +16,9 @@ pub const MODEL_OPACITY_RANGE: RangeInclusive<f32> = 0.1..=1.0;
 /// How strongly the tint colours the models, from none to fully.
 pub const MODEL_TINT_RANGE: RangeInclusive<f32> = 0.0..=1.0;
 
+/// How much of the light that falls on them the models reflect: 1 is all.
+pub const MODEL_REFLECTIONS_RANGE: RangeInclusive<f32> = 0.0..=1.0;
+
 /// Which device models are drawn, and how.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -34,6 +37,9 @@ pub struct DeviceModelsConfig {
     pub tint: HexColor,
     /// How much of the tint is used, 0 leaves the drivers' colours.
     pub tint_strength: f32,
+    /// How strongly the models reflect the light that falls on them, 0 not at
+    /// all.
+    pub reflections: f32,
 }
 
 impl Default for DeviceModelsConfig {
@@ -46,8 +52,16 @@ impl Default for DeviceModelsConfig {
             opacity: 1.0,
             tint: HexColor([0xAC, 0xD1, 0xE9]),
             tint_strength: 0.0,
+            reflections: 0.5,
         }
     }
+}
+
+/// How much of the light from all around is left with this value for
+/// [`DeviceModelsConfig::reflections`].  Never nothing: a dark controller in
+/// dark surroundings couldn't be found any more.
+pub fn light_around(reflections: f32) -> f32 {
+    0.4 + 0.6 * reflections
 }
 
 impl DeviceModelsConfig {
@@ -61,7 +75,8 @@ impl DeviceModelsConfig {
             }
         };
         check("device model opacity", self.opacity, MODEL_OPACITY_RANGE)?;
-        check("device model tint", self.tint_strength, MODEL_TINT_RANGE)
+        check("device model tint", self.tint_strength, MODEL_TINT_RANGE)?;
+        check("device model reflections", self.reflections, MODEL_REFLECTIONS_RANGE)
     }
 }
 
@@ -77,6 +92,7 @@ mod tests {
             opacity: 0.5,
             tint: HexColor([1, 2, 3]),
             tint_strength: 0.4,
+            reflections: 0.8,
             ..DeviceModelsConfig::default()
         };
         let text = toml::to_string(&changed).unwrap();
@@ -91,5 +107,6 @@ mod tests {
         assert!(DeviceModelsConfig::default().validate().is_ok());
         assert!(DeviceModelsConfig { opacity: 0.0, ..Default::default() }.validate().is_err());
         assert!(DeviceModelsConfig { tint_strength: f32::NAN, ..Default::default() }.validate().is_err());
+        assert!(DeviceModelsConfig { reflections: 1.5, ..Default::default() }.validate().is_err());
     }
 }

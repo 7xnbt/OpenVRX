@@ -1,5 +1,5 @@
-//! Changing from one game to the next: how far the closing of the old one is,
-//! in the words that both apps show.
+//! Changing from one game to the next, and quitting one: how far the closing
+//! of a game is, in the words that both apps show.
 
 use serde::{Deserialize, Serialize};
 
@@ -40,5 +40,53 @@ impl WaitingStart {
             ClosingStep::Windows => format!("Closing the window of {closing}"),
             ClosingStep::Ended => format!("Ending {closing}, which didn't close"),
         }
+    }
+}
+
+/// A program that the user asked to quit and that is still there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Closing {
+    /// Its process, for [`crate::protocol::Request::EndApplication`].
+    pub pid: u32,
+    /// Its key in the library, or the one it calls itself.
+    pub key: String,
+    /// Its name.
+    pub name: String,
+    /// How long ago it was asked, in whole seconds.
+    pub seconds: u32,
+    /// It still uses VR.  One that doesn't goes on on the PC.
+    pub in_vr: bool,
+    /// It has had time to quit by itself, so the user may have it ended.
+    #[serde(default)]
+    pub can_end: bool,
+}
+
+impl Closing {
+    /// How far it is, as a line for the user.
+    pub fn words(&self) -> String {
+        match (self.in_vr, self.seconds) {
+            // Every program needs a moment for that.
+            (false, _) if !self.can_end => "It has left VR and is closing".into(),
+            (false, _) => "It has left VR and is still open on the PC".into(),
+            (true, 0..2) => "Asked to quit".into(),
+            (true, seconds) => format!("Asked to quit · {seconds} s"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_that_closes_says_how_far_it_is() {
+        let mut closing = Closing { pid: 7, key: "a".into(), name: "A".into(), seconds: 0, in_vr: true, can_end: false };
+        assert_eq!(closing.words(), "Asked to quit");
+        closing.seconds = 6;
+        assert_eq!(closing.words(), "Asked to quit · 6 s");
+        closing.in_vr = false;
+        assert_eq!(closing.words(), "It has left VR and is closing");
+        closing.can_end = true;
+        assert_eq!(closing.words(), "It has left VR and is still open on the PC");
     }
 }

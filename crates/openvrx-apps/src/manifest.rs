@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::files::relative_to;
@@ -20,7 +21,7 @@ use crate::ScanProblem;
 pub(crate) const MAX_KEY: usize = 127;
 
 /// What a manifest says.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Manifest {
     /// Where it is.
     pub path: PathBuf,
@@ -30,11 +31,12 @@ pub(crate) struct Manifest {
     /// would start them, and then without OpenVRX, so this is only evidence.
     pub steam: BTreeMap<u32, Registration>,
     /// What is wrong with other entries.
+    #[serde(skip)]
     pub problems: Vec<ScanProblem>,
 }
 
 /// An application in a manifest.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Entry {
     /// Its key.
     pub key: String,
@@ -61,7 +63,7 @@ pub(crate) struct Entry {
 }
 
 /// How an application is started.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Start {
     /// As a program.
     Program {

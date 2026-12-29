@@ -39,6 +39,7 @@ pub mod init_error {
     pub const HMD_NOT_FOUND: i32 = 108;
     pub const HMD_NOT_FOUND_PRESENCE_FAILED: i32 = 126;
     pub const DRIVER_FAILED: i32 = 200;
+    pub const WIRELESS_HMD_NOT_CONNECTED: i32 = 215;
 }
 
 /// `ETrackedPropertyError`

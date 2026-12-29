@@ -91,6 +91,7 @@ impl DriverDevice {
         if !connected || !usable {
             return;
         }
+        let pose = shared.bridge.apply(shared, self.id, pose, now);
         // Dropped as an outlier: the device stays where it was.
         let Some(pose) = shared.filters.apply(self.id, self.class, pose, now) else { return };
         if state == ACTIVE {
@@ -101,6 +102,18 @@ impl DriverDevice {
             self.entry.publish_pose(pose, now, bus);
         } else {
             *early = Some(pose);
+        }
+    }
+
+    /// Publish another pose for a device whose driver says nothing about it at
+    /// the moment.  `change` gets the one that is published now.
+    pub fn move_silent(&self, run: &Run, change: impl FnOnce(Pose) -> Pose) {
+        let _no_pose_now = lock(&self.early);
+        if self.active() && self.entry.connected() {
+            let now = run.context.now();
+            // It is there now, as far as anybody knows, and rests.
+            let pose = Pose { timestamp: now, linear_velocity: glam::Vec3::ZERO, angular_velocity: glam::Vec3::ZERO, ..change(self.entry.pose()) };
+            self.entry.publish_pose(pose, now, run.context.events());
         }
     }
 
@@ -298,7 +311,7 @@ fn start_camera(shared: &Shared, run: &Run, device: &DriverDevice) {
     // The pictures themselves may have told it better the last time.
     let headset = format!("{} {}", descriptor.provider, descriptor.model);
     let kept = camera::recall(&shared.settings, &headset);
-    let supposed = kept.unwrap_or(Learned { delay: on_its_way_ms.unwrap_or(camera::ON_ITS_WAY_MS), readout: 0.0 });
+    let supposed = kept.unwrap_or(Learned { delay: on_its_way_ms.unwrap_or(camera::ON_ITS_WAY_MS), readout: 0.0, off: camera::GUESSED_OFF });
     tracing::info!(headset, by_its_driver_ms = on_its_way_ms, ?kept, "how long the camera's pictures are supposed to be on their way");
     let keep = camera::keeper(Arc::clone(&shared.settings), headset);
     let serial = descriptor.serial;

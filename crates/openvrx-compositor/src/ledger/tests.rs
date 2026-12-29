@@ -148,6 +148,20 @@ fn tickets_come_at_the_allowed_rate_and_not_before_the_last_is_used() {
 }
 
 #[test]
+fn only_worlds_draw_every_second_picture_for_motion_smoothing() {
+    for (kind, period) in [(AppKind::Scene, 2 * REFRESH), (AppKind::Overlay, REFRESH)] {
+        let (_gpu, mut ledger) = ledger(kind);
+        ledger.limits.motion_smoothing = true;
+        ledger.issue_ticket(false, 1_000_000_000, REFRESH, 0, true);
+        assert_eq!(ledger.ticket().period_ns, REFRESH, "only late frames are made up for");
+        ledger.setup.block.begun.store(1, Ordering::Release);
+        ledger.limits.smoothing_half_rate = true;
+        ledger.issue_ticket(false, 2_000_000_000, REFRESH, 0, true);
+        assert_eq!(ledger.ticket().period_ns, period, "{kind:?}");
+    }
+}
+
+#[test]
 fn only_what_is_shown_needs_to_be_drawn() {
     let (_gpu, scene) = ledger(AppKind::Scene);
     let set = |l: &Ledger, state: SessionState| l.setup.block.state.store(state as u32, Ordering::Release);

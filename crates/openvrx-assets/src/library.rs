@@ -45,6 +45,8 @@ pub struct IconImage {
     pub source: IconSource,
     /// Size of the source file in pixels.
     pub source_size: (u32, u32),
+    /// It is the picture the user chose, and not an icon of a driver.
+    pub own: bool,
 }
 
 type IconKey = (IconRequest, u32);
@@ -84,6 +86,17 @@ pub struct AssetLibrary {
 
 fn load_icon(install: &SteamVrInstall, key: &IconKey) -> Slot<IconImage> {
     let (req, height) = key;
+    if let Some(picture) = &req.own {
+        match crate::own_picture::load(picture, (*height).clamp(8, 512)) {
+            Ok(image) => {
+                let source_size = (image.width, image.height);
+                let source = IconSource { path: picture.path.clone(), state: req.state, origin: "user".into() };
+                return Slot::Ready(Arc::new(IconImage { image, source, source_size, own: true }));
+            }
+            // The driver's stands in, so that the device doesn't disappear.
+            Err(why) => tracing::warn!(error = %why, "the user's picture for a device can't be shown"),
+        }
+    }
     let Some(source) = install.find_icon(req) else {
         return Slot::Missing(format!(
             "no {:?} icon for driver {:?}",
@@ -97,7 +110,7 @@ fn load_icon(install: &SteamVrInstall, key: &IconKey) -> Slot<IconImage> {
     if let Some(path) = source.plain_variant(&install.files) {
         if let Some(img) = install.files.image(&path).ok().filter(|img| img.height == h) {
             let source_size = (img.width, img.height);
-            return Slot::Ready(Arc::new(IconImage { image: img, source: IconSource { path, ..source }, source_size }));
+            return Slot::Ready(Arc::new(IconImage { image: img, source: IconSource { path, ..source }, source_size, own: false }));
         }
     }
     match install.files.image(&source.path) {
@@ -109,6 +122,7 @@ fn load_icon(install: &SteamVrInstall, key: &IconKey) -> Slot<IconImage> {
                 image: img.resized(w, h),
                 source,
                 source_size,
+                own: false,
             }))
         }
         Err(e) => Slot::Missing(e.to_string()),
@@ -307,6 +321,7 @@ mod tests {
             kind: IconKind::Headset,
             state: IconState::Ready,
             named: Vec::new(),
+            own: None,
         };
         let _ = lib.icon(&req, 64);
         rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();

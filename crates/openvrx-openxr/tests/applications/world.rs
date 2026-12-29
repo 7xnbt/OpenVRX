@@ -222,6 +222,12 @@ impl World {
         self.ask("refresh_rate", json!({ "hz": hz }));
     }
 
+    /// How the compositor hands out tickets from now on: `steady`, `hurried`
+    /// as to a program that loads, or `missing`.
+    pub fn set_tickets(&self, how: &str) {
+        self.ask("tickets", json!({ "how": how }));
+    }
+
     /// End the runtime in an orderly way.
     pub fn end_runtime(&self) {
         self.ask("end", json!({}));

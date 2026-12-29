@@ -3,13 +3,18 @@
 // For every pixel the direction is looked up in the camera's picture through
 // its lens, as `openvrx-core`'s `camera::Lens` does it.  So straight lines are
 // straight and angles are the real ones, however much the lens bends them.
+//
+// The camera isn't where the eye is, and it was somewhere else when it took
+// the picture.  So around the viewer the way goes over the room: from the eye
+// to a simple shape of it, and from there to where the camera was.
 
 Texture2DArray<float4> picture : register(t0);
 SamplerState smooth_sampler : register(s0);
 
 cbuffer Camera : register(b1) {
-    // Around the viewer: the turn from this eye's directions to the camera's
-    // when it took the first row of its picture.
+    // Around the viewer: from the middle of the room's shape, along the axes
+    // of the tracking space, to the camera when it took the first row of its
+    // picture.
     // On a screen: from the screen's space to the tracking space.
     float4x4 placement;
     // Around the viewer: the same for the last row.
@@ -27,11 +32,21 @@ cbuffer Camera : register(b1) {
     float4 sizes;
     // Multiplied with and added to the light, saturation, opacity.
     float4 tone;
+    // Around the viewer: the eye as seen from the middle of the room's shape,
+    // and how far the wall is from there; 0 when everything is infinitely far
+    // away.
+    float4 eye;
+    // Height of the floor from there, far below when there is none.  From
+    // which height on the wall is a dome: 0, or everywhere without a floor.
+    // How close to each other floor and wall become one.
+    float4 ground;
     // The angle up to which the lens is known.
     float limit;
     // LENS_*
     uint kind;
-    float2 unused;
+    // The camera was somewhere else for the last row than for the first.
+    uint by_rows;
+    float unused;
 };
 
 static const uint LENS_UNKNOWN = 0;      // show the picture as it is
@@ -50,14 +65,62 @@ float2 placed(float3 d, out float known) {
     return lens.zw + lens.xy * float2(d.x, -d.y) * (radius / max(aside, 1e-6));
 }
 
-// The same for a direction from the eye.  A sensor may take one row after the
-// other while the head turns: each row is where the camera was then.  Which
-// row it is follows from the one it would be in the middle.
-float2 placed_by_row(float3 d, out float known) {
-    float3 first = mul((float3x3)placement, d), last = mul((float3x3)placement_last, d);
-    float2 at = placed(lerp(first, last, 0.5), known);
+// Where a ray from the eye meets the room: a level floor and a round wall,
+// which above the head goes over into a dome.  Relative to the middle of the
+// wall, at the height of the head; the last number is 0 for a direction.
+float4 met(float3 d) {
+    float wall = eye.w;
+    if (wall <= 0.0) {
+        return float4(d, 0.0);
+    }
+    // The upright part of the wall.
+    float a = max(dot(d.xz, d.xz), 1e-6), b = dot(eye.xz, d.xz), c = dot(eye.xz, eye.xz) - wall * wall;
+    float t = (sqrt(max(b * b - a * c, 0.0)) - b) / a;
+    if (eye.y + t * d.y > ground.y) {
+        // The dome, which is all there is without a floor.
+        a = dot(d, d);
+        b = dot(eye.xyz, d);
+        c = dot(eye.xyz, eye.xyz) - wall * wall;
+        t = (sqrt(max(b * b - a * c, 0.0)) - b) / a;
+    }
+    if (d.y < -1e-5) {
+        t = min(t, (ground.x - eye.y) / d.y);
+    }
+    t = max(t, 0.05);
+    // Floor and wall go over into each other: the edge of the real room is
+    // somewhere else, and things would break at one here.  How far inside a
+    // point of the ray is falls ever faster along it, so from the edge, which
+    // is outside, Newton's steps never go too far.
     [unroll] for (int step = 0; step < 2; step++) {
-        at = placed(lerp(first, last, saturate(at.y)), known);
+        float3 at = eye.xyz + d * t;
+        float3 aside = float3(at.x, max(at.y, 0.0), at.z);
+        float away = max(length(aside), 1e-3);
+        // How far inside of the wall and above the floor, and how fast that
+        // changes.
+        float2 left = float2(wall - away, at.y - ground.x);
+        float2 change = float2(-dot(aside, d) / away, d.y);
+        float both = ground.z - abs(left.x - left.y);
+        [branch] if (both > 0.0) {
+            float share = both / (2.0 * ground.z);
+            float2 nearest = left.x < left.y ? change.xy : change.yx;
+            float inside_by = min(left.x, left.y) - both * share * 0.5;
+            t = max(t - inside_by / min(lerp(nearest.x, nearest.y, share), -1e-3), 0.05);
+        }
+    }
+    return float4(eye.xyz + d * t, 1.0);
+}
+
+// The same for what is seen in a direction from the eye.  A sensor may take
+// one row after the other while the head moves: each row is where the camera
+// was then.  Which row it is follows from the one it would be in the middle.
+float2 placed_by_row(float3 d, out float known) {
+    float4 point_there = met(mul((float3x3)room_from_eye, d));
+    float3 first = mul(placement, point_there).xyz, last = mul(placement_last, point_there).xyz;
+    float2 at = placed(lerp(first, last, 0.5), known);
+    [branch] if (by_rows) {
+        [unroll] for (int step = 0; step < 2; step++) {
+            at = placed(lerp(first, last, saturate(at.y)), known);
+        }
     }
     return at;
 }

@@ -15,10 +15,10 @@ use openvrx_brand::theme::{font, mix, palette};
 use openvrx_brand::widgets as drawn;
 use openvrx_config::camera::{
     BRIGHTNESS_RANGE as CAMERA_BRIGHTNESS, CONTRAST_RANGE, FRAME_RATES, OPACITY_RANGE as CAMERA_OPACITY, PANEL_DISTANCE_RANGE,
-    PANEL_WIDTH_RANGE, SATURATION_RANGE,
+    PANEL_WIDTH_RANGE, ROOM_DISTANCE_RANGE, SATURATION_RANGE, USUAL_ROOM_DISTANCE,
 };
 use openvrx_config::headset::{BRIGHTNESS_RANGE, DASHBOARD_DISTANCE_RANGE, DASHBOARD_HEIGHT_RANGE, DASHBOARD_SCALE_RANGE, LASER_LENGTH_RANGE};
-use openvrx_config::{refresh_rate, CameraEyes, CameraView, DashboardColors, EnvironmentConfig, HexColor, OutputChoice, RuntimeConfig};
+use openvrx_config::{refresh_rate, CameraEyes, CameraView, DashboardColors, EnvironmentConfig, HexColor, MotionSmoothing, OutputChoice, RuntimeConfig, SMOOTHING_STRENGTH_RANGE};
 use openvrx_ipc::status::RefreshTiming;
 
 use super::playing::{frame_cap, percent, pixels, RESOLUTION, VIEW, WORLD};
@@ -52,6 +52,7 @@ macro_rules! switch {
 mod boundary;
 mod customize;
 mod devices;
+mod headset_tracker;
 mod steamvr;
 mod tracking;
 
@@ -155,18 +156,6 @@ fn millimetres(value: f32) -> String {
     format!("{value:.1} mm")
 }
 
-/// A setting the runtime doesn't follow yet.  It can't be turned on, only
-/// off where the settings file has it on, as in the app on the PC.
-fn unavailable(ui: &mut Ui, rows: &mut Rows, name: &str, title: &str, on: bool, off: fn(&mut RuntimeConfig, ()), act: &mut Vec<Action>) {
-    if on {
-        if rows.button(ui, name, title, "On in the settings, but OpenVRX can't do it yet", Weight::Plain, "Turn off", true) {
-            act.push(configure(name, (), off));
-        }
-    } else {
-        rows.value(ui, title, "Not in OpenVRX yet");
-    }
-}
-
 /// The names of the applications whose frame-rate limit isn't the one for
 /// all.
 fn own_frame_caps(state: &State) -> Vec<String> {
@@ -223,7 +212,7 @@ fn video(ui: &mut Ui, state: &State, act: &mut Vec<Action>) {
             }
         }
         number!(ui, rows, state, act, "view", "Field of view", "Less is faster, but has a black edge", compositor.field_of_view, VIEW, percent);
-        number!(ui, rows, state, act, "world", "World scale", "More makes you larger", compositor.world_scale, WORLD, percent);
+        number!(ui, rows, state, act, "world", "World scale", "More makes the world larger", compositor.world_scale, WORLD, percent);
         let detail = "Coarser edges, in Direct3D 11 games on NVIDIA cards";
         number!(ui, rows, state, act, "foveation", "Fixed foveated rendering", detail, compositor.fixed_foveated, FOVEATION, percent);
     });
@@ -232,7 +221,17 @@ fn video(ui: &mut Ui, state: &State, act: &mut Vec<Action>) {
         switch!(ui, rows, state, act, "reprojection", "Smooth late frames", detail, compositor.asynchronous_reprojection);
         let detail = "To the surroundings, after a second without a picture";
         switch!(ui, rows, state, act, "fade-on-hang", "Fade out a game that hangs", detail, compositor.fade_on_hang);
-        unavailable(ui, rows, "motion-smoothing", "Motion smoothing", config.motion_smoothing, |c, ()| c.compositor.motion_smoothing = false, act);
+        let smoothing = config.smoothing();
+        let selected = MotionSmoothing::ALL.iter().position(|s| *s == smoothing);
+        if let Some(index) = rows.choice(ui, "motion-smoothing", "Motion smoothing", smoothing.explain(), &MotionSmoothing::ALL.map(MotionSmoothing::name), selected) {
+            act.push(configure("motion-smoothing", MotionSmoothing::ALL[index], |c, v| c.compositor.set_smoothing(v)));
+        }
+        let own = state.config.applications.values().any(|p| p.smoothing(config).is_some_and(|s| s != MotionSmoothing::Off));
+        if smoothing != MotionSmoothing::Off || own {
+            let detail = "Less wobbles less, and is less smooth";
+            let strength = span(SMOOTHING_STRENGTH_RANGE, 0.05);
+            number!(ui, rows, state, act, "smoothing-strength", "Smoothing strength", detail, compositor.motion_smoothing_strength, strength, percent);
+        }
     });
     group(ui, "IPD", |ui, rows| {
         switch!(ui, rows, state, act, "ipd-manual", "IPD override", "Off uses the headset's own", ipd.manual);
@@ -617,6 +616,18 @@ fn camera(ui: &mut Ui, state: &State, act: &mut Vec<Action>) {
         let names = ["Each its own", "Left camera", "Right camera"];
         if let Some(index) = rows.choice(ui, "camera-eyes", "Eyes", "For headsets with two cameras", &names, selected) {
             act.push(configure("camera-eyes", eyes[index], |c, v| c.camera.eyes = v));
+        }
+        if config.view == CameraView::Full {
+            let chosen = config.room_distance != 0.0;
+            let detail = "Of its walls and things; the floor is where it is";
+            if let Some(index) = rows.choice(ui, "camera-room", "Distance of the room", detail, &["Automatic", "Chosen"], Some(usize::from(chosen))) {
+                let distance = if index == 1 { USUAL_ROOM_DISTANCE } else { 0.0 };
+                act.push(configure("camera-room", distance, |c, v| c.camera.room_distance = v));
+            }
+            if chosen {
+                let detail = "Until things look as far away as they are";
+                number!(ui, rows, state, act, "camera-walls", "Walls and things", detail, camera.room_distance, span(ROOM_DISTANCE_RANGE, 0.1), metres);
+            }
         }
         let detail = "Below 100 % the game shows through";
         number!(ui, rows, state, act, "camera-opacity", "Opacity", detail, camera.opacity, span(CAMERA_OPACITY, 0.05), percent);

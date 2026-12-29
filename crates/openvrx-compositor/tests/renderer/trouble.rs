@@ -40,6 +40,14 @@ fn fill(room: &Room, program: &Program, chain: &openvrx_client::graphics::OpenSw
     }
 }
 
+/// Draw for so long that the program doesn't count as loading any more.
+fn play(program: &Program, chain: &openvrx_client::graphics::OpenSwapchain, color: [f32; 4]) {
+    let start = Instant::now();
+    while start.elapsed() < 7 * SECOND {
+        program.frame(chain, [(color, &[]), (color, &[])]).expect("a frame");
+    }
+}
+
 #[test]
 fn without_a_headset_programs_go_on_and_are_seen_again_with_one() {
     let room = Room::start();
@@ -78,6 +86,7 @@ fn a_program_that_freezes_gives_way_to_the_surroundings_and_comes_back() {
     let program = Program::scene("freezes");
     let chain = program.swapchain(200, 200, 2);
     fill(&room, &program, &chain, RED);
+    play(&program, &chain, RED);
     let frozen = Instant::now();
     room.see("the surroundings", |image| image.at(100, 10)[2] > 200 && image.at(100, 10)[0] < 250);
     let took = frozen.elapsed();
@@ -89,6 +98,25 @@ fn a_program_that_freezes_gives_way_to_the_surroundings_and_comes_back() {
 }
 
 #[test]
+fn a_program_that_draws_now_and_then_while_it_loads_doesnt_hang_in_front_of_the_eyes() {
+    let room = Room::start();
+    let program = Program::scene("loads");
+    let chain = program.swapchain(200, 200, 2);
+    // One frame, a wait, another one: the second isn't shown on its own.
+    fill(&room, &program, &chain, RED);
+    let surroundings = |image: &Image| image.at(100, 10)[2] > 200 && image.at(100, 10)[0] < 250;
+    room.see("the surroundings", surroundings);
+    std::thread::sleep(Duration::from_millis(600));
+    program.frame(&chain, [(RED, &[]), (RED, &[])]).expect("a frame");
+    let until = Instant::now() + Duration::from_millis(900);
+    while Instant::now() < until {
+        assert!(!filled(&room.eyes(), [255, 0, 0]), "a single frame doesn't bring its world back");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    fill(&room, &program, &chain, GREEN);
+}
+
+#[test]
 fn without_fading_on_a_hang_the_last_picture_of_a_frozen_program_stays() {
     let mut setup = Setup::default();
     setup.config.compositor.fade_on_hang = false;
@@ -96,6 +124,7 @@ fn without_fading_on_a_hang_the_last_picture_of_a_frozen_program_stays() {
     let program = Program::scene("freezes and stays");
     let chain = program.swapchain(200, 200, 2);
     fill(&room, &program, &chain, RED);
+    play(&program, &chain, RED);
     let frozen = Instant::now();
     while frozen.elapsed() < Duration::from_millis(2500) {
         let image = room.eyes();

@@ -20,7 +20,8 @@ required-features = ["png"]
 [features]
 default = ["egui"]
 # Theme, fonts, motion helpers and widgets for egui front-ends.
-egui = ["dep:egui", "dep:egui-phosphor", "dep:ab_glyph", "dep:windows"]
+# The PNG decoder is for icons of the user's.
+egui = ["dep:egui", "dep:egui-phosphor", "dep:ab_glyph", "dep:png", "dep:tracing", "dep:windows"]
 # PNG/ICO encoding (asset generation, executable icons).
 png = ["dep:png"]
 # Windows `.res` writer for build scripts: icon, version info, manifest.
@@ -33,6 +34,7 @@ egui-phosphor = { version = "0.9", optional = true, default-features = false, fe
 png = { version = "0.18", optional = true }
 # egui's own font parser, to check a font before egui gets it.
 ab_glyph = { version = "0.2", optional = true }
+tracing = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 # Fonts by name.

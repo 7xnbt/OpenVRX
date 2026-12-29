@@ -19,6 +19,7 @@ use egui::{RawInput, Rect, Vec2, ViewportInfo};
 use openvrx_assets::{AssetLibrary, SteamVrInstall};
 use openvrx_brand::theme;
 use openvrx_dashboard::gpu::{Adapter, Canvas, Gpu, Painter};
+use openvrx_ipc::headset_tracker::sample::{headset_tracker, headset_trackers};
 use openvrx_ipc::session::AppApi;
 use openvrx_ipc::status::{ApplicationEntry, ApplicationSource};
 use openvrx_ipc::tools::{BaseStationRow, BaseStationsStatus, Dongle, FirmwareDevice, FirmwareStatus, FirmwareStep, PairingStatus};
@@ -27,6 +28,7 @@ use crate::app::RuntimeView;
 use crate::backend::{Backend, Conn};
 use crate::model::Model;
 use crate::page::Page;
+use crate::pages::tracking::headset::HeadsetTracker;
 use crate::pages::{PageCtx, PageState};
 use crate::prefs::Prefs;
 use crate::render::Renderer;
@@ -67,8 +69,12 @@ fn entry(number: u32, name: &str, art: Option<&Path>) -> ApplicationEntry {
 enum Of<'a> {
     /// A page of the Settings window, scrolled down this far.
     Page(Page, f32),
+    /// The Tracking page with a headset tracker in this state.
+    Tracker(&'a str),
     /// The page of an application.
     App(&'a str),
+    /// A search in the sidebar, with the first hit just opened or not.
+    Search(&'a str, bool),
     /// A window of its own.
     Window(fn(&mut egui::Ui, &mut PageCtx<'_>)),
     /// The same, three times as high, for what is long.
@@ -118,7 +124,12 @@ fn picture(gpu: &Gpu, prefs: &mut Prefs, model: &Model, of: Of<'_>, file: &Path)
     let mut scroll = 0.0;
     match of {
         Of::Page(page, down) => (settings.page, scroll) = (page, down),
+        Of::Tracker(name) => {
+            settings.page = Page::Tracking;
+            state.tracking.headset = HeadsetTracker::showing(headset_tracker(name));
+        }
         Of::App(key) => (settings.page, state.apps.open) = (Page::Apps, Some(key.to_owned())),
+        Of::Search(query, _) => settings.search = query.to_owned(),
         Of::Window(_) | Of::Tall(_) => {}
     }
     let mut painter = Painter::new(gpu).unwrap();
@@ -161,7 +172,14 @@ fn picture(gpu: &Gpu, prefs: &mut Prefs, model: &Model, of: Of<'_>, file: &Path)
                 };
                 match of {
                     Of::Window(show) | Of::Tall(show) => show(ui, &mut page),
-                    Of::Page(..) | Of::App(_) => settings.show(ui, &mut page),
+                    Of::Page(..) | Of::Tracker(_) | Of::App(_) => settings.show(ui, &mut page),
+                    Of::Search(query, open) => {
+                        // Its mark is still there at the end.
+                        if open && pass == 50 {
+                            settings.open(crate::pages::find::found(query)[0], &mut page);
+                        }
+                        settings.show(ui, &mut page);
+                    }
                 }
             });
         });
@@ -231,6 +249,20 @@ fn page_pictures() {
     save(&mut prefs, Of::App("steam.app.2"), "app-advanced-no-art");
 }
 
+/// The tracker on the headset in every state.
+#[test]
+#[ignore = "only makes pictures"]
+fn headset_tracker_pictures() {
+    let folder = PathBuf::from(std::env::var_os("OVX_PAGE_PICTURES").expect("OVX_PAGE_PICTURES names a folder"));
+    let gpu = Gpu::new(Adapter::Software).unwrap();
+    let mut model = Model::default();
+    (model.conn, model.config) = (Conn::Connected, Some(Default::default()));
+    let mut prefs = Prefs { advanced: true, ..Prefs::default() };
+    for (name, _) in headset_trackers() {
+        picture(&gpu, &mut prefs, &model, Of::Tracker(name), &folder.join(format!("pc-headset-tracker-{name}.png")));
+    }
+}
+
 /// The refresh rates of a headset with several, and of one with a single one.
 #[test]
 #[ignore = "only makes pictures"]
@@ -249,6 +281,29 @@ fn refresh_rate_pictures() {
     }
 }
 
+/// Motion smoothing, for all applications and for one, and the light on device
+/// models.
+#[test]
+#[ignore = "only makes pictures"]
+fn smoothing_pictures() {
+    use openvrx_config::MotionSmoothing;
+    let folder = PathBuf::from(std::env::var_os("OVX_PAGE_PICTURES").expect("OVX_PAGE_PICTURES names a folder"));
+    let gpu = Gpu::new(Adapter::Software).unwrap();
+    let mut model = Model::default();
+    let mut config = openvrx_config::RuntimeConfig::default();
+    config.compositor.set_smoothing(MotionSmoothing::WhenLate);
+    config.applications.entry("steam.app.1".into()).or_default().set_smoothing(Some(MotionSmoothing::HalfRate));
+    (model.conn, model.config) = (Conn::Connected, Some(config));
+    model.live.applications = Some(Ok(vec![entry(1, "Sample game", None)]));
+    let mut prefs = Prefs::default();
+    prefs.advanced = true;
+    for (n, down) in [0.0, 450.0, 900.0].into_iter().enumerate() {
+        picture(&gpu, &mut prefs, &model, Of::Page(Page::Video, down), &folder.join(format!("pc-smoothing-{n}.png")));
+    }
+    picture(&gpu, &mut prefs, &model, Of::App("steam.app.1"), &folder.join("pc-smoothing-app.png"));
+    picture(&gpu, &mut prefs, &model, Of::Tall(crate::pages::personalize::device_models::show), &folder.join("pc-reflections.png"));
+}
+
 /// The Games page while one game waits for the one before it.
 #[test]
 #[ignore = "only makes pictures"]
@@ -262,6 +317,64 @@ fn waiting_game_picture() {
     model.live.applications = Some(Ok(vec![entry(1, "Sample game", None), entry(2, "Clay", None)]));
     model.live.waiting = Some(WaitingStart { key: "steam.app.2".into(), name: "Clay".into(), closing: "Sample game".into(), step: ClosingStep::Asked });
     picture(&gpu, &mut Prefs::default(), &model, Of::Page(Page::Apps, 0.0), &folder.join("pc-waiting-game.png"));
+}
+
+/// The report window with a report made from the logs in `OPENVRX_HOME`, a
+/// driver that needs a restart, and the Developer page.
+#[test]
+#[ignore = "only makes pictures"]
+fn report_and_driver_pictures() {
+    use openvrx_ipc::protocol::{NativeDriverSummary, RuntimeInfo};
+
+    let folder = PathBuf::from(std::env::var_os("OVX_PAGE_PICTURES").expect("OVX_PAGE_PICTURES names a folder"));
+    let home = PathBuf::from(std::env::var_os("OPENVRX_HOME").expect("OPENVRX_HOME names a folder with copied logs"));
+    let names = openvrx_diagnostics::clean::Names::of_this_pc();
+    openvrx_diagnostics::bundle::write_bundle(&home, &names, "The app isn't connected to a runtime.").unwrap();
+    let show = |ui: &mut egui::Ui, ctx: &mut PageCtx<'_>| {
+        // Reading the file takes one frame, and this window lives as long.
+        crate::windows::report::ReportWindow::default().show(ui, ctx.model, ctx.now, ctx.actions);
+    };
+    let driver = |name: &str, again: bool| NativeDriverSummary {
+        name: name.into(),
+        selected: true,
+        loaded: !again,
+        needs_restart: again,
+        error: again.then(|| "Something still uses this driver's library, so it can't start again before OpenVRX does.".into()),
+        ..Default::default()
+    };
+    let mut model = Model::default();
+    (model.conn, model.config) = (Conn::Connected, Some(Default::default()));
+    model.info = Some(RuntimeInfo { native_drivers: vec![driver("lighthouse", true), driver("sample", false)], ..Default::default() });
+    let gpu = Gpu::new(Adapter::Software).unwrap();
+    let mut prefs = Prefs { advanced: true, ..Default::default() };
+    for (of, name) in [(Of::Window(show), "report"), (Of::Page(Page::Drivers, 0.0), "drivers"), (Of::Page(Page::Developer, 0.0), "developer")] {
+        picture(&gpu, &mut prefs, &model, of, &folder.join(format!("pc-{name}.png")));
+    }
+}
+
+/// Games with a picture of the user's: the page of one, and the library.
+#[test]
+#[ignore = "only makes pictures"]
+fn own_game_pictures() {
+    let folder = PathBuf::from(std::env::var_os("OVX_PAGE_PICTURES").expect("OVX_PAGE_PICTURES names a folder"));
+    let gpu = Gpu::new(Adapter::Software).unwrap();
+    let own = folder.join("own-cover.png");
+    image::RgbaImage::from_fn(1280, 720, |x, y| image::Rgba([(x / 6) as u8, 120, (y / 3) as u8, 255])).save(&own).unwrap();
+    let mut entry = entry(1, "Sample game", None);
+    let shown = Some(own.to_string_lossy().into_owned());
+    (entry.image, entry.hero, entry.poster) = (shown.clone(), shown.clone(), shown);
+    let added = ApplicationEntry { key: "clay.exe".into(), name: "Clay".into(), source: ApplicationSource::User, ..entry.clone() };
+    let mut config = openvrx_config::RuntimeConfig::default();
+    config.set_picture_of("steam.app.1", Some(own.clone()));
+    config.set_picture_of("clay.exe", Some(own));
+    let mut model = Model::default();
+    (model.conn, model.config) = (Conn::Connected, Some(config));
+    model.live.applications = Some(Ok(vec![entry, added]));
+    let mut prefs = Prefs::default();
+    let pages = [(Of::App("steam.app.1"), "steam"), (Of::App("clay.exe"), "added"), (Of::Page(Page::Apps, 0.0), "library")];
+    for (of, name) in pages {
+        picture(&gpu, &mut prefs, &model, of, &folder.join(format!("pc-own-picture-{name}.png")));
+    }
 }
 
 /// The lower part of the Startup page, with a runtime and without one.  Name
@@ -401,26 +514,84 @@ fn alvr_device_pictures() {
     }
 }
 
-/// What Personalize says about the device icons: the end of its section about
-/// the status window.
+/// The icons section of Personalize, with a picture of the user's for one
+/// kind of device, light and dark.
 #[test]
 #[ignore = "only makes pictures"]
 fn device_icon_settings_picture() {
+    use crate::pages::personalize::Section;
+    use openvrx_assets::tint::DeviceIcon;
+    use openvrx_assets::IconKind;
+
     let folder = PathBuf::from(std::env::var_os("OVX_PAGE_PICTURES").expect("OVX_PAGE_PICTURES names a folder"));
     let gpu = Gpu::new(Adapter::Software).unwrap();
     let show = |ui: &mut egui::Ui, ctx: &mut PageCtx<'_>| {
-        ctx.state.personalize.go(crate::pages::personalize::Section::StatusWindow);
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            crate::pages::personalize::show(ui, ctx);
-            ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
-        });
+        ctx.state.personalize.go(Section::Icons);
+        crate::pages::personalize::show(ui, ctx);
     };
-    let mut prefs = Prefs::default();
-    prefs.skin.icons.animation = crate::skin::IconAnimation::Bob;
-    picture(&gpu, &mut prefs, &Model::default(), Of::Window(show), &folder.join("pc-personalize-device-icons.png"));
-    let mut prefs = Prefs::default();
-    prefs.skin.icons.tint = crate::skin::IconTint::Gradient;
-    picture(&gpu, &mut prefs, &Model::default(), Of::Window(show), &folder.join("pc-personalize-device-icons-gradient.png"));
+    // A round face, as somebody might choose.
+    let side = 256_u32;
+    let pixel = |x: u32, y: u32| {
+        let (dx, dy) = (x as f32 - 128.0, y as f32 - 128.0);
+        let eye = (dx.abs() - 45.0).hypot(dy + 30.0) < 18.0;
+        let mouth = (dx.hypot(dy) - 70.0).abs() < 8.0 && dy > 20.0;
+        match dx.hypot(dy) {
+            _ if eye || mouth => [40, 40, 60, 255],
+            r if r < 120.0 => [250, 190, 60, 255],
+            _ => [0; 4],
+        }
+    };
+    let pixels = (0..side * side).flat_map(|i| pixel(i % side, i / side)).collect();
+    let own = folder.join("own-icon.png");
+    std::fs::write(&own, openvrx_assets::Rgba { width: side, height: side, pixels }.to_png().unwrap()).unwrap();
+    for mode in [openvrx_brand::color::Mode::Light, openvrx_brand::color::Mode::Dark] {
+        let mut prefs = Prefs::default();
+        prefs.set_look(openvrx_brand::look::Look { mode, ..Default::default() });
+        let icons = &mut prefs.skin.icons;
+        icons.kinds.insert(IconKind::Headset, DeviceIcon { picture: Some(own.clone()), scale: Some(1.4), ..Default::default() });
+        let red = openvrx_brand::gradient::Rgba8([200, 60, 90, 255]);
+        icons.kinds.insert(IconKind::Tracker, DeviceIcon { color: Some(red), ..Default::default() });
+        icons.kinds.insert(IconKind::BaseStation, DeviceIcon { scale: Some(0.6), ..Default::default() });
+        picture(&gpu, &mut prefs, &Model::default(), Of::Window(show), &folder.join(format!("pc-personalize-icons-{mode:?}.png")));
+    }
+}
+
+/// OpenVRX's own icons changed by the user: the group in Personalize, the
+/// sidebar, and the drawing of the dashboard.
+#[test]
+#[ignore = "only makes pictures"]
+fn own_icon_pictures() {
+    use openvrx_brand::color::{Mode, Rgb};
+    use openvrx_brand::own_icon::{IconPlace, OwnIcon, Shape};
+
+    let folder = PathBuf::from(std::env::var_os("OVX_PAGE_PICTURES").expect("OVX_PAGE_PICTURES names a folder"));
+    let gpu = Gpu::new(Adapter::Software).unwrap();
+    let mut model = Model::default();
+    (model.conn, model.config) = (Conn::Connected, Some(Default::default()));
+    let show = |ui: &mut egui::Ui, ctx: &mut PageCtx<'_>| {
+        ctx.state.personalize.search("buttons and pages");
+        crate::pages::personalize::show(ui, ctx);
+    };
+    let sky = |x: u32, y: u32| image::Rgb(if y > 90 + x / 6 { [60, 140, 80] } else { [250, 120 + y as u8, 90 + y as u8] });
+    let own = folder.join("own-photo.png");
+    image::RgbImage::from_fn(240, 180, sky).save(&own).unwrap();
+    let photo = |shape| OwnIcon { picture: Some(own.clone()), shape, ..OwnIcon::default() };
+    for (mode, name) in [(Mode::Light, "light"), (Mode::Dark, "dark")] {
+        let mut prefs = Prefs::default();
+        prefs.set_look(openvrx_brand::look::Look { mode, ..Default::default() });
+        let icons = &mut prefs.look.icons;
+        icons.set(IconPlace::DashLibrary, photo(Shape::Circle));
+        icons.set(IconPlace::DashRecenter, photo(Shape::Rounded));
+        icons.set(IconPlace::DashSettings, OwnIcon { color: Some(Rgb::hex(0xFFB020)), scale: 1.5, ..OwnIcon::default() });
+        icons.set(IconPlace::PageGeneral, OwnIcon { scale: 1.5, ..photo(Shape::Circle) });
+        icons.set(IconPlace::PageDashboard, photo(Shape::Rounded));
+        icons.set(IconPlace::PageRoom, OwnIcon { color: Some(Rgb::hex(0xE05080)), ..OwnIcon::default() });
+        picture(&gpu, &mut prefs, &model, Of::Tall(show), &folder.join(format!("pc-personalize-buttons-{name}.png")));
+        picture(&gpu, &mut prefs, &model, Of::Page(Page::Dashboard, 0.0), &folder.join(format!("pc-dashboard-own-icons-{name}.png")));
+        // Nothing there: OpenVRX's icon stays, and the group says why.
+        prefs.look.icons.set(IconPlace::DashLibrary, OwnIcon { picture: Some(folder.join("gone.png")), ..OwnIcon::default() });
+        picture(&gpu, &mut prefs, &model, Of::Tall(show), &folder.join(format!("pc-personalize-buttons-gone-{name}.png")));
+    }
 }
 
 /// About, what Personalize has about the surroundings, and the VR View
@@ -496,6 +667,39 @@ fn boundary_pictures() {
             config.boundary = openvrx_config::BoundaryConfig { style, floor_opacity: Some(0.5), ..Default::default() };
         }
         save(&model, true, &style.label().to_lowercase());
+    }
+}
+
+/// The search in the sidebar with a hit opened, and the guide and the Apps
+/// page with OpenVRX in SteamVR's place and without, light and dark.
+#[test]
+#[ignore = "only makes pictures"]
+fn search_and_games_pictures() {
+    use openvrx_brand::color::Mode;
+    use openvrx_core::device::DeviceClass;
+
+    let folder = PathBuf::from(std::env::var_os("OVX_PAGE_PICTURES").expect("OVX_PAGE_PICTURES names a folder"));
+    let gpu = Gpu::new(Adapter::Software).unwrap();
+    let mut model = Model::default();
+    (model.conn, model.config, model.room) = (Conn::Connected, Some(Default::default()), Some(Default::default()));
+    model.devices = vec![crate::model::test_device(0, DeviceClass::HeadMountedDisplay), crate::model::test_device(1, DeviceClass::Controller)];
+    model.live.applications = Some(Ok(vec![entry(1, "Sample game", None)]));
+    let guide = |ui: &mut egui::Ui, ctx: &mut PageCtx<'_>| {
+        crate::windows::guide::show(ui, ctx.model, ctx.config().as_ref(), ctx.prefs, ctx.view, ctx.now, ctx.actions);
+    };
+    for (mode, name) in [(Mode::Light, "light"), (Mode::Dark, "dark")] {
+        let mut prefs = Prefs::default();
+        prefs.choose_mode(mode);
+        for (query, open, file) in
+            [("", false, "none"), ("vibration", true, "hit"), ("boundary", false, "many"), ("smoothing", false, "advanced"), ("toaster", false, "nothing")]
+        {
+            picture(&gpu, &mut prefs, &model, Of::Search(query, open), &folder.join(format!("pc-search-{file}-{name}.png")));
+        }
+        for (act, state) in [(false, "off"), (true, "on")] {
+            model.config.iter_mut().for_each(|config| config.compat.act_as_steamvr = act);
+            picture(&gpu, &mut prefs, &model, Of::Tall(guide), &folder.join(format!("pc-guide-{state}-{name}.png")));
+            picture(&gpu, &mut prefs, &model, Of::Page(Page::Apps, 260.0), &folder.join(format!("pc-games-{state}-{name}.png")));
+        }
     }
 }
 

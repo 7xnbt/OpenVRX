@@ -14,6 +14,7 @@ use glam::{Quat, Vec2, Vec3};
 use openvrx_client::identity::AppIdentity;
 use openvrx_client::{ClientError, ConnectOptions, Overlay, RuntimeLink};
 use openvrx_compositor::api::CompositorApi;
+use openvrx_compositor::headless::Tickets;
 use openvrx_core::components::BoneTransform;
 use openvrx_core::device::Handedness;
 use openvrx_core::pose::{Pose, TrackingResult};
@@ -431,6 +432,15 @@ impl Host {
                 room.floor_height = Some(number("floor")? as f32);
                 room.seated_origin = Some(SeatedOrigin { position: Vec3::from_slice(&numbers("seat")?), yaw: number("seat_yaw")? as f32 });
                 test.set_room(room);
+            }
+            "tickets" => {
+                let tickets = match wish["how"].as_str() {
+                    Some("steady") => Tickets::Steady,
+                    Some("hurried") => Tickets::Hurried,
+                    Some("missing") => Tickets::Missing,
+                    how => return Err(format!("no tickets are like {how:?}")),
+                };
+                self.test()?.compositor.set_tickets(tickets);
             }
             "refresh_rate" => {
                 let refresh_hz = number("hz")? as f32;

@@ -6,6 +6,8 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use serde::{Deserialize, Serialize};
+
 use crate::keyvalues::Node;
 
 /// Names of the pictures, best first.  Lists show pictures that are wider
@@ -21,7 +23,7 @@ const NAMED: [(&str, &[&str]); 3] = [
 
 /// The large pictures of an app, for a page of its own: the wide one Steam
 /// shows at the top of its page, and the logo that is laid over it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Artwork {
     /// `library_hero.jpg`: wide (about 3:1), with room for the logo.
     pub hero: Option<PathBuf>,

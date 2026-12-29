@@ -5,6 +5,7 @@ mod binding_editor;
 mod bindings;
 mod library;
 mod limits;
+mod picture;
 mod steamvr;
 
 use std::path::PathBuf;
@@ -14,6 +15,7 @@ use egui::{vec2, Align, Layout, RichText, Sense, Ui};
 use openvrx_brand::theme::{font, palette, Tone};
 use openvrx_brand::widgets::{self, Btn};
 use openvrx_brand::{icons, metrics};
+use openvrx_config::compat::CompatConfig;
 use openvrx_config::{ApplicationProfile, RuntimeConfig};
 use openvrx_ipc::session::{AppApi, AppKind};
 use openvrx_ipc::shared::SessionState;
@@ -36,6 +38,8 @@ pub struct State {
     adding: Option<Receiver<Option<PathBuf>>>,
     /// The controller bindings of the application whose page is shown.
     bindings: bindings::State,
+    /// The picture that is being chosen for an application.
+    picture: picture::State,
 }
 
 /// The button in the page header.
@@ -57,6 +61,7 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     };
     add_chosen(ctx);
     let before = config.clone();
+    picture::advance(ui, ctx, &mut config);
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, metrics::gap(14.0));
         if let Some(key) = ctx.state.apps.open.clone() {
@@ -64,9 +69,16 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
         } else {
             running_card(ui, ctx, &mut config);
             library::card(ui, ctx);
+            // Up here while games may start without VR.
+            let elsewhere = Elsewhere::of(&before.compat);
+            if elsewhere == Elsewhere::NoVr {
+                games_card(ui, elsewhere, &mut config);
+            }
             profiles_card(ui, ctx, &mut config);
             import_card(ui, ctx, &mut config);
-            games_card(ui);
+            if elsewhere != Elsewhere::NoVr {
+                games_card(ui, elsewhere, &mut config);
+            }
         }
     });
     if config != before {
@@ -295,6 +307,9 @@ fn one_application(ui: &mut Ui, ctx: &mut PageCtx<'_>, config: &mut RuntimeConfi
                 }
             });
         }
+        if let Some(entry) = entry {
+            picture::buttons(ui, &mut ctx.state.apps.picture, config, entry);
+        }
         // What only matters when something goes wrong.
         if ctx.prefs.advanced {
             ui.add(egui::Label::new(RichText::new(key).font(font::mono(12.0)).color(p.text_faint)).truncate());
@@ -304,7 +319,7 @@ fn one_application(ui: &mut Ui, ctx: &mut PageCtx<'_>, config: &mut RuntimeConfi
         }
     });
     widgets::card(ui, |ui| {
-        let own = config.applications.contains_key(key);
+        let own = config.applications.get(key).is_some_and(ApplicationProfile::has_settings);
         widgets::card_header(
             ui,
             icons::SLIDERS,
@@ -312,7 +327,7 @@ fn one_application(ui: &mut Ui, ctx: &mut PageCtx<'_>, config: &mut RuntimeConfi
             Some("What is switched on here replaces the settings of the Video page"),
             |ui| {
                 if own && ui.add(Btn::ghost("Remove all").icon(icons::TRASH).small()).clicked() {
-                    config.applications.remove(key);
+                    config.remove_settings_of(key);
                 }
             },
         );
@@ -343,11 +358,13 @@ fn profiles_card(ui: &mut Ui, ctx: &mut PageCtx<'_>, config: &mut RuntimeConfig)
         let detail = "Resolution, frame rate, field of view and world scale";
         widgets::card_header(ui, icons::SLIDERS, "Applications with their own settings", Some(detail), |_| {});
         ui.add_space(2.0);
-        if config.applications.is_empty() {
+        // One that only has a picture of the user's has no settings.
+        let own: Vec<_> = config.applications.iter().filter(|(_, profile)| profile.has_settings()).collect();
+        if own.is_empty() {
             ui.label(RichText::new("None yet. Choose an application above, or type its key here.").color(p.text_dim));
         }
         let mut remove = None;
-        for (key, profile) in &config.applications {
+        for (key, profile) in own {
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if widgets::icon_button(ui, icons::TRASH, "Remove its settings").clicked() {
@@ -371,7 +388,7 @@ fn profiles_card(ui: &mut Ui, ctx: &mut PageCtx<'_>, config: &mut RuntimeConfig)
             });
         }
         if let Some(key) = remove {
-            config.applications.remove(&key);
+            config.remove_settings_of(&key);
         }
         ui.add_space(2.0);
         ui.horizontal(|ui| {
@@ -444,18 +461,63 @@ fn import(hz: f32, config: &mut RuntimeConfig) -> Result<Vec<String>, String> {
 // ---------------------------------------------------------------------------
 // How games get here
 
-fn games_card(ui: &mut Ui) {
+/// What a game uses that is started from Steam or a shortcut, not in the
+/// library, while OpenVRX is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Elsewhere {
+    OpenVrx,
+    /// SteamVR can't start, and OpenVRX doesn't stand in for it.
+    NoVr,
+    SteamVr,
+}
+
+impl Elsewhere {
+    pub fn of(compat: &CompatConfig) -> Elsewhere {
+        match (compat.act_as_steamvr, compat.keep_steamvr_from_starting) {
+            (true, _) => Elsewhere::OpenVrx,
+            (false, true) => Elsewhere::NoVr,
+            (false, false) => Elsewhere::SteamVr,
+        }
+    }
+
+    /// The same for the user.
+    pub fn text(self) -> &'static str {
+        match self {
+            Elsewhere::OpenVrx => "Games started from Steam or a shortcut use OpenVRX while it is open.",
+            Elsewhere::NoVr => {
+                "Games started from Steam or a shortcut have no VR at the moment: OpenVRX keeps SteamVR from starting and doesn't stand in for it."
+            }
+            Elsewhere::SteamVr => "Games started from Steam or a shortcut use SteamVR.",
+        }
+    }
+}
+
+/// What the switch that changes it does.
+pub const ACT_AS_STEAMVR: &str =
+    "OpenVRX can act as SteamVR while it is open. What was set before comes back when it closes.";
+
+fn games_card(ui: &mut Ui, elsewhere: Elsewhere, config: &mut RuntimeConfig) {
     let p = palette();
+    let dim = |ui: &mut Ui, text: &str| ui.label(RichText::new(text).color(p.text_dim));
     widgets::card(ui, |ui| {
-        widgets::card_header(ui, icons::STACK, "OpenVR and OpenXR", Some("How games reach OpenVRX"), |_| {});
+        widgets::card_header(ui, icons::STACK, "Games started elsewhere", Some("From Steam or a shortcut, not in the library"), |_| {});
         ui.add_space(2.0);
-        ui.label(
-            RichText::new(
-                "Games started here use OpenVRX. Games started elsewhere use the VR runtime that is this PC's default, \
-                 which OpenVRX never changes by itself. Compatibility is early: programs written for OpenVR and OpenXR run, \
-                 but many games haven't been tried.",
-            )
-            .color(p.text_dim),
+        if elsewhere == Elsewhere::NoVr {
+            widgets::callout(ui, icons::WARNING, Tone::Warn, elsewhere.text());
+        } else {
+            dim(ui, elsewhere.text());
+        }
+        if elsewhere != Elsewhere::OpenVrx {
+            dim(ui, ACT_AS_STEAMVR);
+            if ui.add(Btn::secondary("Act as SteamVR").icon(icons::VIRTUAL_REALITY).small()).clicked() {
+                config.compat.act_as_steamvr = true;
+            }
+            ui.add_space(2.0);
+        }
+        dim(
+            ui,
+            "Games made for OpenXR use the PC's OpenXR runtime, which is set under Startup / Shutdown. \
+             Compatibility is early: many games haven't been tried.",
         );
     });
 }
@@ -463,6 +525,16 @@ fn games_card(ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_games_from_steam_use_goes_by_the_settings() {
+        let of = |act_as_steamvr, keep_steamvr_from_starting| {
+            Elsewhere::of(&CompatConfig { act_as_steamvr, keep_steamvr_from_starting, ..CompatConfig::default() })
+        };
+        assert_eq!(Elsewhere::of(&CompatConfig::default()), Elsewhere::NoVr, "as installed");
+        assert_eq!((of(true, true), of(true, false)), (Elsewhere::OpenVrx, Elsewhere::OpenVrx));
+        assert_eq!((of(false, true), of(false, false)), (Elsewhere::NoVr, Elsewhere::SteamVr));
+    }
 
     #[test]
     fn a_session_is_described_by_what_is_known_about_it() {

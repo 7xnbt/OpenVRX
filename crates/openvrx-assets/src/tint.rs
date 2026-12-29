@@ -7,8 +7,10 @@
 //! and the dashboard in the headset does.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::RangeInclusive;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use egui::{Color32, ColorImage};
@@ -17,7 +19,8 @@ use openvrx_brand::gradient::{Gradient, Rgba8};
 use openvrx_brand::theme::{c, mix, rgb, Palette};
 use serde::{Deserialize, Serialize};
 
-use crate::{IconState, Rgba};
+use crate::own_picture::{OwnPicture, Shape};
+use crate::{IconKind, IconRequest, IconState, Rgba};
 
 /// How often a second moving colors are drawn again.
 const MOVING_FPS: f64 = 30.0;
@@ -70,6 +73,80 @@ pub struct IconSkin {
     pub animation_strength: f32,
     /// One after another across the row, instead of all at once.
     pub animation_wave: bool,
+    /// What the icons of one kind of device have for themselves.  The keys
+    /// are those of [`IconKind::custom`].
+    pub kinds: BTreeMap<IconKind, DeviceIcon>,
+    /// The same for single devices, by their serial number.  It counts more
+    /// than their kind's, and is never part of a theme.
+    pub devices: BTreeMap<String, DeviceIcon>,
+}
+
+/// What one icon has for itself.  What isn't set is as for all the others.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DeviceIcon {
+    /// A picture in place of the driver's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture: Option<PathBuf>,
+    /// How the picture is cut.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shape: Option<Shape>,
+    /// The picture is recolored like the drivers' icons, instead of keeping
+    /// its own colors.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recolor: Option<bool>,
+    /// The icon's color.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<Rgba8>,
+    /// Its size in the status window, as a part of the others'.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f32>,
+    /// How it moves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub animation: Option<IconAnimation>,
+}
+
+impl DeviceIcon {
+    /// What [`Self::scale`] can be.
+    pub const SCALE: RangeInclusive<f32> = 0.5..=2.0;
+
+    /// Whether it is as all the others.
+    pub fn is_empty(&self) -> bool {
+        *self == DeviceIcon::default()
+    }
+
+    /// This one, with what it leaves open from `below`.
+    fn over(self, below: &DeviceIcon) -> DeviceIcon {
+        DeviceIcon {
+            // The cut and the coloring belong to the picture they were
+            // chosen for.
+            shape: self.shape.or(below.shape.filter(|_| self.picture.is_none())),
+            recolor: self.recolor.or(below.recolor.filter(|_| self.picture.is_none())),
+            picture: self.picture.or_else(|| below.picture.clone()),
+            color: self.color.or(below.color),
+            scale: self.scale.or(below.scale),
+            animation: self.animation.or(below.animation),
+        }
+    }
+
+    /// Its size, 1 is as large as the others.
+    pub fn scale(&self) -> f32 {
+        let scale = self.scale.filter(|scale| scale.is_finite()).unwrap_or(1.0);
+        scale.clamp(*Self::SCALE.start(), *Self::SCALE.end())
+    }
+
+    /// What makes the painted icon another one than that of a device with the
+    /// same picture or driver.
+    pub fn paint_key(&self) -> (Option<Rgba8>, bool) {
+        (self.color, self.recolor == Some(true))
+    }
+
+    /// What is asked of the library: the picture, if there is one, before
+    /// the driver's icon.
+    pub fn request(&self, request: IconRequest) -> IconRequest {
+        let shape = self.shape.unwrap_or_default();
+        IconRequest { own: self.picture.clone().map(|path| OwnPicture { path, shape }), ..request }
+    }
 }
 
 /// How the device icons move.
@@ -90,6 +167,9 @@ pub enum IconAnimation {
 }
 
 impl IconAnimation {
+    pub const ALL: [IconAnimation; 5] =
+        [IconAnimation::Still, IconAnimation::Breathe, IconAnimation::Pulse, IconAnimation::Bob, IconAnimation::Sway];
+
     /// Name for people.
     pub const fn label(self) -> &'static str {
         match self {
@@ -129,9 +209,29 @@ impl IconSkin {
     /// What [`Self::animation_speed`] can be.
     pub const ANIMATION_SPEED: RangeInclusive<f32> = 0.25..=3.0;
 
-    /// Whether the icons of connected devices move at all.
-    pub fn moves(&self) -> bool {
-        self.animation != IconAnimation::Still && self.strength() > 0.0
+    /// What the icon of a device has for itself: the device's own settings
+    /// before those of its kind.
+    pub fn own(&self, kind: IconKind, serial: &str) -> DeviceIcon {
+        let one = self.devices.get(serial).cloned().unwrap_or_default();
+        match self.kinds.get(&kind.custom()) {
+            Some(kind) => one.over(kind),
+            None => one,
+        }
+    }
+
+    /// Bring what single icons have into range, and forget those that have
+    /// nothing for themselves.
+    pub fn tidy(&mut self) {
+        for icon in self.kinds.values_mut().chain(self.devices.values_mut()) {
+            icon.scale = icon.scale.map(|_| icon.scale()).filter(|scale| *scale != 1.0);
+        }
+        self.kinds.retain(|_, icon| !icon.is_empty());
+        self.devices.retain(|serial, icon| !serial.is_empty() && !icon.is_empty());
+    }
+
+    /// Whether an icon that moves like this really does.
+    pub fn moves(&self, animation: IconAnimation) -> bool {
+        animation != IconAnimation::Still && self.strength() > 0.0
     }
 
     /// [`Self::animation_strength`] within its limits.
@@ -146,6 +246,11 @@ impl IconSkin {
     /// The movement of the icon in place `slot` of the row (0 for the first)
     /// at the time `now` in seconds.
     pub fn motion(&self, now: f64, slot: f32) -> IconMotion {
+        self.motion_of(self.animation, now, slot)
+    }
+
+    /// The same for an icon that moves in its own way.
+    pub fn motion_of(&self, animation: IconAnimation, now: f64, slot: f32) -> IconMotion {
         let strength = self.strength();
         let speed = if self.animation_speed.is_finite() {
             self.animation_speed
@@ -165,7 +270,7 @@ impl IconSkin {
         // 0 at rest, 1 at the far end, and smooth at both.
         let swing = 0.5 - 0.5 * phase.cos();
         let mut motion = IconMotion::STILL;
-        match self.animation {
+        match animation {
             IconAnimation::Still => {}
             IconAnimation::Breathe => motion.alpha = 1.0 - 0.6 * strength * swing,
             IconAnimation::Pulse => motion.scale = 1.0 + 0.16 * strength * swing,
@@ -195,6 +300,8 @@ impl Default for IconSkin {
             animation_speed: 1.0,
             animation_strength: 0.5,
             animation_wave: true,
+            kinds: BTreeMap::new(),
+            devices: BTreeMap::new(),
         }
     }
 }
@@ -268,6 +375,8 @@ pub struct IconColors<'a> {
     /// The colors of warnings and of errors.
     warn: Color32,
     bad: Color32,
+    /// The colors of single icons are changed for this ground.
+    adapted: bool,
     /// Whether the gradient flows.
     flows: bool,
     /// Colors along the gradient, when the icons have one.
@@ -284,6 +393,11 @@ pub struct Tint<'a> {
 }
 
 impl<'a> IconColors<'a> {
+    /// What the user chose, and these colors come from.
+    pub fn skin(&self) -> &IconSkin {
+        &self.skin
+    }
+
     /// The colors as the user chose them, for the ground they were chosen
     /// for: the status window's.  `now` is in seconds, for colors that move;
     /// without it they stand still.
@@ -321,6 +435,7 @@ impl<'a> IconColors<'a> {
         ] {
             *color = ground.seen(Rgba8::rgb(rgb(*color))).color32();
         }
+        colors.adapted = true;
         colors.off_always = contrast_ratio(OFF_AS_DRAWN, rgb(ground.back)) < SEEN;
         colors
     }
@@ -356,6 +471,7 @@ impl<'a> IconColors<'a> {
             theme,
             off,
             off_always: false,
+            adapted: false,
             warn: palette.warn,
             bad: palette.bad,
             flows,
@@ -372,8 +488,15 @@ impl<'a> IconColors<'a> {
     /// drew it.  `role` is the color of the device's role.  Warnings, errors
     /// and "off" keep their own colors.
     pub fn tint(&self, state: IconState, role: Color32) -> Option<Tint<'_>> {
+        self.tint_with(state, role, None)
+    }
+
+    /// The same for an icon with a color of its own.
+    fn tint_with(&self, state: IconState, role: Color32, own: Option<Rgba8>) -> Option<Tint<'_>> {
         let one = |color: Color32| Cow::Owned(vec![color]);
+        let own = own.map(|color| if self.adapted { self.ground.seen(color) } else { color });
         let base = match self.skin.tint {
+            _ if own.is_some() => one(own.map_or(role, Rgba8::color32)),
             IconTint::Original if state == IconState::Off && self.off_always => one(self.off),
             IconTint::Original => return None,
             IconTint::Gradient => Cow::Borrowed(self.ramp.as_slice()),
@@ -402,16 +525,73 @@ impl<'a> IconColors<'a> {
         })
     }
 
+    /// How an icon in `state` is painted that has these settings for itself.
+    /// `picture` says that it is the user's picture, and not the driver's
+    /// icon in its place.
+    pub fn coat(&self, state: IconState, role: Color32, own: &DeviceIcon, picture: bool) -> Coat<'_> {
+        if picture && !own.recolor.unwrap_or(false) {
+            let dot = match state {
+                IconState::ReadyAlert | IconState::SearchingAlert | IconState::ReadyLow | IconState::StandbyAlert => Some(self.warn),
+                IconState::NotReady => Some(self.bad),
+                IconState::Off | IconState::Standby | IconState::Searching | IconState::Ready => None,
+            };
+            let faded = matches!(state, IconState::Off | IconState::Standby | IconState::StandbyAlert);
+            return Coat::Picture { gray: state == IconState::Off, faded, dot, back: self.ground.back };
+        }
+        self.tint_with(state, role, own.color).map_or(Coat::Drawn, Coat::Tint)
+    }
+
     /// The color of a glyph that stands in for a device's icon: the icon's,
     /// or the middle of its gradient; the role's where icons keep the colors
     /// of their drivers.
-    pub fn glyph(&self, state: IconState, role: Color32) -> Color32 {
-        if self.skin.tint == IconTint::Original {
+    pub fn glyph(&self, state: IconState, role: Color32, own: &DeviceIcon) -> Color32 {
+        if self.skin.tint == IconTint::Original && own.color.is_none() {
             return role;
         }
-        let tint = self.tint(state, role);
+        let tint = self.tint_with(state, role, own.color);
         tint.and_then(|tint| tint.colors.get(tint.colors.len() / 2).copied())
             .unwrap_or(role)
+    }
+}
+
+/// How an icon is painted.
+#[derive(Debug)]
+pub enum Coat<'a> {
+    /// As its driver drew it.
+    Drawn,
+    /// In other colors.
+    Tint(Tint<'a>),
+    /// A picture of the user's in its own colors.  It has no color that could
+    /// change with the device's state, so it shows the state in other ways.
+    Picture {
+        /// Without its colors: the device is off.
+        gray: bool,
+        /// Half transparent: the device isn't used.
+        faded: bool,
+        /// A dot in a corner: a warning or an error.
+        dot: Option<Color32>,
+        /// What is around the dot, so that it stands out.
+        back: Color32,
+    },
+}
+
+impl Coat<'_> {
+    /// Tells coats apart: an icon in the same one needs no painting.
+    pub fn key(&self) -> u64 {
+        match self {
+            Coat::Drawn => 0,
+            Coat::Tint(tint) => tint.key(),
+            Coat::Picture { gray, faded, dot, back } => {
+                let mut hasher = DefaultHasher::new();
+                (gray, faded, dot, dot.map(|_| back)).hash(&mut hasher);
+                hasher.finish()
+            }
+        }
+    }
+
+    /// Whether it is another one soon: a gradient that moves.
+    pub fn is_moving(&self) -> bool {
+        matches!(self, Coat::Tint(tint) if tint.is_moving())
     }
 }
 
@@ -530,6 +710,27 @@ fn recolor(shades: &[Shade], size: [usize; 2], tint: &Tint<'_>) -> ColorImage {
     ColorImage { size, pixels }
 }
 
+/// Put a dot into the lower right corner of an icon, with a ring of the
+/// color behind the icon around it.
+fn mark(image: &mut ColorImage, color: Color32, back: Color32) {
+    let [width, height] = image.size;
+    let radius = (width.min(height) as f32 * 0.17).max(2.0);
+    let ring = radius * 1.4;
+    let (x0, y0) = (width as f32 - ring, height as f32 - ring);
+    for (i, pixel) in image.pixels.iter_mut().enumerate() {
+        let (x, y) = ((i % width) as f32 + 0.5, (i / width) as f32 + 0.5);
+        let distance = (x - x0).hypot(y - y0);
+        for (radius, color) in [(ring, back), (radius, color)] {
+            let cover = (radius - distance + 0.5).clamp(0.0, 1.0);
+            if cover > 0.0 {
+                // Both are premultiplied.
+                let under = pixel.gamma_multiply(1.0 - cover);
+                *pixel = under + color.gamma_multiply(cover);
+            }
+        }
+    }
+}
+
 /// An icon that can be painted in other colors.
 pub struct IconArt {
     drawn: ColorImage,
@@ -549,6 +750,29 @@ impl IconArt {
     /// Width and height in pixels.
     pub fn size(&self) -> [usize; 2] {
         self.drawn.size
+    }
+
+    /// With this coat.
+    pub fn coated(&self, coat: &Coat<'_>) -> ColorImage {
+        match coat {
+            Coat::Drawn => self.drawn.clone(),
+            Coat::Tint(tint) => self.painted(Some(tint)),
+            Coat::Picture { gray, faded, dot, back } => {
+                let mut image = self.drawn.clone();
+                if *gray || *faded {
+                    for pixel in &mut image.pixels {
+                        let [r, g, b, a] = pixel.to_srgba_unmultiplied();
+                        let level = |r: u8, g: u8, b: u8| ((u32::from(r) * 54 + u32::from(g) * 183 + u32::from(b) * 19) / 256) as u8;
+                        let [r, g, b] = if *gray { [level(r, g, b); 3] } else { [r, g, b] };
+                        *pixel = Color32::from_rgba_unmultiplied(r, g, b, if *faded { a / 2 } else { a });
+                    }
+                }
+                if let Some(color) = dot {
+                    mark(&mut image, *color, *back);
+                }
+                image
+            }
+        }
     }
 
     /// In the colors of `tint`; without one, as the driver drew it.
@@ -607,7 +831,7 @@ mod tests {
             animation_strength: 0.0,
             ..bob.clone()
         };
-        assert!(bob.moves() && !still.moves() && !weak.moves());
+        assert!(bob.moves(bob.animation) && !still.moves(still.animation) && !weak.moves(weak.animation));
         assert_eq!(weak.motion(1.0, 0.0), IconMotion::STILL);
         let wild = IconSkin {
             animation: IconAnimation::Pulse,
@@ -731,7 +955,7 @@ mod tests {
             IconColors::adapted(&palette, &skin, white(), None),
         ] {
             assert!(colors.tint(IconState::Ready, palette.hmd).is_none());
-            assert_eq!(colors.glyph(IconState::Ready, palette.hmd), palette.hmd);
+            assert_eq!(colors.glyph(IconState::Ready, palette.hmd, &DeviceIcon::default()), palette.hmd);
         }
         let theme = IconSkin {
             tint: IconTint::Theme,
@@ -747,7 +971,7 @@ mod tests {
             [c(palette.swatches.slate)]
         );
         assert_eq!(
-            colors.glyph(IconState::Ready, palette.hmd),
+            colors.glyph(IconState::Ready, palette.hmd, &DeviceIcon::default()),
             c(palette.swatches.slate)
         );
     }
@@ -906,5 +1130,70 @@ mod tests {
             key(&turned, IconState::Off),
             "one color has no direction"
         );
+    }
+
+    #[test]
+    fn a_devices_own_icon_counts_more_than_its_kinds() {
+        let mut skin = IconSkin::default();
+        let kind = DeviceIcon {
+            picture: Some("C:/a.png".into()),
+            shape: Some(Shape::Circle),
+            recolor: Some(true),
+            scale: Some(9.0),
+            ..Default::default()
+        };
+        skin.kinds.insert(IconKind::BaseStation, kind.clone());
+        skin.devices.insert("LHB-00000001".into(), DeviceIcon { picture: Some("C:/b.png".into()), ..Default::default() });
+        skin.devices.insert("LHB-00000002".into(), DeviceIcon { color: Some(Rgba8([1, 2, 3, 255])), ..Default::default() });
+        let own = |serial| skin.own(IconKind::BaseStation2, serial);
+        assert_eq!(own("LHB-00000003"), kind, "both generations of base stations are one kind");
+        let other = own("LHB-00000001");
+        assert_eq!((other.picture, other.shape, other.recolor), (Some("C:/b.png".into()), None, None), "the cut belongs to the other picture");
+        let colored = own("LHB-00000002");
+        assert_eq!((colored.picture.clone(), colored.color), (kind.picture.clone(), Some(Rgba8([1, 2, 3, 255]))));
+        assert_eq!(colored.scale(), 2.0);
+
+        skin.kinds.insert(IconKind::Tracker, DeviceIcon { scale: Some(f32::NAN), ..Default::default() });
+        skin.tidy();
+        assert_eq!(skin.kinds.keys().collect::<Vec<_>>(), [&IconKind::BaseStation]);
+        assert_eq!(skin.kinds[&IconKind::BaseStation].scale, Some(2.0));
+    }
+
+    #[test]
+    fn single_icons_survive_being_written_and_read() {
+        let mut skin = IconSkin::default();
+        let icon = DeviceIcon { picture: Some("C:/own icons/ä.png".into()), animation: Some(IconAnimation::Bob), ..Default::default() };
+        skin.kinds.insert(IconKind::LeftController, icon.clone());
+        skin.devices.insert("LHR-00000001".into(), DeviceIcon { shape: Some(Shape::Rounded), ..icon });
+        let text = toml::to_string_pretty(&skin).unwrap();
+        assert_eq!(toml::from_str::<IconSkin>(&text).unwrap(), skin, "{text}");
+        assert!(!toml::to_string_pretty(&IconSkin::default()).unwrap().contains("picture"));
+    }
+
+    #[test]
+    fn a_picture_keeps_its_colors_and_shows_the_state_in_other_ways() {
+        let palette = Palette::default();
+        let skin = IconSkin { tint: IconTint::Theme, ..IconSkin::default() };
+        let colors = IconColors::new(&palette, &skin, Ground::of(Color32::WHITE), None);
+        let own = DeviceIcon { picture: Some("C:/a.png".into()), ..Default::default() };
+        let art = IconArt::new(&Rgba { width: 20, height: 20, pixels: [200, 40, 90, 255].repeat(400) });
+        let shown = |state| art.coated(&colors.coat(state, palette.hmd, &own, true));
+        let (corner, middle) = (15 * 20 + 15, 5 * 20 + 5);
+        let on = shown(IconState::Ready);
+        assert!(on.pixels.iter().all(|pixel| *pixel == Color32::from_rgb(200, 40, 90)));
+        let off = shown(IconState::Off).pixels[middle].to_srgba_unmultiplied();
+        assert!(off[0].abs_diff(off[1]) <= 2 && off[1].abs_diff(off[2]) <= 2 && off[3] < 140, "{off:?}");
+        for (state, dot) in [(IconState::ReadyLow, palette.warn), (IconState::NotReady, palette.bad)] {
+            let image = shown(state);
+            assert_eq!((image.pixels[middle], image.pixels[corner]), (on.pixels[middle], dot), "{state:?}");
+        }
+        // Where the picture is gone, the driver's icon is colored as usual.
+        assert!(matches!(colors.coat(IconState::Ready, palette.hmd, &own, false), Coat::Tint(_)));
+        let recolored = DeviceIcon { recolor: Some(true), color: Some(Rgba8([9, 8, 7, 255])), ..own };
+        let coat = colors.coat(IconState::Ready, palette.hmd, &recolored, true);
+        assert_eq!(art.coated(&coat).pixels[middle], Color32::from_rgb(9, 8, 7));
+        let original = IconSkin { tint: IconTint::Original, ..skin.clone() };
+        let colors = IconColors::new(&palette, &original, Ground::of(Color32::WHITE), None);
+        assert!(matches!(colors.coat(IconState::Ready, palette.hmd, &DeviceIcon::default(), false), Coat::Drawn));
     }
 }

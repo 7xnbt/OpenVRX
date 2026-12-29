@@ -23,6 +23,7 @@
 //! * `devices` (feature `devices`) picks the icon of a device.
 //! * `tint` (feature `tint`) paints icons in the user's colors, for the
 //!   programs with a window.
+//! * [`own_picture`] keeps pictures of the user's that stand in for icons.
 //! * [`generic`] names SteamVR's generic models.
 //! * [`backgrounds`] lists SteamVR's backgrounds, the pictures around the
 //!   user while no application runs.
@@ -42,6 +43,7 @@ pub mod library;
 pub mod model;
 pub mod steamvr;
 pub mod model_file;
+pub mod own_picture;
 pub mod own_steamvr;
 pub mod pack;
 pub mod parts;

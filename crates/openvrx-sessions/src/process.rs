@@ -7,6 +7,7 @@ use std::io;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::PathBuf;
+use std::time::{Duration, SystemTime};
 
 use openvrx_ipc::session::RemoteHandle;
 use windows_sys::Win32::Foundation::{DuplicateHandle, BOOL, DUPLICATE_SAME_ACCESS, FILETIME, HANDLE, HWND, LPARAM, WAIT_TIMEOUT};
@@ -115,6 +116,14 @@ impl RunningProcess {
         // SAFETY: a valid handle, and four structures that outlive the call.
         let read = unsafe { GetProcessTimes(self.handle.as_raw_handle(), &mut created, &mut ended, &mut kernel, &mut user) };
         (read != 0).then(|| u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime))
+    }
+
+    /// How long ago it was started.
+    pub fn age(&self) -> Option<Duration> {
+        /// From 1601 to 1970, in the same units.
+        const UNIX: u64 = 116_444_736_000_000_000;
+        let since_1970 = Duration::from_nanos(self.started()?.checked_sub(UNIX)?.checked_mul(100)?);
+        SystemTime::UNIX_EPOCH.elapsed().ok()?.checked_sub(since_1970)
     }
 
     /// The windows that the user sees of it, also those that belong to

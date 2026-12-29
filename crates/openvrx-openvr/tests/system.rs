@@ -432,6 +432,26 @@ fn programs_are_told_to_quit_and_to_pause() {
 }
 
 #[test]
+fn a_game_may_leave_vr_while_it_loads_and_come_back() {
+    let library = Library::load();
+    let test = TestRuntime::start();
+    for visit in 1..=4 {
+        let game = library.start(SCENE).unwrap_or_else(|code| panic!("visit {visit}: error {code}"));
+        let (system, compositor) = (game.object(CURRENT), game.object("IVRCompositor_029"));
+        let mut pose = TrackedPose::NONE;
+        for _ in 0..3 {
+            assert_eq!(call!(compositor, WaitGetPoses(&mut pose, 1u32, std::ptr::null_mut::<TrackedPose>(), 0u32) -> i32), 0);
+        }
+        let quit = std::iter::from_fn(|| next_event(&system)).find(|event| event.kind == 700);
+        assert!(quit.is_none(), "visit {visit}: nobody asks it to quit");
+        assert_eq!(test.manager.sessions().len(), 1, "visit {visit}");
+        assert!(test.manager.closing_by_user().is_empty());
+        drop(game);
+        wait_until("the session is gone", || test.manager.sessions().is_empty());
+    }
+}
+
+#[test]
 fn files_and_versions_are_named() {
     let library = Library::load();
     let _test = TestRuntime::start();

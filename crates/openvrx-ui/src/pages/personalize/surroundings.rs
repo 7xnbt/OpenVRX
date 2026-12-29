@@ -13,7 +13,7 @@ use super::PageCtx;
 use crate::app::{AppAction, WindowKind};
 use crate::prefs::{EnvironmentPrefs, Prefs};
 use crate::render::{Renderer, Scene, SceneColors};
-use crate::windows::vrview::{area, objects, Orbit};
+use crate::windows::vrview::{area, objects, reflections, Orbit};
 
 /// Height of the picture.
 const HEIGHT: f32 = 220.0;
@@ -57,6 +57,7 @@ pub fn preview(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
             colors: SceneColors::of(&env, &ctx.prefs.look.swatches),
             area: area(ctx.model),
             objects: objects(ctx.model, None),
+            reflections: reflections(ctx.model),
             env,
         };
         ui.painter().add(Renderer::callback(ctx.renderer, rect, scene));

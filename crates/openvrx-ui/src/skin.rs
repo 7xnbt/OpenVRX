@@ -167,6 +167,7 @@ impl Skin {
         self.logo.visor.sanitize();
         self.logo.gear.sanitize();
         self.icons.gradient.sanitize();
+        self.icons.tidy();
         let [x, y] = &mut self.background.center;
         for (value, range, stock) in [
             (&mut self.corner_radius, 0.0..=40.0, Self::CORNER_RADIUS),
