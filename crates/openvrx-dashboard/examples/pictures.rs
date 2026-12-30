@@ -2,8 +2,11 @@
 //! dashboard as the user sees it:
 //!
 //! ```text
-//! cargo run -p openvrx-dashboard --example pictures -- <folder> [part of a name]
+//! cargo run -p openvrx-dashboard --example pictures -- <folder> [part of a name, or =name]
 //! ```
+//!
+//! With `OVX_README_ART` naming a folder of covers they show the library of the
+//! README's pictures instead, see `pictures/readme.rs`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -26,6 +29,9 @@ use openvrx_dashboard::state::{DesktopView, Floor, IpdView, LibraryOrder, Page, 
 use openvrx_ipc::headset_tracker::sample::headset_tracker;
 use openvrx_ipc::shared::Placement;
 use openvrx_room_setup::{CalibrationQuality, HeadsetTracking, Lying, Method, SetupPlace, SpaceKind, Stage, Wizard};
+
+#[path = "pictures/readme.rs"]
+mod readme;
 
 type Failed = Box<dyn std::error::Error>;
 
@@ -536,6 +542,14 @@ impl Image {
     }
 }
 
+/// What the pictures show before a shot changes something.
+fn sample_state(ctx: &egui::Context) -> Result<State, Failed> {
+    match std::env::var_os("OVX_README_ART") {
+        Some(covers) => readme::state(ctx, Path::new(&covers)),
+        None => Ok(sample::state(ctx)),
+    }
+}
+
 /// A controller that lies too high for the floor.
 fn on_a_desk() -> Lying {
     Lying { device: 1, place: Vec3::new(0.3, 0.75, 0.0), below_head: Some(0.86) }
@@ -592,18 +606,36 @@ fn mark(wizard: &mut Wizard, corners: &[(f32, f32)]) {
     }
 }
 
+/// What is behind the panels in this direction: hills around a wide floor,
+/// calm enough that the panels stay the brightest thing.
+fn surroundings(direction: Vec3, light: bool) -> [f32; 3] {
+    let (zenith, horizon, far, near, floor) = if light {
+        (Vec3::new(0.50, 0.70, 0.84), Vec3::new(0.95, 0.90, 0.80), Vec3::new(0.70, 0.79, 0.82), Vec3::new(0.55, 0.67, 0.70), Vec3::new(0.80, 0.80, 0.76))
+    } else {
+        (Vec3::new(0.10, 0.16, 0.25), Vec3::new(0.62, 0.58, 0.57), Vec3::new(0.30, 0.38, 0.45), Vec3::new(0.20, 0.27, 0.34), Vec3::new(0.15, 0.20, 0.26))
+    };
+    let (up, around) = (direction.y, direction.x.atan2(-direction.z));
+    let ridge = |base: f32, high: f32, shift: f32| {
+        base + high * ((around * 3.1 + shift).sin() + 0.5 * (around * 7.3 + shift * 2.0).sin() + 0.25 * (around * 17.0 + shift).sin())
+    };
+    // An edge as soft as a pixel, so hills don't have steps.
+    let above = |line: f32| ((up - line) * 500.0 + 0.5).clamp(0.0, 1.0);
+    let sky = horizon.lerp(zenith, (up.max(0.0) * 2.2).min(1.0).powf(0.6));
+    let hills = near.lerp(far.lerp(sky, above(ridge(0.085, 0.022, 0.6))), above(ridge(0.035, 0.014, 2.4)));
+    let ground = floor.lerp(near.lerp(horizon, 0.18), (1.0 + up * 3.2).clamp(0.0, 1.0).powi(3));
+    ground.lerp(hills, above(0.0)).to_array()
+}
+
 /// The dashboard in a room, seen by somebody who has it open.
 fn room(panels: &[(Surface, Image)], light: bool) -> Image {
-    const SIZE: [u32; 2] = [1600, 1100];
+    const SIZE: [u32; 2] = [2000, 1375];
     let eye = Placement::new(Vec3::new(0.0, 1.65, 0.0), Quat::from_rotation_x(-0.22));
     let half = Vec2::new(0.95, 0.95 * SIZE[1] as f32 / SIZE[0] as f32);
-    let (sky, floor) = if light { ([0.67, 0.82, 0.91], [0.90, 0.82, 0.67]) } else { ([0.20, 0.27, 0.36], [0.25, 0.23, 0.22]) };
     let color = |x: f32, y: f32| {
         let at = Vec2::new((x / SIZE[0] as f32 * 2.0 - 1.0) * half.x, (1.0 - y / SIZE[1] as f32 * 2.0) * half.y);
         let direction = (eye.rotation() * Vec3::new(at.x, at.y, -1.0)).normalize();
         let ray = Ray { origin: eye.translation(), direction };
-        let up = direction.y;
-        let mut seen: [f32; 3] = [0, 1, 2].map(|i| if up > 0.0 { sky[i] + 0.1 * (1.0 - up).powi(6) } else { floor[i] * (1.0 + up * 0.5) });
+        let mut seen = surroundings(direction, light);
         // Later panels are drawn over earlier ones, as the compositor does.
         for (hit, image) in panels.iter().filter_map(|(surface, image)| surface.hit(&ray).map(|hit| (hit, image))) {
             let [r, g, b, a] = image.sample(hit.uv);
@@ -637,7 +669,7 @@ fn room(panels: &[(Surface, Image)], light: bool) -> Image {
 /// The whole dashboard, with something open: "whole" and what it is.
 fn whole(studio: &mut Studio, light: bool, what: &str) -> Result<Image, Failed> {
     let [keyboard, desktop, menu, leave] = ["keyboard", "desktop", "quick", "leave"].map(|part| what.contains(part));
-    let mut state = sample::state(studio.easel.context());
+    let mut state = sample_state(studio.easel.context())?;
     with_camera(&mut state);
     if what.contains("right") {
         layout(&mut state).rail_side = RailSide::Right;
@@ -756,12 +788,15 @@ fn run() -> Result<usize, Failed> {
     std::fs::create_dir_all(&folder)?;
     let mut count = 0;
     for Style { name, look, colors, only } in styles(&folder)? {
-        let wanted = |what: &str| (only.is_empty() || only.contains(&what)) && format!("{name}-{what}").contains(&part);
+        let wanted = |what: &str| {
+            let file = format!("{name}-{what}");
+            (only.is_empty() || only.contains(&what)) && part.strip_prefix('=').map_or(file.contains(&part), |whole| file == whole)
+        };
         let mut studio = Studio::new(&look, colors)?;
         let light = look.in_headset(colors).mode == Mode::Light;
         let behind = if light { [172, 209, 233] } else { [52, 62, 74] };
         for shot in SHOTS.iter().filter(|s| wanted(s.name)) {
-            let mut state = sample::state(studio.easel.context());
+            let mut state = sample_state(studio.easel.context())?;
             (shot.set)(&mut state);
             let image = studio.draw_scrolled(shot.panel, &state, shot.pointer, shot.scroll).map_err(|e| format!("{}: {e}", shot.name))?;
             image.save(&folder.join(format!("{name}-{}.png", shot.name)), behind)?;

@@ -55,6 +55,9 @@ the graphics card allow: the headset as a monitor, Windows' own interface for
 headsets, or NVIDIA's direct mode. Some drivers take the finished picture
 themselves.
 
+The environment variable `OPENVRX_NVIDIA_DIRECT=0` turns NVIDIA's direct mode
+off, to find out whether a problem comes from there.
+
 For the first three, the compositor's process takes the highest rank Windows
 gives it on the graphics card, so that its pictures don't wait behind a game's.
 Where a driver takes the picture, or it goes to a window, it keeps the second

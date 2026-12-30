@@ -2,15 +2,15 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/brand/openvrx-logo-on-dark.svg">
-  <img src="assets/brand/openvrx-logo-on-light.svg" width="150" alt="The OpenVRX logo: VR goggles with a gear">
+  <img src="assets/brand/openvrx-logo-on-light.svg" width="130" alt="The OpenVRX logo: VR goggles with a gear">
 </picture>
 
 # OpenVRX
 
-**An open-source alternative to SteamVR, written in Rust.**
+**Play your PC VR games without SteamVR running.**
 
-One program that runs your headset's SteamVR driver, draws the picture,<br>
-and lets OpenVR and OpenXR games play on it.
+OpenVRX is an open-source alternative to SteamVR for Windows, written in Rust.<br>
+It uses the headset drivers you already have and opens the games you already own.
 
 [![Windows 10 and 11](https://img.shields.io/badge/Windows-10%20%7C%2011-6D929B)](#download)
 [![Rust 1.88 or newer](https://img.shields.io/badge/Rust-1.88%2B-B7AFA3)](#build-it-yourself)
@@ -20,189 +20,175 @@ and lets OpenVR and OpenXR games play on it.
 [**Download**](https://github.com/7xnbt/OpenVRX/releases/latest) ·
 [A tour](#a-tour) ·
 [What works today](#what-works-today) ·
-[How it works](docs/architecture.md)
+[New in 0.1.2](#new-in-012) ·
+[Questions](#questions)
 
-<img src="docs/images/dashboard.png" width="900" alt="The OpenVRX dashboard in the headset: a curved panel with the game library, a column of buttons on its left and a bar below it">
+<img src="docs/images/dashboard.webp" width="900" alt="The OpenVRX dashboard in the headset: a curved panel with a library of games, a column of buttons on its left and a bar below it">
 
 </div>
 
 > [!NOTE]
-> OpenVRX is young. It has been tried on **one PC with three headsets**, and
-> [the list of what is missing](#not-there-yet) is honest. If it doesn't work
-> with your headset, a report helps more than anything else.
-
-**Contents:** [New in 0.1.2](#new-in-012) · [Why](#why) ·
-[A tour](#a-tour) · [Download](#download) ·
-[What works today](#what-works-today) ·
-[Graphics cards and headsets](#graphics-cards-and-headsets) ·
-[Questions](#questions) · [Build it](#build-it-yourself) · [Helping](#helping)
-
-## New in 0.1.2
-
-- **Steadier games.** A game that asked for its next picture a little late used
-  to lose a whole refresh. On a Vive, a typical half minute of one game lost 120
-  of its 2,685 refreshes before and none now.
-- **Motion smoothing**, for late pictures or at half the refresh rate, with a
-  strength you choose. For everything or for a single game.
-- **Trackers and base stations with any headset.** A tracker on the headset
-  joins the two worlds, and calibrates itself while you look around.
-- **Your own icons**, from any picture, for devices, buttons, pages and games.
-- **Quieter.** Nothing pops up in the headset when a game starts, and the PC
-  tells you about problems only, not about every device that comes and goes.
-- **A camera with depth**, less waiting for the virus scanner when a game opens,
-  and light on controllers that you can turn down.
-
-[All releases](https://github.com/7xnbt/OpenVRX/releases)
+> OpenVRX is young. It has been tried on **one PC with three headsets**: an HTC
+> Vive, a Dell Visor and a PICO 4. Read [what is missing](#not-there-yet) before
+> you count on it.
 
 ## Why
 
-SteamVR is good, and it is closed. When tracking feels late, a headset stays
-black or a setting is missing, all you can do is wait. OpenVRX does the same
-job in the open: every step from the driver's first pose to the last pixel on
-the panel is here to be read, measured and changed.
+SteamVR is closed. When tracking feels late, a headset stays black or a setting
+is missing, all you can do is wait for somebody to fix it. OpenVRX does the same
+job in the open, so you can look, measure and change it.
 
-It runs the drivers you have. SteamVR's drivers load unmodified into OpenVRX:
-Lighthouse, Oasis for Windows Mixed Reality, PlayStation VR2 and others. And it
-runs the games you have: its own libraries answer OpenVR and OpenXR 1.1, with
-Direct3D 11 and 12, Vulkan and OpenGL.
+- **Your headset's driver.** SteamVR's drivers load into OpenVRX as they are:
+  Lighthouse, Oasis for Windows Mixed Reality, PlayStation VR2 and others.
+- **Your games.** OpenVR and OpenXR 1.1, with Direct3D 11 and 12, Vulkan and
+  OpenGL.
+- **Your settings.** Resolution, frame rate, motion smoothing and more, for
+  everything or for a single game.
+- **Your data.** There is no account, and nothing is sent anywhere.
 
 ## A tour
 
 ### In the headset
 
-Your library with covers, your desktop, quick settings, a keyboard, and every
-setting that matters without taking the headset off. The desktop can be a
-theater, or hang on one of your controllers.
+The dashboard has your library, your desktop, a keyboard and the settings that
+matter, so the headset can stay on. You can watch the desktop on a big cinema
+screen, or pin it to one of your controllers.
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/playing.png" alt="The page of the running game in the dashboard, with its frame rate and settings of its own"></td>
-<td width="50%"><img src="docs/images/customize.png" alt="The Customize page in the headset, with switches and arrows for each button"></td>
+<td width="50%"><img src="docs/images/playing.webp" alt="The page of the running game in the dashboard, with its frame rate, resolution and field of view"></td>
+<td width="50%"><img src="docs/images/room.webp" alt="The room page in the dashboard while a boundary is being drawn, seen from above"></td>
 </tr>
 <tr>
 <td align="center"><sub>The running game, with settings of its own</sub></td>
-<td align="center"><sub>Changing the dashboard from inside VR</sub></td>
+<td align="center"><sub>Drawing the boundary</sub></td>
 </tr>
 </table>
 
-**One game at a time.** Start another game and the one that runs is closed
-first: asked, then its window, then by force. You can switch that off. While a
-game loads and draws nothing, you stand in your surroundings and not in front
-of a frozen picture.
+- **One game at a time.** Start another, and the one that runs is closed first.
+  It is asked to quit, and after about 15 seconds it is ended, so save before
+  you switch. You can turn this off.
+- **No frozen pictures.** While a game loads, you see a virtual landscape.
+- **See your room.** A double click of the system button shows the headset's
+  camera, with the floor and the walls at about their real distance.
 
-**The headset's camera** comes with a double click of the system button, or in
-a window on the desktop. In VR the room is drawn from where your eyes are, with
-the floor and the walls at about their real distance.
+### On the desktop
+
+The same games and settings are in a normal window, with a page for each game.
+When a game starts, OpenVRX opens its program files ahead, so your antivirus can
+be done with them sooner. Every file is still checked.
+
+<div align="center">
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/app-dark.webp"><img src="docs/images/app-light.webp" width="900" alt="Two windows of the desktop app: the library, and the page of one game with its own settings"></picture>
+</div>
 
 ### A steady picture
 
-Prediction, smoothing, render scale and frame limits, for everything or for a
-single game, with graphs that show what a change did. The refresh rate is picked
-from those your headset really has.
-
 **Motion smoothing** compares a game's last two pictures and moves hands,
 objects and scenery on until the next one comes. It takes about half a
-millisecond for each new picture on an RTX 4060, and works on every maker's
-card.
+millisecond for each new picture on an RTX 4060. Use it for late pictures only,
+or at half the refresh rate.
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/smoothing.png" alt="The Video settings in the headset, with motion smoothing for late frames"></td>
-<td width="50%"><img src="docs/images/app-game.png" alt="The page of one game in the desktop app, where it has motion smoothing of its own"></td>
+<td width="50%"><img src="docs/images/smoothing.webp" alt="The Video settings in the headset, with motion smoothing for late frames"></td>
+<td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/app-video-dark.webp"><img src="docs/images/app-video-light.webp" alt="The Video page of the desktop app, with a choice of the refresh rates of the headset"></picture></td>
 </tr>
 <tr>
-<td align="center"><sub>Video settings, in the headset</sub></td>
-<td align="center"><sub>A game with its own settings, on the PC</sub></td>
+<td align="center"><sub>Late frames and motion smoothing</sub></td>
+<td align="center"><sub>The refresh rates your headset really has</sub></td>
 </tr>
 </table>
-
-**Shorter waits.** Windows' virus scanner checks a game's libraries one after
-the other while the game loads. OpenVRX opens them ahead and several at once, so
-the same checks are done sooner. Nothing is skipped.
 
 ### Your room and your devices
 
 **Set up step by step.** Pick room scale or stationary, lay a controller on the
-floor, and draw the edge, mark its corners or pick a size. The line appears on
-the floor as you go. Nothing changes until you save it.
+floor, then draw the edge, mark its corners or pick a size. Nothing changes
+until you save it.
 
-**Base stations with a headset that tracks itself.** Fix a tracker to the
-headset and turn it on, and your trackers and lighthouse controllers are in the
-same room as the headset. It gets better as you play, and notices when the
-tracker has slipped.
+**Vive and Index controllers with other headsets.** Mount a Vive tracker firmly
+on a headset that doesn't use base stations, such as a Windows Mixed Reality
+one. OpenVRX then lines up your controllers and trackers with it while you look
+around, and notices when the tracker has slipped. The Tracking page is there
+once **Advanced settings** at the bottom of the sidebar is on.
+
+**Power.** OpenVRX can turn off controllers and trackers. With a headset that
+uses base stations, it also switches those on and off with VR, over Bluetooth.
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/room.png" alt="The room page while a boundary is being drawn"></td>
-<td width="50%"><img src="docs/images/app-tracker.png" alt="The tracker on the headset in the desktop app, with its calibration and the difference now"></td>
+<td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/app-tracker-dark.webp"><img src="docs/images/app-tracker-light.webp" alt="The Tracking page of the desktop app, with a tracker on the headset that is lined up"></picture></td>
+<td width="50%"><img src="docs/images/customize.webp" alt="The Customize page in the headset, with switches and arrows for each button"></td>
 </tr>
 <tr>
-<td align="center"><sub>Drawing the boundary, seen from above</sub></td>
-<td align="center"><sub>A tracker on the headset, calibrating itself</sub></td>
+<td align="center"><sub>A tracker on the headset, lined up</sub></td>
+<td align="center"><sub>Choosing the buttons of the dashboard</sub></td>
 </tr>
 </table>
 
-**The hardware.** OpenVRX turns controllers and trackers off, switches base
-stations on and off with VR, shows your IPD while you move the slider, and says
-in plain words what a plugged-in headset is still missing.
-
 ### Make it yours
 
-A theme changes the app, the status window **and** the dashboard in the
-headset. Eight come with it; colors, corners, fonts, backgrounds, the logo and
-single elements can be changed, and a theme is a small text file to share.
+A theme changes the app and the dashboard in the headset. Eight come with
+OpenVRX. You can change colors, corners, fonts and backgrounds, and share a theme
+as a small text file. Any icon can be replaced with a picture of your own; the
+pictures themselves aren't in that file.
 
 <div align="center">
 <img src="docs/images/themes.webp" width="820" alt="The dashboard in four looks, one after the other">
 </div>
 
-Every icon can be replaced on its own, with any picture you have: PNG, JPEG,
-SVG, GIF, WebP, HEIC and more. The dashboard's buttons can be hidden, sorted and
-moved to the other side. You choose what the bar shows, how large the tiles are,
-and what opens first.
-
 <table>
 <tr>
-<td width="50%"><img src="docs/images/app-dashboard.png" alt="The dashboard's settings in the desktop app, with a preview of the layout"></td>
-<td width="50%"><img src="docs/images/app-themes.png" alt="The Personalize page in the desktop app"></td>
+<td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/app-themes-dark.webp"><img src="docs/images/app-themes-light.webp" alt="The Personalize page of the desktop app with the eight themes"></picture></td>
+<td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/app-dashboard-dark.webp"><img src="docs/images/app-dashboard-light.webp" alt="The Dashboard page of the desktop app, with a preview of the layout"></picture></td>
 </tr>
 <tr>
-<td align="center"><sub>The dashboard's layout, with a live preview</sub></td>
-<td align="center"><sub>Themes in the desktop app</sub></td>
+<td align="center"><sub>The themes that come with it</sub></td>
+<td align="center"><sub>The layout of the dashboard, with a preview</sub></td>
 </tr>
 </table>
 
-<sub>All pictures are drawn by OpenVRX itself. The games in them are made up.</sub>
+<sub>OpenVRX drew all of these windows and panels. The games, their covers and
+the landscape behind the dashboard are made up for the pictures.</sub>
 
 ## Download
 
+You need Windows 10 or 11 with **Steam and SteamVR installed**. OpenVRX takes
+the headset drivers, device icons and backgrounds from there and contains none
+of them.
+
 1. Get `openvrx-0.1.2-setup.exe` from the
    [latest release](https://github.com/7xnbt/OpenVRX/releases/latest) and open
-   it. It installs OpenVRX for your account, without administrator rights.
-2. Have **Steam and SteamVR installed**. OpenVRX takes the headset drivers,
-   device icons and backgrounds from there; it contains none of them.
-3. Close SteamVR, plug in the headset and start OpenVRX. Headsets
-   with base stations are asked for a play area at the first start. All others
-   bring their own, and can set one up if they want to.
-4. For SteamVR games, turn on **Act as SteamVR** in the settings and start the
-   game from Steam or from OpenVRX's library. What was there before is put back
-   when you quit.
+   it. It installs for your account, without administrator rights.
+2. Close SteamVR, plug in the headset and start OpenVRX. With base stations it
+   asks for a play area the first time.
+3. Start a game from OpenVRX's library.
 
-To update, open the installer of the new version: your settings and your room
-stay. To remove OpenVRX, use Windows' list of installed apps.
+**To start games from Steam as well**, open the page Startup / Shutdown and turn
+on **Act as SteamVR while OpenVRX runs**. SteamVR is back when you quit. OpenXR
+games started outside the library also need **Make OpenVRX the OpenXR runtime**
+on the same page. That asks for administrator rights, and stays until you put
+the previous one back there.
 
-If you would rather not install it, rename the file to `openvrx.exe`. It is the
-whole program, and runs from any folder.
+**Windows may warn about the file**, because no known publisher has signed it.
+If you got it from the release page and want to go on, choose "More info" and
+then "Run anyway". To check it first, compare what this prints with
+`SHA256SUMS.txt` in the release:
 
-The file isn't signed by a known publisher, so Windows may warn. You can check
-it against `SHA256SUMS.txt` in the release, or
-[build it yourself](#build-it-yourself).
+```powershell
+Get-FileHash openvrx-0.1.2-setup.exe
+```
 
-Settings and logs are in `%LOCALAPPDATA%\OpenVRX`. Nothing is sent anywhere.
+**To update**, open the new installer: your settings and your room stay. **To
+remove it**, use Windows' list of installed apps. **To run it without
+installing**, rename the file to `openvrx.exe`; it is the whole program.
+
+Settings and logs are in `%LOCALAPPDATA%\OpenVRX`.
 
 ## What works today
 
-Checked on one Windows 11 PC with an NVIDIA RTX 4060.
+Checked on one Windows 11 PC with an NVIDIA RTX 4060. What a row doesn't mention
+hasn't been checked.
 
 | | |
 |---|---|
@@ -223,9 +209,12 @@ Checked on one Windows 11 PC with an NVIDIA RTX 4060.
   PlayStation VR2 the picture path is written and waits for a test.
 - **AMD and Intel graphics cards.** They are supported in code and untested:
   see [below](#graphics-cards-and-headsets).
-- **Quest over Steam Link**, the cameras of headsets other than the Vive and
-  the Index, pairing, firmware updates and base stations 2.0 are written and
-  haven't met real devices.
+- **Quest.** It should work through Steam Link or ALVR, and nobody has confirmed
+  either yet. The PICO 4 was used through ALVR.
+- **Never tried on real devices:** the cameras of headsets other than the Vive
+  and the Index, pairing, firmware updates and switching base stations 2.0.
+- **The camera's depth** is new in 0.1.2 and has been measured with simulated
+  devices only.
 - **Fixed foveated rendering** needs Direct3D 11 and an NVIDIA GTX 16 or RTX
   card, and has been measured with test programs, not games.
 - **Motion smoothing** is off by default and has run on a Vive only. Edges of
@@ -241,7 +230,26 @@ Checked on one Windows 11 PC with an NVIDIA RTX 4060.
 
 > [!WARNING]
 > On NVIDIA cards the picture goes through a "direct mode" that NVIDIA doesn't
-> document. A new driver may break it. `OPENVRX_NVIDIA_DIRECT=0` turns it off.
+> document, unless Windows keeps the headset or it is an ordinary monitor. A new
+> driver may break it. If the headset stays black after an update of the driver,
+> go back to the older one and [tell us](https://github.com/7xnbt/OpenVRX/issues).
+
+## New in 0.1.2
+
+- **Steadier games.** A game that asked for its next picture a little late used
+  to lose a whole refresh. On a Vive, a typical half minute of one game lost 120
+  of its 2,685 refreshes before and none now.
+- **Motion smoothing**, with a strength you choose.
+- **Trackers and base stations with any headset**, with a calibration that runs
+  by itself.
+- **Your own icons** for devices, buttons, pages and games.
+- **Quieter.** Nothing pops up in the headset when a game starts, and the PC
+  tells you about problems only.
+- **A camera with depth**, less waiting for the virus scanner when a game opens,
+  and light on controllers that you can turn down.
+- **An installer.**
+
+[All releases](https://github.com/7xnbt/OpenVRX/releases)
 
 ## Graphics cards and headsets
 
@@ -277,17 +285,17 @@ works.
 
 **Does it replace SteamVR?** While it runs, yes. SteamVR has to stay installed,
 because the headset drivers come from there, and it can't start as long as
-OpenVRX is open. After you quit, everything is as it was.
+OpenVRX is open. After you quit, everything is as it was, except the OpenXR
+runtime if you changed it.
 
 **Will I be banned for using it?** Nobody can promise anything for a game with
 an anti-cheat. OpenVRX marks those games and hides nothing from them. If in
 doubt, play them with SteamVR.
 
-**Why does Windows warn about the file?** It isn't signed by a known publisher.
-Check it against `SHA256SUMS.txt`, or build it yourself.
-
-**Something is wrong. What now?** "Create system report" in the menu collects
-what is needed. Then [open an issue](https://github.com/7xnbt/OpenVRX/issues).
+**Something is wrong. What now?** Open the menu ≡ of OpenVRX's small status
+window and choose "Create system report". Look through the file for anything
+private, then attach it to
+[a new issue](https://github.com/7xnbt/OpenVRX/issues).
 
 ## Build it yourself
 

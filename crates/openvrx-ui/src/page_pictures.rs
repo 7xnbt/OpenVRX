@@ -10,6 +10,7 @@
 //! the icons of the SteamVR on this PC; such pictures are only for looking.
 
 mod camera;
+mod readme;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
