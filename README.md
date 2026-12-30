@@ -20,6 +20,7 @@ It uses the headset drivers you already have and opens the games you already own
 [**Download**](https://github.com/7xnbt/OpenVRX/releases/latest) ·
 [A tour](#a-tour) ·
 [What works today](#what-works-today) ·
+[Coming in 0.1.3](#coming-in-013) ·
 [New in 0.1.2](#new-in-012) ·
 [Questions](#questions)
 
@@ -224,15 +225,42 @@ hasn't been checked.
   with simulated devices only.
 - **Anti-cheat.** Online games may refuse any runtime they don't know. OpenVRX
   points out games that ship an anti-cheat and never tries to get around one.
-- **Linux and macOS.** The runtime is for Windows only: it draws with Direct3D
-  and loads the Windows versions of the headset drivers. Linux needs a port of
-  both. For macOS there are no drivers to load, because SteamVR left it in 2020.
+- **Linux and macOS.** OpenVRX is for Windows only. A Linux version has been
+  started: its runtime and its app run on a test system, and it can't show a
+  picture in a headset yet. For macOS there are no drivers to load, because
+  SteamVR left it in 2020.
 
 > [!WARNING]
 > On NVIDIA cards the picture goes through a "direct mode" that NVIDIA doesn't
 > document, unless Windows keeps the headset or it is an ordinary monitor. A new
 > driver may break it. If the headset stays black after an update of the driver,
 > go back to the older one and [tell us](https://github.com/7xnbt/OpenVRX/issues).
+
+## Coming in 0.1.3
+
+Built and tested with simulated devices, and not released yet: nobody has worn
+it on a real headset.
+
+- **A desktop you can place.** Detach it from the dashboard, take it by its bar,
+  and put it where you like, as large as you like. Buttons below it zoom,
+  right-click, copy, paste and switch windows.
+- **Easier to point.** The pointer trembles less, small buttons catch a near
+  miss, and you choose how steady it is.
+- **A calmer VR View.** The picture on the monitor can be stabilized, shown in
+  full screen and without the boundary or the dashboard. It takes screenshots
+  too.
+- **Bring your room along.** Import the boundary and the controller bindings you
+  made in SteamVR. Its files are only read.
+- **Filters for each device.** Steady one tracker and leave the rest alone, with
+  the jitter before and after next to it.
+- **Six places of its own** to stand in while no game runs, instead of
+  SteamVR's backgrounds.
+
+<div align="center">
+<img src="docs/images/surroundings.webp" width="820" alt="Six landscapes: an aurora over a frozen lake, a mountain night with the Milky Way, a coast at blue hour, dunes at dusk, a misty lake with firs, and a dark, quiet horizon">
+<br><br>
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/app-view-dark.webp"><img src="docs/images/app-view-light.webp" width="560" alt="The VR View window with its options open: size, symmetric view, image stabilization and its profiles, and hiding the boundary"></picture>
+</div>
 
 ## New in 0.1.2
 
