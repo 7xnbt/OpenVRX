@@ -141,19 +141,26 @@ jobs:
         working-directory: files
         run: |
           tag=v$VERSION
-          # The commit that the files were built from.
-          commit=$(gh api "repos/$GH_REPO/actions/runs/$RUN" --jq .head_sha)
-          echo "Built from $commit"
+          # Files of an earlier run belong to this commit only if nothing but texts
+          # and recipes has changed since. GitHub allows no tag on the older one
+          # when a recipe has changed.
+          built=$(gh api "repos/$GH_REPO/actions/runs/$RUN" --jq .head_sha)
+          changed=$(gh api "repos/$GH_REPO/compare/$built...$GITHUB_SHA" --jq '.files[].filename')
+          echo "Built from $built, changed since: ${changed:-nothing}"
+          if grep -vE '^(README\.md$|docs/|\.github/|$)' <<< "$changed"; then
+            echo "::error::The program has changed since that run. Build it again."
+            exit 1
+          fi
           files=("openvrx-$VERSION-setup.exe" "openvrx-$VERSION-linux-x86_64.tar.gz" THIRD-PARTY-NOTICES.txt SHA256SUMS.txt)
           # "true" for a draft, "false" for a published release, nothing for none.
           draft=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\") | .draft")
           case $draft in
             "")
-              gh release create "$tag" --draft --target "$commit" --title "OpenVRX $VERSION" --notes "" "${files[@]}"
+              gh release create "$tag" --draft --target "$GITHUB_SHA" --title "OpenVRX $VERSION" --notes "" "${files[@]}"
               ;;
             true)
               # From an earlier run: its text stays, its files are replaced.
-              gh release edit "$tag" --draft --target "$commit"
+              gh release edit "$tag" --draft --target "$GITHUB_SHA"
               gh release upload "$tag" --clobber "${files[@]}"
               ;;
             *)
