@@ -11,10 +11,10 @@
 
 OpenVRX is an open-source alternative to SteamVR for Windows, written in Rust.<br>
 It uses the headset drivers you already have and opens the games you already own.<br>
-Linux and macOS have early previews without VR.
+Linux has an early preview without VR.
 
 [![Windows 10 and 11](https://img.shields.io/badge/Windows-10%20%7C%2011-6D929B)](#download)
-[![Linux and macOS: preview](https://img.shields.io/badge/Linux%20%7C%20macOS-preview-ACD1E9)](#linux-and-macos)
+[![Linux: preview](https://img.shields.io/badge/Linux-preview-ACD1E9)](#linux)
 [![Rust 1.88 or newer](https://img.shields.io/badge/Rust-1.88%2B-B7AFA3)](#build-it-yourself)
 [![License: MIT or Apache-2.0](https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-C1DAD6)](#license)
 [![Status: early](https://img.shields.io/badge/status-early-E8D0A9)](#what-works-today)
@@ -23,7 +23,7 @@ Linux and macOS have early previews without VR.
 [A tour](#a-tour) ·
 [What works today](#what-works-today) ·
 [New in 0.1.3](#new-in-013) ·
-[Linux and macOS](#linux-and-macos) ·
+[Linux](#linux) ·
 [Questions](#questions)
 
 <img src="docs/images/dashboard.webp" width="900" alt="The OpenVRX dashboard in the headset: a curved panel with a library of games, a column of buttons on its left and a bar below it">
@@ -218,23 +218,21 @@ installing**, rename the file to `openvrx.exe`; it is the whole program.
 
 Settings and logs are in `%LOCALAPPDATA%\OpenVRX`.
 
-### Linux and macOS
+### Linux
 
-**You can't play VR with these two yet.** They are for a look at the app, for
-trying the runtime with simulated devices and for people who want to help. Each
-package has a text that says how to start it.
+**You can't play VR with this one yet.** It is an early preview: for a look at the
+app, for trying the runtime with simulated devices and for people who want to
+help. The package has a text that says how to start it.
 
-| | Linux | macOS |
-|---|---|---|
-| **File** | `openvrx-0.1.3-linux-x86_64.tar.gz` | follows shortly in the same release |
-| **Needs** | a 64-bit PC with glibc 2.35 or newer | macOS 11 or newer, Apple or Intel |
-| **Works** | the app, its settings, simulated devices, the command line | the same |
-| **Doesn't** | headsets, VR games, the dashboard, updates with one click | the same |
-| **What comes next** | the picture in a headset | nothing planned: SteamVR left macOS in 2020, so there are no headset drivers to load |
+| | |
+|---|---|
+| **File** | `openvrx-0.1.3-linux-x86_64.tar.gz` |
+| **Needs** | a 64-bit PC with glibc 2.35 or newer |
+| **Works** | the app, its settings, simulated devices, the command line |
+| **Doesn't** | headsets, VR games, the dashboard, updates with one click |
+| **What comes next** | the picture in a headset |
 
-The Linux one has only run in Linux under Windows. The macOS one is built and
-started on a Mac at GitHub, and macOS asks before it opens it, because no known
-publisher has signed it.
+It has only run in Linux under Windows so far.
 
 ## What works today
 
@@ -275,8 +273,8 @@ hasn't been checked.
   with simulated devices only.
 - **Anti-cheat.** Online games may refuse any runtime they don't know. OpenVRX
   points out games that ship an anti-cheat and never tries to get around one.
-- **Linux and macOS** have [previews](#linux-and-macos) that show no picture in a
-  headset and run no VR games.
+- **Linux** has a [preview](#linux) that shows no picture in a headset and runs no
+  VR games.
 
 > [!WARNING]
 > On NVIDIA cards the picture goes through a "direct mode" that NVIDIA doesn't
@@ -309,7 +307,7 @@ tested with simulated devices only.
   made in SteamVR. Its files are only read.
 - **Filters for each device.** Steady one tracker and leave the rest alone, with
   the jitter before and after next to it.
-- **Previews for [Linux and macOS](#linux-and-macos)**, without VR so far.
+- **A preview for [Linux](#linux)**, without VR so far.
 - **Six places of its own** to stand in while no game runs, instead of
   SteamVR's backgrounds. Scale them, and their ground lies on your floor.
 
@@ -404,10 +402,9 @@ target\dist\openvrx.exe ctl devices
 
 `openvrx.exe ctl help` lists everything the command line can do.
 
-`cargo dist` also makes the packages for Linux, where it needs the header files
-of ALSA (`libasound2-dev`), and on a Mac with Xcode's command line tools and both
-Rust targets for macOS. The files of a release are built
-[on GitHub](.github/workflows) from the source you see here.
+`cargo dist` also makes the package for Linux, where it needs the header files of
+ALSA (`libasound2-dev`). The files of a release are built
+[on GitHub](.github/workflows/release.yml) from the source you see here.
 
 ## How it is built
 

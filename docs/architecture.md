@@ -285,10 +285,9 @@ Only `openvrx-core` is used by all others, and it depends on none of them.
 | `openvrx-sim` | headsets, controllers and base stations that aren't there |
 
 `bins/` has the programs, and `xtask/` the build of what people download
-(`cargo dist`): the single file for Windows, and packages for Linux and macOS.
-On GitHub `.github/workflows/release.yml` builds the first two into a draft of a
-release, and `macos.yml` adds the last one when the release is out. The Linux and macOS ones have the app, the runtime and simulated
-devices. The compositor's renderer, the libraries that games load and the
+(`cargo dist`): the single file for Windows, and the package for Linux. On GitHub
+`.github/workflows/release.yml` builds both into a draft of a release. The one for
+Linux has the app, the runtime and simulated devices. The compositor's renderer, the libraries that games load and the
 dashboard are there for Windows only so far.
 
 ## Tests
@@ -311,7 +310,7 @@ name lists them all.
 ## Files and settings
 
 Everything of yours is in `%LOCALAPPDATA%\OpenVRX`, on Linux in
-`~/.local/state/openvrx` and on macOS in `~/Library/Application Support/OpenVRX`:
+`~/.local/state/openvrx`:
 
 | file | what is in it |
 |---|---|

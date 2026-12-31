@@ -1,10 +1,9 @@
-# Builds what people download on Windows and Linux and puts it into a draft of a release. Only those
-# who may change this repository see a draft: write its text, look at the files
-# and publish it by hand.
+# Builds what people download on Windows and Linux and puts it into a draft of a
+# release. Only those who may change this repository see a draft: write its text,
+# look at the files and publish it by hand.
 #
 # Start it on GitHub under Actions > Release > Run workflow, on main, once the
 # finished version is there. GitHub shows it only when this file is on main too.
-# macos.yml adds the package for macOS once the release is published.
 name: Release
 
 on:
