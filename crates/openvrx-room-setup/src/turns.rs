@@ -20,6 +20,9 @@ const REMIND: f64 = 3.0;
 /// The runtime's answer to somebody who takes over is here by then, in
 /// seconds.
 const ANSWERED: f64 = 3.0;
+/// A setup that the user has left is kept for this long, so that they can go
+/// on where they were.
+pub const SETUP_KEPT: Duration = Duration::from_secs(600);
 
 /// What the other app says while the room is set up there: a heading and a
 /// text.
@@ -35,12 +38,26 @@ pub fn set_up_there(place: SetupPlace) -> (&'static str, &'static str) {
 #[derive(Debug, Default)]
 pub struct Turns {
     holder: Option<(SetupPlace, Instant)>,
+    /// When a setup was left that the user can still go on with.
+    left: Option<Instant>,
 }
 
 impl Turns {
     /// Who it is.
     pub fn holder(&self) -> Option<SetupPlace> {
         self.holder.map(|(place, _)| place)
+    }
+
+    /// Whether the user has left a setup and can still go on with it.  It is
+    /// nobody's turn because of that.
+    pub fn is_left(&self) -> bool {
+        self.left.is_some()
+    }
+
+    /// A setup was left at this time, or there is none any more that could be
+    /// gone on with.
+    pub fn leave(&mut self, at: Option<Instant>) {
+        self.left = at;
     }
 
     /// Whether somebody may draw: nobody else sets the room up.  Tools that
@@ -63,13 +80,15 @@ impl Turns {
         self.holder() != before
     }
 
-    /// Forget somebody who fell silent.  True when that happened.
+    /// Forget somebody who fell silent, and a setup that nobody came back to.
+    /// True when either happened.
     pub fn forget(&mut self, now: Instant) -> bool {
         let silent = self.holder.is_some_and(|(_, last)| now.saturating_duration_since(last) >= FORGOTTEN);
         if silent {
             self.holder = None;
         }
-        silent
+        let given_up = self.left.take_if(|left| now.saturating_duration_since(*left) >= SETUP_KEPT).is_some();
+        silent || given_up
     }
 }
 
@@ -178,6 +197,19 @@ mod tests {
         assert!(turns.tell(Pc, true, false, at(31)));
         assert!(turns.tell(Headset, true, true, at(32)), "taken over on purpose");
         assert!(turns.tell(Headset, false, false, at(33)) && turns.holder().is_none());
+    }
+
+    #[test]
+    fn a_setup_that_was_left_is_nobodys_turn_and_kept_for_ten_minutes() {
+        let (mut turns, start) = (Turns::default(), Instant::now());
+        let at = |seconds| start + Duration::from_secs(seconds);
+        turns.tell(Headset, true, false, at(0));
+        turns.tell(Headset, false, false, at(5));
+        assert!(!turns.is_left(), "it was given up");
+        turns.leave(Some(at(5)));
+        assert!(turns.is_left() && turns.holder().is_none() && turns.may_draw(Some(Pc)));
+        assert!(!turns.forget(at(604)) && turns.is_left());
+        assert!(turns.forget(at(605)) && !turns.is_left() && !turns.forget(at(606)));
     }
 
     #[test]

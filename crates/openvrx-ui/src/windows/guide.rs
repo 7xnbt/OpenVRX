@@ -11,6 +11,7 @@ use openvrx_room_setup::{headset_tracking, HeadsetTracking, RoomSetup};
 use crate::app::{AppAction, Page, RuntimeView, WindowKind};
 use crate::model::Model;
 use crate::pages::apps::{Elsewhere, ACT_AS_STEAMVR};
+use crate::platform::PREVIEW;
 use crate::prefs::Prefs;
 use crate::skin::{self, LogoSkin};
 
@@ -92,12 +93,23 @@ pub fn show(
                 actions,
             );
             let found = running && model.devices.iter().any(|d| d.connected);
+            let (title, text) = if PREVIEW {
+                (
+                    "Look at simulated devices",
+                    "This is a preview for macOS, which has neither headset drivers nor VR games. The runtime makes up a headset, controllers and base stations.",
+                )
+            } else {
+                (
+                    "Plug in your hardware",
+                    "The runtime uses what is plugged in, through SteamVR's drivers. Settings → Devices says what it found and what is missing.",
+                )
+            };
             step(
                 ui,
                 2,
                 found,
-                "Plug in your hardware",
-                "The runtime uses what is plugged in, through SteamVR's drivers. Settings → Devices says what it found and what is missing.",
+                title,
+                text,
                 Some(("Devices", AppAction::Navigate(Page::Devices))),
                 actions,
             );
@@ -117,18 +129,25 @@ pub fn show(
                 Some(("Open room setup", AppAction::Open(WindowKind::RoomSetup))),
                 actions,
             );
-            let (done, text, button) = games_step(config.filter(|_| model.connected()));
-            step(ui, 4, done, "Play your games", &text, Some(button), actions);
-            step(
-                ui,
-                5,
-                false,
-                "Look around",
-                "The VR View shows what the headset shows, or your devices from a spectator \
-                camera.",
-                Some(("Display VR View", AppAction::Open(WindowKind::VrView))),
-                actions,
-            );
+            if PREVIEW {
+                step(ui, 4, false, "Play your games", "Not on macOS: there are no VR games for it. On a Windows PC, games use OpenVRX.", None, actions);
+            } else {
+                let (done, text, button) = games_step(config.filter(|_| model.connected()));
+                step(ui, 4, done, "Play your games", &text, Some(button), actions);
+            }
+            let (text, button) = if PREVIEW {
+                (
+                    "The Devices page has everything about the simulated devices. The VR View stays black, as nothing draws a picture on macOS.",
+                    ("Devices", AppAction::Navigate(Page::Devices)),
+                )
+            } else {
+                (
+                    "The VR View shows what the headset shows, or your devices from a spectator \
+                    camera.",
+                    ("Display VR View", AppAction::Open(WindowKind::VrView)),
+                )
+            };
+            step(ui, 5, false, "Look around", text, Some(button), actions);
             step(
                 ui,
                 6,

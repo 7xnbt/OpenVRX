@@ -1,7 +1,8 @@
 //! Locating SteamVR and its drivers on disk.
 //!
 //! SteamVR records where it is installed, and which drivers live outside its
-//! own `drivers` folder, in `%LOCALAPPDATA%\openvr\openvrpaths.vrpath`.  Every
+//! own `drivers` folder, in `%LOCALAPPDATA%\openvr\openvrpaths.vrpath`, or in
+//! `~/.config/openvr/openvrpaths.vrpath` on Linux.  Every
 //! driver folder has a `driver.vrdrivermanifest` (whose `name` is the token
 //! used in `{name}` resource paths) and usually a `resources` folder with
 //! `icons`, `rendermodels` and a `driver.vrresources` status icon table.
@@ -99,8 +100,19 @@ pub struct SteamVrInstall {
 }
 
 fn openvrpaths_file() -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    let base = xdg_folder("XDG_CONFIG_HOME", ".config")?;
+    #[cfg(not(target_os = "linux"))]
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?;
     Some(base.join("openvr").join("openvrpaths.vrpath"))
+}
+
+/// One of the user's folders: what the variable says, else `usual` in the home
+/// folder.
+#[cfg(target_os = "linux")]
+pub(crate) fn xdg_folder(variable: &str, usual: &str) -> Option<PathBuf> {
+    let whole = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|folder| folder.is_absolute());
+    whole(variable).or_else(|| Some(whole("HOME")?.join(usual)))
 }
 
 /// The default Steam library location of SteamVR.
@@ -116,16 +128,10 @@ fn default_runtime_candidates(steam_hint: Option<&Path>) -> Vec<PathBuf> {
     } else if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
         v.push(home.join(".steam/steam/steamapps/common/SteamVR"));
         v.push(home.join(".local/share/Steam/steamapps/common/SteamVR"));
+        // Steam from Flathub.
+        v.push(home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common/SteamVR"));
     }
     v
-}
-
-/// Only the SteamVR folder, found as [`SteamVrInstall::discover`] finds
-/// it, without reading any driver.
-/// SteamVR's folder for everything OpenVRX takes from it: OpenVRX's own
-/// copy once it is whole ([`crate::own_steamvr`]), else SteamVR's.
-pub(crate) fn steamvr_runtime_folder(steam_hint: Option<&Path>) -> Option<PathBuf> {
-    crate::own_steamvr::usable().or_else(|| real_steamvr_folder(steam_hint))
 }
 
 /// Where SteamVR itself is installed, if it is.
@@ -311,6 +317,9 @@ impl SteamVrInstall {
         if let Some(rest) = path.strip_prefix('{') {
             let (name, tail) = rest.split_once('}')?;
             let tail = tail.trim_start_matches(['/', '\\']);
+            // Only Windows takes both kinds of slashes.
+            #[cfg(not(windows))]
+            let tail = &tail.replace('\\', "/");
             let base = match name.to_ascii_lowercase().as_str() {
                 "system" | "steamvr" => self.runtime_resources()?,
                 _ => self.driver(name)?.resources(),

@@ -45,7 +45,7 @@ pub struct Stations {
 
 impl Stations {
     /// The window with base stations in it, for pictures.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub fn showing(status: BaseStationsStatus) -> Self {
         Self { status: Some(status), looking: Ask::unanswered(), ..Self::default() }
     }

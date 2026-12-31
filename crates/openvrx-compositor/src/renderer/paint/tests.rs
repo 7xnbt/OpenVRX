@@ -8,6 +8,7 @@ pub mod bench;
 pub mod brake;
 mod camera;
 mod camera_room;
+mod dome;
 mod layers;
 mod looks;
 mod motion;

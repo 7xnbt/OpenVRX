@@ -6,11 +6,10 @@
 //! stands in for a stick and a stick for a touchpad, a grip that measures
 //! for one that clicks, and the edge of a touchpad for missing buttons.
 
-use std::sync::atomic::Ordering;
-
+use openvrx_client::Inputs;
 use openvrx_core::components::{ComponentInfo, ComponentKind};
 use openvrx_ipc::session::DeviceDetail;
-use openvrx_ipc::shared::{DeviceBlock, MAX_COMPONENTS};
+use openvrx_ipc::shared::MAX_COMPONENTS;
 
 use super::controllers::Pose;
 use super::profiles::Profile;
@@ -339,10 +338,9 @@ impl<'a> Finder<'a> {
 }
 
 /// The value of a component and when it changed.
-fn component(block: &DeviceBlock, index: usize) -> (f32, u64) {
-    let Some(component) = block.components.get(index) else { return (0.0, 0) };
-    let value = f32::from_bits(component.value.load(Ordering::Acquire));
-    (if value.is_finite() { value } else { 0.0 }, component.changed_ns.load(Ordering::Acquire))
+fn component(inputs: &Inputs, index: usize) -> (f32, u64) {
+    let input = inputs.get(index).unwrap_or_default();
+    (if input.value.is_finite() { input.value } else { 0.0 }, input.changed_ns)
 }
 
 impl Source {
@@ -357,42 +355,42 @@ impl Source {
     }
 
     /// What it says.  `memory` belongs to this source and to one reader.
-    pub fn read(&self, block: &DeviceBlock, memory: &mut Memory) -> Reading {
+    pub fn read(&self, inputs: &Inputs, memory: &mut Memory) -> Reading {
         let button = |is: bool, changed_ns: u64| Reading { value: [f32::from(u8::from(is)), 0.0], changed_ns };
         match self {
             Self::Value(index) => {
-                let (value, changed_ns) = component(block, *index);
+                let (value, changed_ns) = component(inputs, *index);
                 Reading { value: [value, 0.0], changed_ns }
             }
             Self::Past(index, threshold) => {
-                let (value, changed_ns) = component(block, *index);
+                let (value, changed_ns) = component(inputs, *index);
                 memory.pressed = threshold.is_pressed(value, memory.pressed);
                 button(memory.pressed, changed_ns)
             }
             Self::Deflected(x, y, threshold) => {
-                let ((x, x_changed), (y, y_changed)) = (component(block, *x), component(block, *y));
+                let ((x, x_changed), (y, y_changed)) = (component(inputs, *x), component(inputs, *y));
                 memory.pressed = threshold.is_pressed(x.hypot(y), memory.pressed);
                 button(memory.pressed, x_changed.max(y_changed))
             }
             Self::Zone { click, x, y, zone } => {
-                let (click, changed_ns) = component(block, *click);
+                let (click, changed_ns) = component(inputs, *click);
                 let down = click > 0.5;
                 // A press belongs to where it began, even if the finger
                 // slides on.
                 if !down {
                     memory.pressed = false;
                 } else if !memory.down {
-                    memory.pressed = Zone::at(component(block, *x).0, component(block, *y).0) == *zone;
+                    memory.pressed = Zone::at(component(inputs, *x).0, component(inputs, *y).0) == *zone;
                 }
                 memory.down = down;
                 button(memory.pressed, changed_ns)
             }
             Self::Vector(x, y) => {
-                let ((x, x_changed), (y, y_changed)) = (component(block, *x), component(block, *y));
+                let ((x, x_changed), (y, y_changed)) = (component(inputs, *x), component(inputs, *y));
                 Reading { value: [x, y], changed_ns: x_changed.max(y_changed) }
             }
             Self::Any(indices) => {
-                let all = indices.iter().map(|index| component(block, *index));
+                let all = indices.iter().map(|index| component(inputs, *index));
                 let (value, changed) = all.fold((0.0f32, 0), |(value, at), (v, t)| (value.max(v), at.max(t)));
                 button(value > 0.5, changed)
             }
@@ -403,6 +401,11 @@ impl Source {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::Ordering;
+
+    use openvrx_ipc::session::AppKind;
+    use openvrx_ipc::shared::{component_bit, DeviceBlock};
+
     use super::super::profiles::PROFILES;
     use super::*;
 
@@ -564,29 +567,59 @@ mod tests {
     #[test]
     fn a_trigger_at_the_limit_doesnt_flicker() {
         with_block(|block, set| {
-            let source = Source::Past(0, Threshold::PRESS);
+            let (inputs, source) = (Inputs::new(block, AppKind::Scene), Source::Past(0, Threshold::PRESS));
             let mut memory = Memory::default();
             let mut read = |value, at| {
                 set(0, value, at);
-                source.read(block, &mut memory).value[0]
+                source.read(&inputs, &mut memory).value[0]
             };
             assert_eq!([read(0.55, 1), read(0.61, 2), read(0.55, 3), read(0.61, 4), read(0.45, 5), read(0.55, 6)], [0.0, 1.0, 1.0, 1.0, 0.0, 0.0]);
-            assert_eq!(source.read(block, &mut memory).changed_ns, 6);
+            assert_eq!(source.read(&inputs, &mut memory).changed_ns, 6);
             set(0, f32::NAN, 7);
-            assert_eq!(source.read(block, &mut memory).value, [0.0; 2]);
+            assert_eq!(source.read(&inputs, &mut memory).value, [0.0; 2]);
+        });
+    }
+
+    /// Whatever is made from a component lets go when the dashboard takes it.
+    #[test]
+    fn nothing_is_pressed_with_what_the_dashboard_took() {
+        with_block(|block, set| {
+            (0..5).for_each(|component| set(component, 0.9, 100));
+            let sources = [
+                Source::Value(0),
+                Source::Past(0, Threshold::PRESS),
+                Source::Deflected(1, 2, Threshold::TOUCH),
+                Source::Zone { click: 0, x: 1, y: 2, zone: Zone::at(0.9, 0.9) },
+                Source::Vector(1, 2),
+                Source::Any(vec![0, 1]),
+            ];
+            let mut memories = [Memory::default(); 6];
+            let mut read = |taken: u64| {
+                block.taken.store(taken, Ordering::Release);
+                let inputs = Inputs::new(block, AppKind::Scene);
+                std::array::from_fn::<_, 6, _>(|i| sources[i].read(&inputs, &mut memories[i]))
+            };
+            let pressed = read(0);
+            assert!(pressed.iter().all(|reading| reading.value[0] > 0.5 && reading.changed_ns == 100), "{pressed:?}");
+            let all = component_bit(0) | component_bit(1) | component_bit(2);
+            assert_eq!(read(all), [Reading::default(); 6], "at rest, and nothing says when it changed");
+            assert_eq!(read(component_bit(3) | component_bit(4)), pressed, "others are nobody's business");
+            // The rest of a part goes on.
+            assert_eq!(read(component_bit(1))[4], Reading { value: [0.0, 0.9], changed_ns: 100 });
         });
     }
 
     #[test]
     fn a_press_on_the_touchpad_belongs_to_where_it_began() {
         with_block(|block, set| {
+            let inputs = Inputs::new(block, AppKind::Scene);
             let of = |zone| Source::Zone { click: 0, x: 1, y: 2, zone };
             let (mut lower, mut rest) = (Memory::default(), Memory::default());
             let mut read = |click: f32, x: f32, y: f32| {
                 set(0, click, 1);
                 set(1, x, 1);
                 set(2, y, 1);
-                (of(Zone::Lower).read(block, &mut lower).value[0], of(Zone::Rest).read(block, &mut rest).value[0])
+                (of(Zone::Lower).read(&inputs, &mut lower).value[0], of(Zone::Rest).read(&inputs, &mut rest).value[0])
             };
             assert_eq!(read(0.0, 0.0, -0.9), (0.0, 0.0));
             assert_eq!(read(1.0, 0.0, -0.9), (1.0, 0.0));

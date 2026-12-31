@@ -7,15 +7,18 @@ use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 
 use windows_sys::core::{GUID, HRESULT, PCWSTR, PWSTR};
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, FILETIME, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+use windows_sys::Win32::System::LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32, LOAD_LIBRARY_SEARCH_USER_DIRS};
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteKeyValueW, RegDeleteTreeW, RegGetValueW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_ALL_ACCESS, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
     RRF_RT_REG_SZ,
 };
-use windows_sys::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+use windows_sys::Win32::System::Threading::{
+    GetProcessTimes, OpenMutexW, OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, SYNCHRONIZATION_SYNCHRONIZE,
+};
 use windows_sys::Win32::UI::Shell::{SHGetKnownFolderPath, FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_UserProgramFiles};
-use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK};
+use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK};
 
 use crate::setup::{self, Installed, Place, System};
 
@@ -40,6 +43,19 @@ fn wide_path(p: &Path) -> Vec<u16> {
 
 /// The real thing.
 pub struct Windows;
+
+/// Load libraries only from Windows' own folder from now on, and from those
+/// that a graphics driver adds for itself.  The installer lies among other
+/// downloads, and one of them may have the name of a library.
+///
+/// What this program needs to start is looked for in the same way, see
+/// `build.rs` of openvrx.
+pub fn only_windows_libraries() {
+    // SAFETY: nothing but two flags.
+    if unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_USER_DIRS) } == 0 {
+        crate::log(&format!("libraries may be loaded from the installer's folder: {}", std::io::Error::last_os_error()));
+    }
+}
 
 /// The default install folder: `%LOCALAPPDATA%\Programs\OpenVRX`.
 pub fn default_dir() -> Result<PathBuf, String> {
@@ -308,14 +324,14 @@ impl System for Windows {
         exists(&openvrx_ipc::protocol::only_runtime_name())
     }
 
-    fn stop_runtime(&self, dir: &Path) {
+    fn stop_runtime(&self, program: &Path) {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         // A runtime only talks to programs of its own version, so the
         // installed ones ask first: versions of several files had one for
         // this.  It may also run from somewhere else.
-        let former = (dir.join("openvrxctl.exe"), ["stop"].as_slice());
-        let installed = (dir.join(setup::PROGRAM), ["ctl", "stop"].as_slice());
+        let former = (program.with_file_name("openvrxctl.exe"), ["stop"].as_slice());
+        let installed = (program.to_path_buf(), ["ctl", "stop"].as_slice());
         let this = (std::env::current_exe().unwrap_or_default(), ["ctl", "stop"].as_slice());
         let installed = if former.0.is_file() { former } else { installed };
         for (program, arguments) in [installed, this] {
@@ -329,6 +345,35 @@ impl System for Windows {
             }
         }
     }
+
+    fn still_runs(&self, process: u32) -> bool {
+        // Windows gives the number of a process that has ended to a new one.
+        started(process).is_some_and(|at| started(std::process::id()).is_none_or(|own| at <= own))
+    }
+}
+
+/// When a process was started, if it runs and this one may look at it.
+fn started(process: u32) -> Option<u64> {
+    // SAFETY: the handle is checked before it is used, and closed at the end;
+    // the times go into variables that outlive the call.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, process);
+        if handle.is_null() {
+            return None;
+        }
+        let runs = WaitForSingleObject(handle, 0) == WAIT_TIMEOUT;
+        let [mut at, mut ended, mut kernel, mut user] = [FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 }; 4];
+        let known = GetProcessTimes(handle, &mut at, &mut ended, &mut kernel, &mut user) != 0;
+        CloseHandle(handle);
+        (runs && known).then_some(u64::from(at.dwHighDateTime) << 32 | u64::from(at.dwLowDateTime))
+    }
+}
+
+/// Let the window of a program that this one has started come to the front.
+pub fn let_to_the_front(process: u32) {
+    // SAFETY: a plain number.  Without the right to it Windows does nothing,
+    // and the window opens behind the others.
+    unsafe { AllowSetForegroundWindow(process) };
 }
 
 /// Whether a process has an object of this name.
@@ -347,4 +392,54 @@ pub fn message_box(text: &str, error: bool) {
     let style = MB_OK | if error { MB_ICONERROR } else { MB_ICONINFORMATION };
     // SAFETY: valid NUL-terminated strings, no owner window.
     unsafe { MessageBoxW(null_mut(), t.as_ptr(), c.as_ptr(), style) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
+
+    fn loads(name: &str) -> bool {
+        // SAFETY: the name ends with a zero, and the library is one of Windows'.
+        !unsafe { LoadLibraryW(wide(name).as_ptr()) }.is_null()
+    }
+
+    #[test]
+    fn libraries_that_lie_around_arent_loaded() {
+        let temp = crate::setup::tests::Temp::new("libraries");
+        let one_of_windows = Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32").join("avicap32.dll");
+        for name in ["openvrx-before.dll", "openvrx-after.dll"] {
+            std::fs::copy(&one_of_windows, temp.0.join(name)).unwrap();
+        }
+        // The limit is there for a whole process, so it gets one of its own.
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "win::tests::in_a_folder_with_libraries", "--ignored"])
+            .current_dir(&temp.0)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success() && said.contains("1 passed"), "{said}");
+    }
+
+    #[test]
+    #[ignore = "the test before this one runs it"]
+    fn in_a_folder_with_libraries() {
+        assert!(loads("openvrx-before.dll"), "Windows looks here, too");
+        only_windows_libraries();
+        assert!(!loads("openvrx-after.dll"));
+        assert!(loads("avicap32.dll"), "Windows' own are still found");
+    }
+
+    #[test]
+    fn only_an_older_process_that_runs_counts() {
+        let me = std::process::id();
+        assert!(started(me).is_some());
+        assert!(Windows.still_runs(me));
+        // One that got the number later isn't the one that is meant.
+        let mut child = std::process::Command::new("cmd.exe").args(["/c", "ping -n 3 127.0.0.1 >NUL"]).spawn().unwrap();
+        assert!(started(child.id()) > started(me));
+        assert!(!Windows.still_runs(child.id()));
+        child.wait().unwrap();
+        assert_eq!(started(child.id()), None, "it has ended, even if somebody still holds on to it");
+    }
 }

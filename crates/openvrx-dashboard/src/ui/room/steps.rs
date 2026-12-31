@@ -211,6 +211,8 @@ fn needs(column: &mut Column<'_>, state: &State, wizard: &Wizard) {
         widgets::line(column.ui, pos2(x, place.top()), Align2::LEFT_TOP, need.name, font::semibold(READ), p.text_strong, place.width() - 50.0);
         column.ui.painter().galley(pos2(x, place.top() + 22.0), galley, p.text_dim);
     }
+    column.y += 8.0;
+    column.write(super::IMPORT, font::regular(SMALL + 1.0), p.text_dim, 2);
 }
 
 /// The two kinds to pick from.

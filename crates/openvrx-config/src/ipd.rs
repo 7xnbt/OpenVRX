@@ -1,9 +1,8 @@
 //! The distance between the eyes that the headset is drawn for.
 //!
-//! Like the IPD Override setting of the Oasis driver for WMR headsets, and
-//! like the IPD Override driver for SteamVR: in Manual the user's number
-//! replaces whatever the headset reports, on any headset.  Only where the
-//! two eyes are rendered moves; the lenses stay where they are.
+//! In Manual the user's number replaces whatever the headset reports, on any
+//! headset.  Only where the two eyes are rendered moves; the lenses stay where
+//! they are.
 
 use std::ops::RangeInclusive;
 
@@ -20,8 +19,7 @@ pub struct IpdConfig {
     pub millimetres: f32,
 }
 
-/// The distances the override allows, in millimetres, as in the IPD
-/// Override driver.
+/// The distances the override allows, in millimetres.
 pub const MILLIMETRES_RANGE: RangeInclusive<f32> = 40.0..=150.0;
 
 impl Default for IpdConfig {

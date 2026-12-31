@@ -252,7 +252,7 @@ impl App {
                 for (_, edit) in &self.edits {
                     edit.apply(&mut config);
                 }
-                self.change_config(|shown| *shown = config);
+                self.take_config(config);
             }
             News::Applications(Ok(applications)) => {
                 for name in super::wanted::outdated(self.state.applications.as_deref().unwrap_or_default(), &applications) {

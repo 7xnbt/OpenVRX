@@ -32,7 +32,11 @@ use std::path::{Path, PathBuf};
 use crate::json;
 
 /// SteamVR's updater, below SteamVR's folder.
+#[cfg(windows)]
 pub const UPDATER: &str = r"tools\lighthouse\bin\win32\lighthouse_watchman_update.exe";
+/// SteamVR's updater, below SteamVR's folder.
+#[cfg(not(windows))]
+pub const UPDATER: &str = "tools/lighthouse/bin/linux64/lighthouse_watchman_update";
 
 /// A part of a device that has firmware of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -205,10 +209,10 @@ impl Manifests {
     /// A path of the manifest: `{driver}/…` is below that driver's
     /// `resources`, anything else below SteamVR's folder.
     fn resolve(&self, path: &str) -> PathBuf {
-        let path = path.replace('/', "\\");
+        let path = if cfg!(windows) { path.replace('/', "\\") } else { path.replace('\\', "/") };
         if let Some(rest) = path.strip_prefix('{') {
             if let Some((driver, rest)) = rest.split_once('}') {
-                return self.root.join("drivers").join(driver).join("resources").join(rest.trim_start_matches('\\'));
+                return self.root.join("drivers").join(driver).join("resources").join(rest.trim_start_matches(['\\', '/']));
             }
         }
         self.root.join(path)
@@ -380,7 +384,7 @@ mod tests {
     const INDEX: &str = r#"{ "0x110f0009": { "Name": "Index Controller", "VRCArgs": "--target=application", "VRCBin": "{indexcontroller}/firmware/app.fw", "VRCVersion": "1693638519" } }"#;
 
     fn manifests() -> Manifests {
-        Manifests::from_texts(Path::new(r"C:\SteamVR"), &[("lighthouse", LIGHTHOUSE), ("indexcontroller", INDEX)])
+        Manifests::from_texts(Path::new(if cfg!(windows) { r"C:\SteamVR" } else { "/SteamVR" }), &[("lighthouse", LIGHTHOUSE), ("indexcontroller", INDEX)])
     }
 
     fn tracker(versions: Vec<(Part, u64)>) -> DeviceFirmware {
@@ -395,6 +399,12 @@ mod tests {
         assert_eq!(plan.steps.len(), 1, "radio and FPGA are up to date");
         let step = &plan.steps[0];
         assert_eq!((step.part, step.existing, step.required), (Part::Vrc, 1_526_689_969, 1_541_806_442));
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            step.command_line(),
+            "/SteamVR/tools/lighthouse/bin/linux64/lighthouse_watchman_update -s LHR-00000001 --target=application /SteamVR/tools/lighthouse/firmware/watchman_v3/app.fw"
+        );
+        #[cfg(windows)]
         assert_eq!(
             step.command_line(),
             r"C:\SteamVR\tools\lighthouse\bin\win32\lighthouse_watchman_update.exe -s LHR-00000001 --target=application C:\SteamVR\tools\lighthouse\firmware\watchman_v3\app.fw"
@@ -416,7 +426,8 @@ mod tests {
     fn driver_folders_in_paths_are_their_resources() {
         let device = DeviceFirmware { serial: "LHR-2".into(), hardware_revision: Some(0x110f_0009), versions: vec![(Part::Vrc, 5)], ..Default::default() };
         let plan = manifests().plan(&device);
-        assert_eq!(plan.steps[0].arguments.last().unwrap(), r"C:\SteamVR\drivers\indexcontroller\resources\firmware\app.fw");
+        let file = if cfg!(windows) { r"C:\SteamVR\drivers\indexcontroller\resources\firmware\app.fw" } else { "/SteamVR/drivers/indexcontroller/resources/firmware/app.fw" };
+        assert_eq!(plan.steps[0].arguments.last().unwrap(), file);
     }
 
     #[test]

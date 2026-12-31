@@ -72,6 +72,8 @@ pub struct HandState {
     pub squeeze: f32,
     /// The button that acts as the right mouse button is down.
     pub secondary: bool,
+    /// The controller has a stick.
+    pub has_stick: bool,
     /// The stick, -1 to 1, y up.
     pub stick: Vec2,
     /// The finger on the trackpad, -1 to 1, y up.
@@ -93,7 +95,8 @@ pub struct Hands {
     controllers: Vec<Controller>,
 }
 
-fn read(block: &DeviceBlock, component: Option<usize>) -> Option<f32> {
+/// The value of a component; `None` while the driver says nothing of it.
+pub(crate) fn read(block: &DeviceBlock, component: Option<usize>) -> Option<f32> {
     let cell = block.components.get(component?)?;
     let value = f32::from_bits(cell.value.load(Ordering::Acquire));
     (cell.active.load(Ordering::Acquire) != 0 && value.is_finite()).then_some(value)
@@ -142,6 +145,7 @@ impl Hands {
                 trigger: controller.trigger,
                 squeeze: value.or(click).unwrap_or(0.0).clamp(0.0, 1.0),
                 secondary: parts.secondary.iter().any(|c| read(block, Some(*c)).is_some_and(|v| v > 0.5)),
+                has_stick: parts.stick.is_some(),
                 stick: parts.stick.and_then(pair).unwrap_or(Vec2::ZERO),
                 pad: parts.pad.filter(|[_, _, touch]| read(block, Some(*touch)).is_some_and(|t| t > 0.5)).and_then(|[x, y, _]| pair([x, y])),
             });

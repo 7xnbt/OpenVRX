@@ -219,7 +219,7 @@ fn lines(mut from: impl Read, each: &dyn Fn(String)) {
 
 impl Firmware {
     /// The window with devices in it, for pictures.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub fn showing(status: FirmwareStatus) -> Self {
         Self { status: Some(status), looking: Ask::unanswered(), ..Self::default() }
     }
@@ -510,22 +510,23 @@ mod tests {
         assert_eq!(capital(""), "");
     }
 
-    #[cfg(windows)]
     fn step(script: &str) -> FirmwareStep {
-        let program = std::env::var("ComSpec").unwrap_or_else(|_| r"C:\Windows\System32\cmd.exe".into());
-        FirmwareStep { part: "Main firmware".into(), program, arguments: vec!["/C".into(), script.into()], ..FirmwareStep::default() }
+        let (program, first) = if cfg!(windows) {
+            (std::env::var("ComSpec").unwrap_or_else(|_| r"C:\Windows\System32\cmd.exe".into()), "/C")
+        } else {
+            ("/bin/sh".into(), "-c")
+        };
+        FirmwareStep { part: "Main firmware".into(), program, arguments: vec![first.into(), script.into()], ..FirmwareStep::default() }
     }
 
-    #[cfg(windows)]
     fn news_of(steps: &[FirmwareStep]) -> Vec<News> {
         let news = Mutex::new(Vec::new());
         run_steps(steps, &|one| news.lock().unwrap().push(one));
         news.into_inner().unwrap()
     }
 
-    /// The updater is stood in for by `cmd`, printing what SteamVR's log
+    /// The updater is stood in for by `cmd` or `sh`, printing what SteamVR's log
     /// shows the updater print.
-    #[cfg(windows)]
     #[test]
     fn a_step_that_works_is_run_once_and_its_lines_are_passed_on() {
         let news = news_of(&[step("echo Starting update...&& echo Successfully updated firmware.")]);
@@ -535,7 +536,6 @@ mod tests {
         assert_eq!(news.iter().filter(|n| matches!(n, News::Step(_))).count(), 1);
     }
 
-    #[cfg(windows)]
     #[test]
     fn a_failing_step_is_tried_once_more_and_stops_the_rest() {
         let failing = step("echo Error: update completed but device did not reconnect&& exit 22");
@@ -552,7 +552,6 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
     #[test]
     fn an_error_line_with_a_good_exit_is_still_an_error() {
         let news = news_of(&[step("echo Found0 matching devices")]);

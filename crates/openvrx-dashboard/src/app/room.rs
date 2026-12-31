@@ -9,7 +9,7 @@ use openvrx_brand::theme::Tone;
 use openvrx_core::components::HapticEvent;
 use openvrx_ipc::shared::DEVICE_POSE_VALID;
 use openvrx_room_setup::{
-    needs_setup, CalibrationQuality, FloorStep, HeadsetFloor, HeadsetFloorStep, Lying, Method, Seen, Stage, Step, Wizard,
+    needs_setup, CalibrationQuality, FloorStep, HeadsetFloor, HeadsetFloorStep, Lying, Method, Seen, Stage, Step, Wizard, SETUP_KEPT,
 };
 
 use super::{floor, App};
@@ -31,8 +31,6 @@ const FARTHEST: f32 = 6.0;
 /// A controller this close to the floor draws where it is, wherever it
 /// points.
 const ON_THE_FLOOR: f32 = 0.12;
-/// A setup that was interrupted is kept for this long.
-const KEPT: Duration = Duration::from_secs(600);
 /// A corner was marked.
 const MARKED: HapticEvent = HapticEvent { duration_secs: 0.04, frequency_hz: 0.0, amplitude: 0.6 };
 /// The edge is complete.
@@ -201,7 +199,9 @@ impl App {
         let (now, holder) = (self.seconds(), self.state.room.status.set_up_by);
         let wizard = self.state.room.wizard.as_ref().filter(|_| self.state.page == Page::Room && self.view.open);
         if let Some(told) = self.claim.step(wizard, holder, now) {
-            self.worker.order(Order::RoomSetup(told));
+            // An update of OpenVRX waits for it as long as the user can go on.
+            let left = !told.under_way && self.tracer.is_interrupted();
+            self.worker.order(Order::RoomSetup(told, left));
         }
         let elsewhere = self.claim.elsewhere(holder, now);
         // Also while the dashboard is closed.
@@ -256,7 +256,7 @@ impl App {
     /// has become another one.
     fn keep_setup(&mut self, hands: &[HandState], now: Instant) {
         let on_page = self.state.page == Page::Room && self.view.open;
-        if self.tracer.left.is_some_and(|since| now.saturating_duration_since(since) > KEPT) {
+        if self.tracer.left.is_some_and(|since| now.saturating_duration_since(since) > SETUP_KEPT) {
             self.end_setup();
         }
         let elsewhere = self.state.room.elsewhere.is_some();

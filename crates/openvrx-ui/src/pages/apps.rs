@@ -2,11 +2,11 @@
 //! application has for itself.
 
 mod binding_editor;
-mod bindings;
+pub(super) mod bindings;
 mod library;
 mod limits;
 mod picture;
-mod steamvr;
+pub(super) mod steamvr;
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -23,6 +23,7 @@ use openvrx_ipc::status::{ApplicationSource, SessionSummary};
 use openvrx_ipc::switching::WaitingStart;
 
 use super::{display, runtime_required, PageCtx};
+use crate::app::{AppAction, Page};
 use crate::backend::Command;
 use crate::platform;
 
@@ -33,7 +34,6 @@ pub struct State {
     new_key: String,
     /// The application whose own page is shown, by key.
     pub open: Option<String>,
-    import: Option<Result<Vec<String>, String>>,
     /// The open dialog for a program to add.
     adding: Option<Receiver<Option<PathBuf>>>,
     /// The controller bindings of the application whose page is shown.
@@ -71,11 +71,15 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
             library::card(ui, ctx);
             // Up here while games may start without VR.
             let elsewhere = Elsewhere::of(&before.compat);
-            if elsewhere == Elsewhere::NoVr {
+            if elsewhere == Elsewhere::NoVr && !platform::PREVIEW {
                 games_card(ui, elsewhere, &mut config);
             }
             profiles_card(ui, ctx, &mut config);
-            import_card(ui, ctx, &mut config);
+            // Neither Steam nor SteamVR has anything for it on macOS.
+            if platform::PREVIEW {
+                return;
+            }
+            import_card(ui, ctx);
             if elsewhere != Elsewhere::NoVr {
                 games_card(ui, elsewhere, &mut config);
             }
@@ -86,12 +90,19 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     }
 }
 
+/// Programs have no ending of their own on Linux.
+const PROGRAMS: (&str, &str) = if cfg!(windows) { ("Programs", "*.exe") } else { ("Programs", "*.*") };
+
 /// The button that adds a program to the library.
 fn add_button(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
+    // Nothing could start it.
+    if platform::PREVIEW {
+        return;
+    }
     let button = Btn::secondary("Add a program").icon(icons::PLUS).small();
     let response = ui.add_enabled(ctx.state.apps.adding.is_none(), button);
     if response.on_hover_text("For VR programs that didn't come from Steam").clicked() {
-        ctx.state.apps.adding = Some(platform::pick_file("Choose a VR program", &[("Programs", "*.exe")], None));
+        ctx.state.apps.adding = Some(platform::pick_file("Choose a VR program", &[PROGRAMS], None));
     }
 }
 
@@ -408,54 +419,15 @@ fn profiles_card(ui: &mut Ui, ctx: &mut PageCtx<'_>, config: &mut RuntimeConfig)
 // ---------------------------------------------------------------------------
 // Import
 
-fn steamvr_settings() -> Option<PathBuf> {
-    platform::steam_dir().map(|steam| steam.join("config").join("steamvr.vrsettings")).filter(|path| path.is_file())
-}
-
-fn import_card(ui: &mut Ui, ctx: &mut PageCtx<'_>, config: &mut RuntimeConfig) {
-    let p = palette();
+/// Where the settings and bindings of applications can be taken over.
+fn import_card(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     widgets::card(ui, |ui| {
-        widgets::card_header(ui, icons::DOWNLOAD_SIMPLE, "Import from SteamVR", Some("The settings SteamVR has for single applications"), |_| {});
-        ui.add_space(2.0);
-        if ui.add(Btn::secondary("Import").icon(icons::DOWNLOAD_SIMPLE).small()).clicked() {
-            let hz = display::refresh_hz(config, ctx.model);
-            let result = import(hz, config);
-            ctx.state.apps.import = Some(result);
-        }
-        ui.label(RichText::new("SteamVR's own file is only read.").font(font::regular(12.5)).color(p.text_dim));
-        match &ctx.state.apps.import {
-            None => {}
-            Some(Err(why)) => widgets::callout(ui, icons::WARNING_CIRCLE, Tone::Bad, why),
-            Some(Ok(lines)) => {
-                let (first, rest) = lines.split_first().map_or(("", [].as_slice()), |(first, rest)| (first.as_str(), rest));
-                widgets::callout(ui, icons::CHECK_CIRCLE, Tone::Ok, first);
-                if !rest.is_empty() {
-                    let title = format!("{} not taken over as they are", rest.len());
-                    egui::CollapsingHeader::new(RichText::new(title).color(p.text)).id_salt("import-notes").show(ui, |ui| {
-                        for line in rest {
-                            ui.add(egui::Label::new(RichText::new(line).font(font::regular(12.5)).color(p.text_dim)).wrap());
-                        }
-                    });
-                }
+        widgets::card_header(ui, icons::DOWNLOAD_SIMPLE, "Import from SteamVR", Some("Settings and controller bindings of single applications"), |ui| {
+            if ui.add(Btn::secondary("Open").small()).clicked() {
+                ctx.actions.push(AppAction::Navigate(Page::SteamVr));
             }
-        }
+        });
     });
-}
-
-/// Import the settings of applications; the first line says what came of it,
-/// the others what didn't come along.
-fn import(hz: f32, config: &mut RuntimeConfig) -> Result<Vec<String>, String> {
-    let path = steamvr_settings().ok_or("SteamVR has no settings file on this PC.")?;
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("{} can't be read: {e}", path.display()))?;
-    let import = steamvr::read(&text, hz, config).map_err(|e| format!("{} can't be understood: {e}", path.display()))?;
-    steamvr::apply(&import, config);
-    let mut lines = vec![match import.profiles.len() {
-        0 => "SteamVR has no settings for single applications that OpenVRX could use.".to_owned(),
-        1 => "Took over the settings of one application.".to_owned(),
-        n => format!("Took over the settings of {n} applications."),
-    }];
-    lines.extend(import.notes);
-    Ok(lines)
 }
 
 // ---------------------------------------------------------------------------

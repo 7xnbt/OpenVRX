@@ -24,8 +24,9 @@ pub struct SettingsWindow {
     pub since: f64,
     /// Scroll the page to here, once.
     pub scroll_to: Option<f32>,
-    /// The page whose line in the sidebar was last brought into view.
-    revealed: Option<Page>,
+    /// The page whose line in the sidebar was last brought into view, and how
+    /// high the part with these lines was then.
+    revealed: Option<(Page, f32)>,
     /// The status window's background, when the sidebar has it too.
     background: BackgroundCache,
     /// What is searched for.  The hits stand where the categories are.
@@ -129,15 +130,17 @@ impl SettingsWindow {
                 egui::ScrollArea::vertical().id_salt("settings-pages").auto_shrink([false, false]).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.add_space(LIST_TOP);
+                    let height = ui.clip_rect().height();
                     for page in Page::ALL {
                         if page.advanced() && !ctx.prefs.advanced {
                             continue;
                         }
                         let item = widgets::nav_item_in(ui, &side, (page.icon(), Some(page.place())), page.title(), self.page == page, None);
-                        // Opened from elsewhere, it may be below the others.
-                        if self.page == page && self.revealed != Some(page) {
+                        // Opened from elsewhere, it may be below the others.  A new
+                        // window only knows its size after its first frame.
+                        if self.page == page && self.revealed != Some((page, height)) {
                             item.scroll_to_me(None);
-                            self.revealed = Some(page);
+                            self.revealed = Some((page, height));
                         }
                         if item.clicked() {
                             self.go(page, now);

@@ -3,8 +3,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use openvrx_client::Inputs;
 use openvrx_core::time::shared_now_ns;
-use openvrx_ipc::shared::{DeviceBlock, Placement};
+use openvrx_ipc::shared::Placement;
 
 use super::controllers::Hands;
 use super::paths::Paths;
@@ -166,8 +167,9 @@ impl Attached {
         self.plan.follow(hands, present, &self.suggested, program)
     }
 
-    /// Read everything.
-    fn update<'b>(&mut self, active: &[Active], blocks: impl Fn(u32) -> Option<&'b DeviceBlock>, now: u64) {
+    /// Read everything.  `inputs` has what the program is to know of a
+    /// device.
+    fn update<'b>(&mut self, active: &[Active], inputs: impl Fn(u32) -> Option<Inputs<'b>>, now: u64) {
         let priority = |binding: &Binding| {
             let its = |a: &&Active| a.set == binding.action.set.handle && (a.user == XR_NULL_PATH || a.user == binding.user);
             active.iter().filter(its).map(|a| a.priority).max()
@@ -181,17 +183,19 @@ impl Attached {
         }
         let mut states: HashMap<(XrAction, XrPath), State> = HashMap::with_capacity(self.states.len());
         let Plan { holders, bindings, .. } = &mut self.plan;
+        // Once for each device, so that all that is read of it now agrees.
+        let inputs: Vec<Option<Inputs>> = holders.iter().map(|holder| inputs(holder.device)).collect();
         for binding in bindings {
             let priority = priority(binding);
             let holder = &holders[binding.holder];
-            let block = blocks(holder.device).filter(|_| priority.is_some() && (is_shared(binding) || priority == highest[binding.input]));
-            let Some(block) = block else {
+            let is_wanted = priority.is_some() && (is_shared(binding) || priority == highest[binding.input]);
+            let Some(inputs) = inputs[binding.holder].as_ref().filter(|_| is_wanted) else {
                 binding.memory = Default::default();
                 continue;
             };
-            let reading = binding.source.read(block, &mut binding.memory);
+            let reading = binding.source.read(inputs, &mut binding.memory);
             let pose = match binding.source {
-                Source::Pose(pose) => Some((holder.device, holder.pose(pose, block))),
+                Source::Pose(pose) => Some((holder.device, holder.pose(pose, inputs.block()))),
                 _ => None,
             };
             let hand = Some(binding.user).filter(|user| binding.action.hands.contains(user));
@@ -238,7 +242,9 @@ pub unsafe extern "system" fn sync(session: XrSession, info: *const XrActionsSyn
             }
             let program = Program { paths: &instance.paths, version_1_1: instance.is_1_1(), enabled: instance.enabled };
             let changed = attached.follow(&mut lock(&session.input.hands), &present, program);
-            attached.update(&active, |device| session.link().block().devices.get(device as usize), shared_now_ns());
+            let kind = session.client.kind();
+            let inputs = |device: u32| session.link().block().devices.get(device as usize).map(|block| Inputs::new(block, kind));
+            attached.update(&active, inputs, shared_now_ns());
             changed
         };
         if changed {

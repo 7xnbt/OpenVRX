@@ -106,11 +106,14 @@ impl Default for AppLimits {
     }
 }
 
-/// A Windows handle, and the process whose handle it is.
+/// A handle of the system, and the process whose handle it is.
 ///
 /// The daemon duplicates handles into the application where it may; if it
 /// may not (the application runs as administrator), it names itself and the
 /// application fetches the handle.
+///
+/// On Linux the process is always the daemon, and the number is one to fetch
+/// a file descriptor with (`openvrx_ipc::descriptors`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteHandle {
     /// Process the handle is valid in.

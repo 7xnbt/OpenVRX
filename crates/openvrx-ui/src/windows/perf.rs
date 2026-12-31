@@ -408,10 +408,41 @@ impl PerfWindow {
                     ui.label(RichText::new("GPU timer queries aren't available on this driver.").color(p.text_faint));
                 }
                 ui.label(RichText::new(format!("{} triangles, {} draw calls per view", stats.triangles, stats.draw_calls)).color(p.text_dim));
+                if let Some(missing) = stats.missing_models.text() {
+                    // A column would stretch the lines to its width.
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| ui.label(RichText::new(missing).color(p.text_dim)));
+                }
             }
             if !stats.gl_info.is_empty() {
                 ui.add(egui::Label::new(RichText::new(&stats.gl_info).font(font::regular(11.5)).color(p.text_faint)).wrap());
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::Conn;
+    use crate::render::MissingModels;
+
+    /// The VR View itself doesn't write over its picture.
+    #[test]
+    fn models_that_the_vr_view_misses_are_named_with_its_numbers() {
+        let ctx = egui::Context::default();
+        openvrx_brand::theme::install_fonts(&ctx);
+        let mut window = PerfWindow { view: View::Runtime, ..PerfWindow::default() };
+        let mut model = Model::default();
+        model.conn = Conn::Connected;
+        let missing_models = MissingModels { replaced: vec!["a_headset".into()], not_drawn: Vec::new() };
+        let stats = Arc::new(Mutex::new(RenderStats { missing_models, ..RenderStats::default() }));
+        for vr_view_open in [true, false] {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1100.0, 900.0))), ..Default::default() };
+            let output = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| window.show(ui, &model, &stats, vr_view_open, &mut Vec::new()));
+            });
+            let names = |shape: &Shape| matches!(shape, Shape::Text(text) if text.galley.text() == "Models not found, shown with SteamVR's generic ones: a_headset");
+            assert_eq!(output.shapes.iter().any(|shape| names(&shape.shape)), vr_view_open);
+        }
     }
 }

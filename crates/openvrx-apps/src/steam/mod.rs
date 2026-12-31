@@ -3,7 +3,19 @@
 
 mod appinfo;
 mod launch_option;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod linux;
 pub(crate) mod pictures;
+#[cfg(windows)]
+mod windows;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use linux as system;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) use linux::program;
+pub(crate) use system::{find, is_running};
+#[cfg(windows)]
+use windows as system;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
@@ -15,12 +27,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::application::{same_path, steam_key, Application};
 use crate::files::{below, read_text};
-use crate::inspect::{files, inspect, shown, Findings};
+use crate::inspect::{files, inspect_for_steam, shown, Findings};
 use crate::keyvalues::{parse_text, Node};
 use crate::together;
-use crate::win::registry::Root;
-use crate::win::Process;
 use crate::ScanProblem;
+use launch_option::LaunchOption;
 
 /// SteamVR itself, which is the other runtime and nothing to start on this
 /// one.  Steam's code looks for it under both numbers.
@@ -59,40 +70,6 @@ struct Installed {
     complete: bool,
     /// Branch that is installed; empty for the public one.
     branch: String,
-}
-
-/// Steam's folder, as Steam notes it in the registry.
-pub(crate) fn find() -> Option<PathBuf> {
-    let noted = [
-        (Root::CurrentUser, r"Software\Valve\Steam", "SteamPath"),
-        (Root::LocalMachine, r"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath"),
-        (Root::LocalMachine, r"SOFTWARE\Valve\Steam", "InstallPath"),
-    ];
-    let noted: Vec<PathBuf> = noted
-        .iter()
-        .filter_map(|(root, key, name)| root.read_text(key, name))
-        // Steam writes it with the wrong kind of slashes.
-        .map(|path| Path::new(&path).components().collect())
-        .collect();
-    let found = noted.iter().find(|path| path.join("steamapps").is_dir())?;
-    // It also writes it in lower case there, and properly in the other places.
-    let proper = |path: &&PathBuf| same_path(path, found) && path.to_string_lossy().chars().any(char::is_uppercase);
-    Some(noted.iter().skip(1).find(proper).unwrap_or(found).clone())
-}
-
-/// True when Steam is running.  Games that use Steam's library look at the
-/// same note to find out.
-pub(crate) fn is_running() -> bool {
-    let id = match Root::CurrentUser.read(r"Software\Valve\Steam\ActiveProcess", "pid") {
-        Ok(value) => value.and_then(|value| value.number()).unwrap_or(0),
-        Err(error) => {
-            tracing::debug!(%error, "it is unknown whether Steam is running");
-            0
-        }
-    };
-    // Windows may have given the number to another process since.
-    let program = (id != 0).then(|| Process::open(id)?.program()).flatten();
-    program.is_some_and(|program| shown(&program).eq_ignore_ascii_case("steam.exe"))
 }
 
 /// Find the VR applications below Steam's folder and in its other libraries.
@@ -194,6 +171,20 @@ fn installed(id: u32, steamapps: &Path, root: &Node) -> Result<Installed, String
     })
 }
 
+/// How to start an app.  With several systems to choose from, the one whose
+/// program is installed counts.
+fn way(info: &Node, app: &Installed) -> Result<LaunchOption, String> {
+    let mut ways = system::SYSTEMS.iter().map(|system| launch_option::choose(info, &app.branch, system));
+    let first = ways.next().unwrap_or_else(|| Err("Steam knows no way to start it.".into()));
+    let is_there = |way: &LaunchOption| below(&app.folder, &way.executable).is_file();
+    if system::SYSTEMS.len() == 1 || first.as_ref().is_ok_and(is_there) {
+        return first;
+    }
+    let others: Vec<LaunchOption> = ways.flatten().collect();
+    let there = others.iter().position(is_there).or((first.is_err() && !others.is_empty()).then_some(0));
+    there.map_or(first, |index| Ok(others[index].clone()))
+}
+
 /// Describe an app, or nothing when it isn't for VR.
 fn application(steam: &Path, app: &Installed, info: Option<&Node>, registered: Option<&Registration>) -> Option<Application> {
     let mut found = Application {
@@ -223,7 +214,7 @@ fn application(steam: &Path, app: &Installed, info: Option<&Node>, registered: O
             }
             name = info.at(&["common", "name"]).and_then(Node::as_text).map(|name| name.trim().to_owned());
             found.apis = supported(info);
-            match launch_option::choose(info, &app.branch) {
+            match way(info, app) {
                 Ok(option) => {
                     found.kind = option.kind;
                     found.arguments = option.arguments;
@@ -235,7 +226,7 @@ fn application(steam: &Path, app: &Installed, info: Option<&Node>, registered: O
                     } else {
                         let program = below(&app.folder, &option.executable);
                         let findings = if program.is_file() || !app.complete {
-                            inspect(&program, Some(&app.folder))
+                            inspect_for_steam(&program, Some(&app.folder))
                         } else {
                             Findings::problem(format!("Its program {} is missing. Let Steam check the game's files.", shown(&program)))
                         };
@@ -250,7 +241,7 @@ fn application(steam: &Path, app: &Installed, info: Option<&Node>, registered: O
         // app's files have to do.
         None => {
             let program = likely_program(&app.folder);
-            let findings = program.as_ref().map(|program| inspect(program, Some(&app.folder)));
+            let findings = program.as_ref().map(|program| inspect_for_steam(program, Some(&app.folder)));
             found.program = program;
             found.guess = registered.is_none();
             if let Some(registered) = registered {
@@ -297,7 +288,7 @@ fn likely_program(folder: &Path) -> Option<PathBuf> {
     let mut programs: Vec<PathBuf> = files(folder)
         .filter(|path| {
             let name = shown(path).to_ascii_lowercase();
-            name.ends_with(".exe") && !HELPERS.iter().any(|helper| name.contains(helper))
+            system::PROGRAMS.iter().any(|ending| name.ends_with(ending)) && !HELPERS.iter().any(|helper| name.contains(helper))
         })
         .collect();
     if programs.len() > 1 {
@@ -360,7 +351,7 @@ mod tests {
         let list = format!(
             "\"libraryfolders\"\n{{\n\"0\" {{ \"path\" \"{}\" }}\n\
              \"1\" {{ \"path\" \"{}\" \"apps\" {{ \"2\" \"5\" }} }}\n\"contentstatsid\" \"-1\"\n}}",
-            steam.path().display().to_string().replace('\\', "\\\\").to_uppercase(),
+            if cfg!(windows) { steam.path().display().to_string().replace('\\', "\\\\").to_uppercase() } else { format!("{}/", steam.path().display()) },
             other.display().to_string().replace('\\', "\\\\"),
         );
         steam.write(r"steamapps\libraryfolders.vdf", list);
@@ -388,7 +379,7 @@ mod tests {
 
         let (scan, problems) = look(&steam);
         assert_eq!(problems, []);
-        let cube = steam.path().join(r"steamapps\common\Cube");
+        let cube = steam.at(r"steamapps\common\Cube");
         assert_eq!(
             scan.applications[0],
             Application {
@@ -415,7 +406,7 @@ mod tests {
         let panel = &scan.applications[1];
         assert_eq!((panel.name.as_str(), panel.kind, panel.problem.as_deref()), ("Panel", AppKind::Overlay, None));
         assert_eq!(panel.apis, [AppApi::OpenVr]);
-        assert!(same_path(panel.working_folder.as_ref().unwrap(), &other.join(r"steamapps\common\Panel Tool\bin")));
+        assert!(same_path(panel.working_folder.as_ref().unwrap(), &steam.at(r"Other Drive\steamapps\common\Panel Tool\bin")));
         assert_eq!(scan.applications.len(), 2);
         assert_eq!(scan.folders.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [1, 2, 3]);
     }
@@ -437,7 +428,7 @@ mod tests {
         }
         steam.write(r"steamapps\common\Game 2\game.exe", protected());
         let (scan, _) = look(&steam);
-        assert_eq!((scan.applications[1].problem.as_deref(), scan.applications[1].notes.len()), (None, 1));
+        assert_eq!((scan.applications[1].problem.as_deref(), scan.applications[1].notes.len()), (None, usize::from(cfg!(windows))));
     }
 
     #[test]

@@ -26,21 +26,23 @@ fn room() -> openvrx_room_setup::RoomSetup {
 }
 
 /// The Settings window without a window, of a made-up runtime.
-struct Shown {
+pub struct Shown {
     ctx: egui::Context,
+    pub size: egui::Vec2,
     backend: Backend,
     library: Arc<AssetLibrary>,
     renderer: Arc<Mutex<Renderer>>,
-    model: Model,
-    prefs: Prefs,
-    state: PageState,
-    window: SettingsWindow,
-    now: f64,
-    actions: Vec<AppAction>,
+    pub model: Model,
+    pub view: RuntimeView,
+    pub prefs: Prefs,
+    pub state: PageState,
+    pub window: SettingsWindow,
+    pub now: f64,
+    pub actions: Vec<AppAction>,
 }
 
 impl Shown {
-    fn new(name: &str) -> Shown {
+    pub fn new(name: &str) -> Shown {
         let ctx = egui::Context::default();
         openvrx_brand::theme::install_fonts(&ctx);
         let name = format!("openvrx-find-{name}-{}", std::process::id());
@@ -58,15 +60,16 @@ impl Shown {
         model.devices =
             vec![test_device(0, DeviceClass::HeadMountedDisplay), test_device(1, DeviceClass::Controller), test_device(2, DeviceClass::GenericTracker)];
         let (prefs, state, window) = Default::default();
-        Shown { ctx, backend, library, renderer, model, prefs, state, window, now: 1.0, actions: Vec::new() }
+        let view = RuntimeView::Running;
+        Shown { ctx, size: SIZE, backend, library, renderer, model, view, prefs, state, window, now: 1.0, actions: Vec::new() }
     }
 
     /// Draw it a tenth of a second later, and maybe do something to it first.
-    fn frame(&mut self, events: Vec<Event>, act: impl FnOnce(&mut SettingsWindow, &mut PageCtx<'_>)) -> egui::FullOutput {
+    pub fn frame(&mut self, events: Vec<Event>, act: impl FnOnce(&mut SettingsWindow, &mut PageCtx<'_>)) -> egui::FullOutput {
         self.now += 0.1;
         let modifiers = events.iter().find_map(|e| if let Event::Key { modifiers, .. } = e { Some(*modifiers) } else { None }).unwrap_or_default();
         let input =
-            RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, SIZE)), time: Some(self.now), events, modifiers, focused: true, ..Default::default() };
+            RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, self.size)), time: Some(self.now), events, modifiers, focused: true, ..Default::default() };
         let mut act = Some(act);
         self.ctx.run(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -76,7 +79,7 @@ impl Shown {
                     prefs: &mut self.prefs,
                     state: &mut self.state,
                     now: self.now,
-                    view: RuntimeView::Running,
+                    view: self.view,
                     actions: &mut self.actions,
                     daemon_exe: None,
                     library: &self.library,
@@ -99,10 +102,17 @@ impl Shown {
     fn type_in(&mut self, text: &str) -> egui::FullOutput {
         self.frame(vec![Event::Text(text.to_owned())], |_, _| {})
     }
+
+    pub fn click(&mut self, pos: egui::Pos2) {
+        let button = |pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        self.frame(vec![Event::PointerMoved(pos)], |_, _| {});
+        self.frame(vec![button(true)], |_, _| {});
+        self.frame(vec![button(false)], |_, _| {});
+    }
 }
 
 /// Where a text was drawn, if any of it can be seen.
-fn place_of(output: &egui::FullOutput, text: &str) -> Vec<Rect> {
+pub fn place_of(output: &egui::FullOutput, text: &str) -> Vec<Rect> {
     fn look(shape: &egui::Shape, text: &str, clip: Rect, places: &mut Vec<Rect>) {
         match shape {
             egui::Shape::Text(drawn) if drawn.galley.text() == text => {
@@ -141,7 +151,7 @@ fn settings_are_found_by_what_people_call_them() {
         ("bluetooth", "Bluetooth", "Bluetooth"),
         ("accent", "Accent color", "Personalize"),
         ("replace picture", "Each device icon", "Personalize"),
-        #[cfg(windows)]
+        ("scale the surroundings", "Scene", "Personalize"),
         ("act as steamvr", "Act as SteamVR while OpenVRX runs", "Startup / Shutdown"),
     ] {
         assert!(titles(query).contains(&(title, page)), "{query}: {:?}", titles(query));
@@ -183,6 +193,18 @@ fn every_hit_leads_to_a_place_on_its_page() {
         }
     }
     assert!(lost.is_empty(), "not on their pages: {lost:#?}");
+}
+
+#[test]
+fn the_category_of_a_page_that_was_opened_from_elsewhere_is_in_view() {
+    let mut shown = Shown::new("category");
+    // A new window only knows its size after its first frame.
+    shown.size = vec2(10_000.0, 10_000.0);
+    shown.frame(Vec::new(), |window, page| window.go(Page::About, page.now));
+    shown.size = vec2(800.0, 560.0);
+    let output = (0..12).map(|_| shown.frame(Vec::new(), |_, _| {})).last().unwrap();
+    let places = place_of(&output, "About");
+    assert!(places.iter().any(|place| place.right() < 208.0), "beside its title: {places:?}");
 }
 
 #[test]

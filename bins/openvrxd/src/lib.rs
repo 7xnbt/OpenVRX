@@ -18,8 +18,6 @@
 //! before is kept as `openvrxd.previous.log`.  Where it crashed is written to
 //! `logs/openvrxd.crash.txt`.
 
-#![cfg(windows)]
-
 pub mod daemon;
 pub mod dashboard;
 pub mod options;
@@ -30,7 +28,6 @@ mod base_stations;
 mod camera_view;
 mod client_files;
 mod comfort;
-#[cfg(windows)]
 mod compat;
 mod compositor;
 mod console;
@@ -48,6 +45,7 @@ mod room;
 mod service;
 mod settings;
 mod simulation;
+mod system;
 mod timing;
 
 use std::sync::Arc;
@@ -66,6 +64,8 @@ pub use crate::client_files::ClientLibraries;
 use crate::dashboard::Program;
 use crate::instance::OnlyRuntime;
 use crate::options::{CommandLine, Options};
+pub use crate::system::end_process;
+use crate::system::{raise_priority, FineTimer, Told};
 
 /// Exit code when something went wrong.
 pub const EXIT_FAILED: i32 = 1;
@@ -159,8 +159,13 @@ pub fn main(arguments: &[String], programs: Programs) -> i32 {
 
 async fn run(options: &Options, programs: Programs, arguments: &[String]) -> Result<(), String> {
     let _timer = FineTimer::new();
-    #[cfg(windows)]
+    let mut told = Told::listen();
     raise_priority();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        system::notice_ended_children();
+        system::remove_left_behind();
+    }
     let daemon = Daemon::new(options)?;
     note_how_to_start(&programs.mode, arguments);
     if let Some(libraries) = &programs.client {
@@ -170,7 +175,6 @@ async fn run(options: &Options, programs: Programs, arguments: &[String]) -> Res
     }
     let hub = ServerHub::default();
     // After the libraries: programs are led to them.
-    #[cfg(windows)]
     let compat = compat::start(&daemon, hub.clients.clone());
 
     tokio::spawn(forward_events(daemon.runtime.events().subscribe(), hub.subscribers.clone()));
@@ -201,14 +205,7 @@ async fn run(options: &Options, programs: Programs, arguments: &[String]) -> Res
     let mut served = None;
     tokio::select! {
         () = daemon.stopped() => {}
-        result = tokio::signal::ctrl_c() => match result {
-            Ok(()) => tracing::info!("Ctrl+C was pressed"),
-            // Without a console there is nothing to wait for.
-            Err(error) => {
-                tracing::debug!(%error, "Ctrl+C can't be noticed");
-                daemon.stopped().await;
-            }
-        },
+        () = told.wait(&daemon) => {}
         result = &mut server => served = Some(result),
     }
 
@@ -216,12 +213,11 @@ async fn run(options: &Options, programs: Programs, arguments: &[String]) -> Res
     end_by_force_after(LONGEST_END);
     daemon.say_goodbye().await;
     // Programs started from now on find what was there before OpenVRX.
-    #[cfg(windows)]
     drop(compat);
     if let Err(error) = starting.await {
         tracing::error!(%error, "starting the devices failed");
     }
-    // Windows gets its sound devices back, and nothing is turned off any
+    // The system gets its sound devices back, and nothing is turned off any
     // more while the drivers end.
     drop(comfort);
     // The camera goes off before its driver ends.
@@ -323,7 +319,7 @@ fn end_by_force_after(time: Duration) {
     let watchdog = std::thread::Builder::new().name("watchdog".into()).spawn(move || {
         std::thread::sleep(time);
         tracing::error!("something doesn't stop; the process ends without it");
-        std::process::exit(EXIT_FAILED);
+        end_process(EXIT_FAILED);
     });
     if let Err(error) = watchdog {
         tracing::warn!(%error, "nothing will end the process if it hangs");
@@ -337,46 +333,4 @@ fn log_panics() {
         tracing::error!(thread = thread.name().unwrap_or("?"), backtrace = %std::backtrace::Backtrace::force_capture(), "{info}");
         print(info);
     }));
-}
-
-/// Run before ordinary programs, as SteamVR's server and compositor do.  The
-/// drivers run in this process, and some of them do all their tracking here:
-/// Oasis looks through the cameras of Windows Mixed Reality headsets on
-/// threads of its own.  At normal priority a game that keeps every core busy,
-/// as most do while they load, starves that tracking until it loses its way
-/// and the world drifts.  Nothing here spins: the threads sleep until there
-/// is something to do.
-#[cfg(windows)]
-fn raise_priority() {
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetPriorityClass, HIGH_PRIORITY_CLASS};
-    // SAFETY: plain calls for this process; the result is checked.
-    if unsafe { SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS) } == 0 {
-        tracing::warn!(error = %std::io::Error::last_os_error(), "the runtime keeps a normal priority; tracking and the picture may suffer while programs are busy");
-    } else {
-        tracing::info!("the runtime runs before ordinary programs");
-    }
-}
-
-/// Windows wakes sleeping threads every 15.6 ms unless a program asks for
-/// more.  Drivers rely on their host to do so.
-struct FineTimer(bool);
-
-impl FineTimer {
-    fn new() -> Self {
-        // SAFETY: a plain call with a constant.
-        let code = unsafe { windows_sys::Win32::Media::timeBeginPeriod(1) };
-        if code != 0 {
-            tracing::warn!(code, "the timer stays coarse");
-        }
-        Self(code == 0)
-    }
-}
-
-impl Drop for FineTimer {
-    fn drop(&mut self) {
-        if self.0 {
-            // SAFETY: undoes the call in `new`.
-            unsafe { windows_sys::Win32::Media::timeEndPeriod(1) };
-        }
-    }
 }

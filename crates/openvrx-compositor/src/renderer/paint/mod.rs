@@ -11,6 +11,7 @@
 
 pub mod boundary;
 pub mod camera;
+pub mod joined;
 pub mod layers;
 pub mod lens;
 pub mod models;
@@ -25,7 +26,8 @@ pub mod tools;
 use std::cell::RefCell;
 use std::sync::Arc;
 
-use openvrx_core::display::DisplayGeometry;
+use glam::Quat;
+use openvrx_core::display::{DisplayGeometry, Fov};
 use windows::core::Result;
 use windows::Win32::Graphics::Direct3D11::{ID3D11DepthStencilView, ID3D11RenderTargetView, ID3D11ShaderResourceView};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
@@ -111,7 +113,7 @@ impl Painter {
         self.tools.begin();
         for (eye, image) in canvas.targets.eyes.iter().enumerate() {
             match &picture.eyes {
-                Some(views) => self.draw_eye(canvas, picture, eye, &views[eye])?,
+                Some(views) => self.draw_eye(canvas, picture, eye, &views[eye], image)?,
                 None => self.tools.clear(&image.target, [0.0, 0.0, 0.0, 1.0]),
             }
         }
@@ -119,9 +121,18 @@ impl Painter {
         Ok(())
     }
 
-    fn draw_eye(&self, canvas: &Canvas, picture: &Picture, eye: usize, view: &EyeView) -> Result<()> {
+    /// Draw what one eye sees of a picture into an image of its own, which has
+    /// the size of the canvas' eye images.  Those stay as they are.
+    pub fn draw_apart(&self, canvas: &Canvas, picture: &Picture, eye: usize, image: &Image) -> Result<()> {
+        let Some(views) = &picture.eyes else { return Ok(()) };
+        self.tools.begin();
+        self.draw_eye(canvas, picture, eye, &views[eye], image)?;
+        self.tools.no_target();
+        Ok(())
+    }
+
+    fn draw_eye(&self, canvas: &Canvas, picture: &Picture, eye: usize, view: &EyeView, image: &Image) -> Result<()> {
         let (tools, targets) = (&self.tools, &canvas.targets);
-        let image = &targets.eyes[eye];
         let area = image.area();
         let clip_from_room = view.fov.projection(NEAR, FAR) * view.pose.inverse().matrix();
         tools.eye(&EyeConstants {
@@ -220,6 +231,35 @@ impl Painter {
     /// the lenses.
     pub fn show(&self, canvas: &Canvas, target: &ID3D11RenderTargetView, size: [u32; 2]) -> Result<()> {
         lens::correct(&self.tools, &canvas.lenses, &canvas.geometry, &canvas.targets.eyes, target, size)?;
+        self.tools.no_target();
+        Ok(())
+    }
+
+    /// Show an eye image, which has the view `seen`, in the rectangle `into` of
+    /// a target as a camera has it that is turned against the eye by `turn` and
+    /// looks through `window`.
+    pub fn turned(&self, image: &Image, seen: Fov, turn: Quat, window: Fov, target: &ID3D11RenderTargetView, into: [f32; 4]) -> Result<()> {
+        self.tools.beyond(Edges::Same);
+        lens::turned(&self.tools, image, seen, turn, window, target, into)?;
+        self.tools.no_target();
+        Ok(())
+    }
+
+    /// Show both eye images as one picture; see [`joined::draw`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn joined(
+        &self,
+        images: [&Image; 2],
+        eyes: &joined::Eyes,
+        closeness: &mut joined::Closeness,
+        at_ns: u64,
+        turn: Quat,
+        window: Fov,
+        target: &ID3D11RenderTargetView,
+        into: [f32; 4],
+    ) -> Result<()> {
+        self.tools.beyond(Edges::Same);
+        joined::draw(&self.tools, images, eyes, closeness, at_ns, turn, window, target, into)?;
         self.tools.no_target();
         Ok(())
     }

@@ -7,6 +7,7 @@ mod first_room;
 mod runtime;
 mod secondary;
 mod touring;
+mod updating;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -17,7 +18,6 @@ use egui::{ViewportBuilder, ViewportCommand};
 use openvrx_assets::AssetLibrary;
 use openvrx_brand::color::{IconColors, Mode};
 use openvrx_brand::look::Appearance;
-use openvrx_brand::motion;
 use openvrx_brand::theme::{self, FontReport, Tone};
 use openvrx_core::events::RuntimeEvent;
 use openvrx_ipc::Endpoint;
@@ -90,7 +90,6 @@ pub enum AppAction {
     Send(Command),
     /// The settings for standing in for SteamVR were changed in the runtime's
     /// file while no runtime ran.
-    #[cfg(windows)]
     CompatStored(openvrx_config::compat::CompatConfig),
     /// Stand in for SteamVR while OpenVRX is open, or no longer.  Changes the
     /// running runtime's settings.
@@ -129,8 +128,12 @@ enum Action {
 pub struct Args {
     /// Started at login: open minimized.
     pub background: bool,
-    /// Do not start the runtime automatically.
+    /// Do not start the runtime automatically.  After an update the version
+    /// before starts this one so, or with the next argument, whichever keeps
+    /// VR as it was: both have to stay known.
     pub no_runtime: bool,
+    /// Start the runtime, whatever the settings say.
+    pub start_runtime: bool,
     /// Open Settings at this category.
     pub settings: Option<Page>,
     /// Open these windows.
@@ -139,6 +142,12 @@ pub struct Args {
     pub tour: Option<PathBuf>,
     /// Take only the screenshots whose names start like this.
     pub shots: Vec<String>,
+}
+
+impl Args {
+    fn starts_runtime(&self, prefs: &Prefs) -> bool {
+        self.start_runtime || (prefs.start_runtime_on_launch && !self.no_runtime)
+    }
 }
 
 struct OpenWindow {
@@ -226,6 +235,7 @@ pub struct App {
     /// Asks for a play area until there is one.
     first_room: first_room::FirstRoom,
     instance: Option<platform::SingleInstance>,
+    updating: updating::Updating,
     /// Where the thread goes that ends the runtime at last.
     last_thread: Option<LastThread>,
 }
@@ -241,8 +251,16 @@ impl App {
         minimized: bool,
         last_thread: LastThread,
     ) -> Self {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        platform::when_told_to_end({
+            let ctx = cc.egui_ctx.clone();
+            move || ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, ViewportCommand::Close)
+        });
+        let no_runtime = args.no_runtime;
         let app = Self::talking_to(openvrx_ipc::protocol::endpoint(), cc.egui_ctx.clone(), args, programs, loaded, instance, minimized);
-        App { last_thread: Some(last_thread), ..app }
+        let mut app = App { last_thread: Some(last_thread), ..app };
+        app.look_for_updates(&cc.egui_ctx, no_runtime);
+        app
     }
 
     /// Build the app for the runtime at `endpoint`.
@@ -314,8 +332,8 @@ impl App {
             open: BTreeMap::new(),
             toasts: Toasts::default(),
             action: Action::None,
-            autostart_pending: prefs.start_runtime_on_launch && !args.no_runtime,
-            autostart_again: prefs.start_runtime_on_launch && !args.no_runtime,
+            autostart_pending: args.starts_runtime(&prefs),
+            autostart_again: args.starts_runtime(&prefs),
             found: None,
             runtime_leaves: false,
             told_to_end: false,
@@ -341,6 +359,7 @@ impl App {
             prefs,
             first_room: first_room::FirstRoom::new(args.tour.is_some()),
             instance,
+            updating: updating::Updating::default(),
             last_thread: None,
         };
         if !app.prefs.show_splash || app.prefs.reduce_motion {
@@ -410,13 +429,17 @@ impl App {
             self.prefs.advanced = true;
         }
         self.settings.go(page, now);
+        if page == Page::About {
+            // Its top has what there is to do about an update.
+            self.settings.scroll_to = Some(0.0);
+        }
         self.prefs.last_category = page.key().to_owned();
         self.open_window(WindowKind::Settings);
     }
 
     fn show_file(&mut self, path: &Path, now: f64) {
         if let Err(e) = platform::reveal_path(path) {
-            self.notify(Notice::new(Tone::Bad, "Couldn't open Explorer", e), now);
+            self.notify(Notice::new(Tone::Bad, format!("Couldn't open {}", platform::FILE_MANAGER), e), now);
         }
     }
 
@@ -466,7 +489,6 @@ impl App {
                 AppAction::NotifyExample(n) => self.show_notice(n, now),
                 AppAction::Send(cmd) => self.backend.send(cmd),
                 // What an earlier runtime said is out of date.
-                #[cfg(windows)]
                 AppAction::CompatStored(compat) => {
                     if let Some(config) = &mut self.model.config {
                         config.compat = compat;
@@ -651,6 +673,10 @@ impl eframe::App for App {
         for notice in self.announcements.take() {
             self.notify(notice, now);
         }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        for why in platform::take_problems() {
+            self.notify(Notice::new(Tone::Bad, "Couldn't show a file dialog", why), now);
+        }
         match self.report.step(ctx, &self.model, self.last_failure.as_deref(), now) {
             Some(Ok(path)) => self.show_file(&path, now),
             Some(Err(e)) => self.notify(Notice::new(Tone::Bad, "Couldn't write the report", e), now),
@@ -658,6 +684,7 @@ impl eframe::App for App {
         }
         self.supervise(now);
         self.leave_with_the_runtime(ctx);
+        self.step_updates(ctx, now);
         match self.state.config.step(self.model.config.as_ref(), self.model.connected(), now) {
             Some(Step::Send(toml)) => self.backend.send(Command::SetConfig(toml)),
             Some(Step::Tell(notice)) => self.notify(notice, now),
@@ -733,22 +760,23 @@ impl eframe::App for App {
             }
         }
 
-        // While it runs, whatever arrives or moves in the status window and the
-        // VR View asks for its own frames; those two are open beside a game.
-        let beside = view == RuntimeView::Running && self.open.keys().all(|open| *open == WindowKind::VrView.key());
-        if view != RuntimeView::Stopped && !beside && !motion::reduce_motion() {
-            ctx.request_repaint_after(Duration::from_millis(100));
-        } else if view == RuntimeView::Running {
-            ctx.request_repaint_after(Duration::from_secs(1));
+        if let Some(wait) = self.frame_wait(view) {
+            ctx.request_repaint_after(wait);
         }
     }
 
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
         platform::hide_windows();
+        self.close_after_an_update();
         self.save_prefs_on_exit();
         // From here on OpenVRX can be started again: the settings are saved,
         // and only this app's runtime is still to end.
-        self.instance = None;
+        let instance = self.instance.take();
+        if self.makes_way() {
+            // But not the version that is about to be replaced.  The installer
+            // starts the new one when this process has ended, which frees it.
+            std::mem::forget(instance);
+        }
         if let Some(last_thread) = &self.last_thread {
             ending::end_process_at_last();
             let last_thread = Arc::clone(last_thread);
@@ -758,6 +786,15 @@ impl eframe::App for App {
         if let Some(gl) = gl {
             if let Ok(mut r) = self.renderer.lock() {
                 r.destroy(gl);
+            }
+        }
+        // "Quit" in macOS' menu ends the process right after this, and the
+        // runtime would stay.
+        #[cfg(target_os = "macos")]
+        if let Some(last_thread) = &self.last_thread {
+            let ending = last_thread.lock().unwrap_or_else(PoisonError::into_inner).take();
+            if ending.is_some_and(|thread| thread.join().is_err()) {
+                tracing::error!("stopping the runtime failed");
             }
         }
     }

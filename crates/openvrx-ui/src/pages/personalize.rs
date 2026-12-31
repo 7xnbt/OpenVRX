@@ -21,6 +21,7 @@ mod button_icons;
 mod colors;
 mod device_icons;
 pub(crate) mod device_models;
+mod dome;
 pub(super) mod editors;
 mod elements;
 mod example;
@@ -32,6 +33,13 @@ mod text;
 mod themes;
 
 use editors::Pick;
+
+/// The lines about the look that General has too.
+pub(super) fn lines(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
+    colors::mode_line(ui, ctx.prefs);
+    themes::line(ui, ctx);
+    text::size_line(ui, ctx.prefs);
+}
 
 /// A part of the page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -272,7 +280,8 @@ static GROUPS: &[Group] = &[
         icon: icons::MOUNTAINS,
         title: "Scene",
         detail: "What is around you in the VR View when no app is running",
-        words: "environment background steamvr sky brightness panorama picture",
+        words: "environment background sky brightness panorama picture aurora mountains stars sea coast dunes lake mist plain \
+                scale size larger smaller dome distance camera height",
         show: surroundings::show_scene,
         reset: Some(surroundings::reset_scene),
     },
@@ -299,7 +308,7 @@ static GROUPS: &[Group] = &[
         icon: icons::VIRTUAL_REALITY,
         title: "In the headset",
         detail: "Around you when no application runs",
-        words: "environment ground horizon grid panorama background brightness same",
+        words: "environment ground horizon grid panorama background brightness same scale size larger smaller dome distance camera height",
         show: headset_surroundings::show,
         reset: None,
     },

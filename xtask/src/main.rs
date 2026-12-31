@@ -1,4 +1,5 @@
-//! `cargo dist`: OpenVRX as one file.
+//! `cargo dist`: OpenVRX as people get it.  On Linux and macOS that is a
+//! package, see `linux.rs` and `macos.rs`; on Windows it is one file:
 //!
 //! 1. Build the two libraries that VR programs load, and the `vrpathreg.exe`
 //!    that drivers' installers run.
@@ -9,6 +10,11 @@
 //!    belongs to Valve and the makers of the devices.
 //!
 //! A signature goes on last, because it covers everything before it.
+
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+mod linux;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod macos;
 
 use std::env;
 use std::fs;
@@ -43,20 +49,38 @@ fn options() -> Result<Options, String> {
     Ok(options)
 }
 
+/// The user's folder.
+fn home() -> Option<PathBuf> {
+    env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).filter(|home| !home.is_empty()).map(PathBuf::from)
+}
+
+/// Where Cargo keeps the source of the packages.
+fn cargo_home() -> Option<PathBuf> {
+    env::var_os("CARGO_HOME").map(PathBuf::from).or_else(|| Some(home()?.join(".cargo")))
+}
+
 /// Everything is compiled into the files, and no path of this PC is.
 fn flags(root: &Path) -> String {
-    let mut flags = vec!["-Ctarget-feature=+crt-static".to_owned(), format!("--remap-path-prefix={}=openvrx", root.display())];
-    let home = env::var_os("USERPROFILE").map(PathBuf::from);
-    let cargo = env::var_os("CARGO_HOME").map(PathBuf::from).or_else(|| home.map(|home| home.join(".cargo")));
-    if let Some(cargo) = cargo {
+    let mut flags = Vec::new();
+    if cfg!(windows) {
+        flags.push("-Ctarget-feature=+crt-static".to_owned());
+    }
+    flags.push(format!("--remap-path-prefix={}=openvrx", root.display()));
+    if let Some(cargo) = cargo_home() {
         flags.push(format!("--remap-path-prefix={}=cargo", cargo.display()));
     }
     flags.join("\x1f")
 }
 
-fn build(root: &Path, folder: &Path, packages: &[&str], options: &Options, embed: Option<&Path>) -> Result<(), String> {
+/// What goes wrong with a file, in words.
+fn failed(what: &Path) -> impl FnOnce(io::Error) -> String {
+    let what = what.display().to_string();
+    move |e| format!("{what}: {e}")
+}
+
+fn build(root: &Path, folder: &Path, target: &str, packages: &[&str], options: &Options, embed: Option<&Path>) -> Result<(), String> {
     let mut cargo = Command::new(env::var_os("CARGO").unwrap_or("cargo".into()));
-    cargo.current_dir(root).args(["build", "--release", "--target", TARGET, "--target-dir"]).arg(folder);
+    cargo.current_dir(root).args(["build", "--release", "--target", target, "--target-dir"]).arg(folder);
     for package in packages {
         cargo.args(["--package", package]);
     }
@@ -64,6 +88,12 @@ fn build(root: &Path, folder: &Path, packages: &[&str], options: &Options, embed
         cargo.arg("--offline");
     }
     cargo.env("CARGO_ENCODED_RUSTFLAGS", flags(root)).env_remove("RUSTFLAGS");
+    if cfg!(not(windows)) {
+        // On Windows it is in a file of its own.
+        cargo.env("CARGO_PROFILE_RELEASE_STRIP", "debuginfo");
+    }
+    #[cfg(target_os = "macos")]
+    cargo.env("MACOSX_DEPLOYMENT_TARGET", macos::OLDEST);
     if let Some(embed) = embed {
         cargo.env("OPENVRX_EMBED_DIR", embed);
     }
@@ -87,21 +117,27 @@ fn mentions(file: &[u8], text: &[u8]) -> bool {
 
 fn dist() -> Result<(), String> {
     let options = options()?;
-    let failed = |what: &Path| {
-        let what = what.display().to_string();
-        move |e: io::Error| format!("{what}: {e}")
-    };
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().ok_or("no workspace")?;
     let folder = root.join("target").join("dist");
+    if cfg!(windows) {
+        return windows(root, &folder, options);
+    }
+    #[cfg(target_os = "macos")]
+    return macos::dist(root, &folder, &options);
+    #[cfg(not(target_os = "macos"))]
+    linux::dist(root, &folder, &options)
+}
+
+fn windows(root: &Path, folder: &Path, options: Options) -> Result<(), String> {
     let built = folder.join(TARGET).join("release");
 
-    build(root, &folder, &["openvrx-openvr", "openvrx-openxr", "openvrx-vrpathreg"], &options, None)?;
+    build(root, folder, TARGET, &["openvrx-openvr", "openvrx-openxr", "openvrx-vrpathreg"], &options, None)?;
     let embed = folder.join("embed");
     fs::create_dir_all(&embed).map_err(failed(&embed))?;
     for name in LIBRARIES {
         fs::copy(built.join(name), embed.join(name)).map_err(failed(&built.join(name)))?;
     }
-    build(root, &folder, &["openvrx"], &options, Some(&embed))?;
+    build(root, folder, TARGET, &["openvrx"], &options, Some(&embed))?;
 
     let program = built.join("openvrx.exe");
     let mut content = fs::read(&program).map_err(failed(&program))?;

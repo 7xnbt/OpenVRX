@@ -21,13 +21,20 @@ impl TempFolder {
         &self.0
     }
 
-    /// Write a file in it, with the folders it needs.
+    /// Something in it.  `name` is written as on Windows.
+    pub fn at(&self, name: &str) -> PathBuf {
+        self.0.join(if cfg!(windows) { name.to_owned() } else { name.replace('\\', "/") })
+    }
+
+    /// Write a file in it, with the folders it needs.  On Linux it may be run.
     pub fn write(&self, name: &str, content: impl AsRef<[u8]>) -> PathBuf {
-        let path = self.0.join(name);
+        let path = self.at(name);
         if let Some(folder) = path.parent() {
             std::fs::create_dir_all(folder).expect("a folder for this test");
         }
         std::fs::write(&path, content).expect("a file for this test");
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("a program for this test");
         path
     }
 }

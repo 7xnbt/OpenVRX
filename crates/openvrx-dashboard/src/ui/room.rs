@@ -18,6 +18,9 @@ use crate::state::{Action, Edit, Floor, Page, Section, SetupStep, State};
 
 mod steps;
 
+/// Where somebody finds the play area they have already.
+const IMPORT: &str = "SteamVR's boundary is imported on the PC, in Settings, SteamVR.";
+
 /// Show it.
 pub fn room(ui: &mut Ui, state: &State, act: &mut Vec<Action>) {
     let page = Rect::from_min_max(pos2(MARGIN, HEADER + 20.0), pos2(PANEL.x - MARGIN, PANEL.y - 20.0));
@@ -140,6 +143,7 @@ fn changes(ui: &mut Ui, state: &State, setup: &RoomSetup, act: &mut Vec<Action>)
             act.push(Action::Show(Page::Settings(Section::Boundary)));
         }
     });
+    note(ui, IMPORT, palette().text_dim);
 }
 
 /// Only the floor is being measured.

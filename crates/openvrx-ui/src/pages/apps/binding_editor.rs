@@ -361,9 +361,9 @@ mod tests {
         let manifest = Manifest { path: PathBuf::from(r"C:\Game\actions.json"), actions: openvrx_input::ActionManifest::default() };
         let mut binding = Binding::new("knuckles");
         binding.name = "Left handed".into();
-        let root = Path::new(r"C:\nowhere-for-openvrx-tests");
+        let root = Path::new(if cfg!(windows) { r"C:\nowhere-for-openvrx-tests" } else { "/nowhere-for-openvrx-tests" });
         let new = Editor::new(manifest.clone(), binding.clone(), None);
-        assert_eq!(new.target(root, "steam.app.1"), root.join(r"steam.app.1\knuckles_left_handed.json"));
+        assert_eq!(new.target(root, "steam.app.1"), root.join("steam.app.1").join("knuckles_left_handed.json"));
         let old = Editor::new(manifest, binding, Some(root.join("mine.json")));
         assert_eq!(old.target(root, "steam.app.1"), root.join("mine.json"));
     }

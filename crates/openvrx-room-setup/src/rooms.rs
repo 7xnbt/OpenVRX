@@ -44,6 +44,32 @@ pub fn may_be_same_space(a: Option<&str>, b: Option<&str>) -> bool {
     a == b || (system_of(a) == system_of(b) && !(a.contains(':') && b.contains(':')))
 }
 
+/// The number of a tracking space ("universe" in OpenVR), by what
+/// [`Rooms::space`] says about it.  `None` while it isn't known.
+pub fn number_of_space(space: &str) -> Option<u64> {
+    u64::from_str_radix(space.rsplit_once(':')?.1, 16).ok()
+}
+
+/// The number of a tracking space in files, written as in a key: numbers in
+/// TOML aren't large enough for every one.
+pub(crate) mod number_as_text {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(number: &Option<u64>, to: S) -> Result<S::Ok, S::Error> {
+        number.map(|number| format!("{number:x}")).serialize(to)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Option<u64>, D::Error> {
+        let text = Option::<String>::deserialize(from)?;
+        text.map(|text| u64::from_str_radix(&text, 16).map_err(serde::de::Error::custom)).transpose()
+    }
+}
+
+/// The key of a tracking space of which only the number is known.
+fn only_number(id: u64) -> String {
+    format!(":{id:x}")
+}
+
 /// The tracking system in a key.
 fn system_of(key: &str) -> &str {
     key.rsplit_once(':').map_or(key, |(system, _)| system)
@@ -89,12 +115,41 @@ impl Rooms {
 
     /// The same, to change it.  `here` is the tracking space of the headset
     /// that is there, even if it isn't sure yet: a room that had none is
-    /// measured in this one.
+    /// measured in this one, unless it says itself where it was measured.
     pub fn room_mut(&mut self, here: Option<&Universe>) -> &mut RoomSetup {
-        if self.universe.is_none() {
+        if self.universe.is_none() && self.room.measured_in.is_none() {
             self.universe = here.map(Universe::key);
         }
         &mut self.room
+    }
+
+    /// Use another room instead of this one, where the headset is.  One that
+    /// was measured somewhere else is refused, once it is known where that is.
+    pub fn replace(&mut self, room: RoomSetup, here: Option<&Universe>) -> Result<(), String> {
+        if let Some(here) = here {
+            self.enter(here);
+        }
+        let number = self.space().and_then(number_of_space);
+        if number.is_some() && room.measured_in.is_some() && number != room.measured_in {
+            return Err("it was set up in another tracking space than the one your headset is in".into());
+        }
+        if self.universe.is_none() {
+            self.universe = here.map(Universe::key);
+        }
+        self.room = room;
+        Ok(())
+    }
+
+    /// Where the room in use says it was measured, while OpenVRX doesn't know
+    /// better.
+    fn said(&self) -> Option<u64> {
+        self.room.measured_in.filter(|_| self.space().and_then(number_of_space).is_none())
+    }
+
+    /// Whether the room in use turns out to be of another tracking space than
+    /// this one, by what it says itself.
+    pub fn is_from_elsewhere(&self, here: &Universe) -> bool {
+        self.said().is_some_and(|said| here.id.is_some_and(|id| id != said))
     }
 
     /// The headset is in this tracking space: use its room.  Returns true
@@ -106,17 +161,20 @@ impl Rooms {
             return false;
         }
         // From before rooms knew where they belong, or nobody's.
-        let fits = match current {
-            Some(current) => system_of(current) == here.system && (here.id.is_none() || !current.contains(':')),
-            None => !self.room.has_play_area() || here.system == FIRST_SYSTEM,
-        };
+        let said = self.said();
+        let fits = !self.is_from_elsewhere(here)
+            && match current {
+                Some(current) => system_of(current) == here.system && (here.id.is_none() || !current.contains(':')),
+                // It says where it belongs, or will once the number is known.
+                None => said.is_some() || !self.room.has_play_area() || here.system == FIRST_SYSTEM,
+            };
         let known = |others: &[Other]| {
-            let same = others.iter().position(|o| o.universe == key);
+            let same = others.iter().position(|o| o.universe == key || here.id.is_some_and(|id| o.universe == only_number(id)));
             // While the number isn't known, the one that was used last; and
             // one that was made before its number was known.
             same.or_else(|| others.iter().position(|o| system_of(&o.universe) == here.system && (here.id.is_none() || !o.universe.contains(':'))))
         };
-        if fits && (here.id.is_none() || !self.others.iter().any(|o| o.universe == key)) {
+        if fits && (here.id.is_none() || said.is_some() || !self.others.iter().any(|o| o.universe == key)) {
             if here.id.is_none() {
                 // The number comes later.
                 return false;
@@ -132,7 +190,8 @@ impl Rooms {
             }
             None => Other { universe: key, room: RoomSetup::default() },
         };
-        let universe = self.universe.replace(next.universe).unwrap_or_else(|| FIRST_SYSTEM.to_owned());
+        let before = self.universe.replace(next.universe).unwrap_or_else(|| FIRST_SYSTEM.to_owned());
+        let universe = said.map_or(before, only_number);
         let room = std::mem::replace(&mut self.room, next.room);
         if room.has_play_area() {
             self.others.insert(0, Other { universe, room });
@@ -167,6 +226,14 @@ mod tests {
 
     fn floor(height: f32) -> RoomSetup {
         RoomSetup { floor_height: Some(height), ..RoomSetup::default() }
+    }
+
+    #[test]
+    fn the_number_of_a_space_is_the_one_the_headset_said() {
+        let mut rooms = Rooms::default();
+        rooms.enter(&universe("lighthouse", 1_234_567_890));
+        assert_eq!(rooms.space().and_then(number_of_space), Some(1_234_567_890));
+        assert_eq!((number_of_space("lighthouse"), number_of_space("some:name")), (None, None));
     }
 
     #[test]
@@ -222,6 +289,38 @@ mod tests {
         assert_eq!(rooms.room(), &floor(0.4));
         assert!(rooms.enter(&universe("lighthouse", 10)));
         assert!(!rooms.room().has_play_area());
+    }
+
+    #[test]
+    fn a_room_that_says_where_it_was_measured_is_used_nowhere_else() {
+        let imported = |id| RoomSetup { measured_in: Some(id), ..floor(0.5) };
+        // Nothing has been tracked yet, or only the kind of tracking is known.
+        for early in [None, Some(universe("lighthouse", None))] {
+            let mut rooms = Rooms::default();
+            rooms.replace(imported(7), early.as_ref()).unwrap();
+            assert!(!rooms.enter(&universe("lighthouse", None)), "the number comes later");
+            // Programs may change it meanwhile.
+            rooms.room_mut(Some(&universe("lighthouse", 8))).origin_mode = crate::TrackingOriginMode::Seated;
+            let mut at_home = rooms.clone();
+            assert!(!at_home.is_from_elsewhere(&universe("lighthouse", 7)) && at_home.enter(&universe("lighthouse", 7)));
+            assert_eq!((at_home.room().floor_height, at_home.space()), (Some(0.5), Some("lighthouse:7")));
+
+            assert!(rooms.is_from_elsewhere(&universe("lighthouse", 8)) && rooms.enter(&universe("lighthouse", 8)));
+            assert!(!rooms.room().has_play_area(), "its walls would be anywhere");
+            // It waits for its own space, also in the file.
+            let mut rooms: Rooms = serde_json::from_str(&serde_json::to_string(&rooms).unwrap()).unwrap();
+            assert!(rooms.enter(&universe("some_headset", 7)));
+            assert_eq!((rooms.room().floor_height, rooms.space()), (Some(0.5), Some("some_headset:7")));
+            assert!(!rooms.is_from_elsewhere(&universe("lighthouse", 8)), "it is known where it belongs");
+        }
+        // Where the headset is known to be, only its own is taken.
+        let mut rooms = Rooms::default();
+        assert!(rooms.replace(imported(7), Some(&universe("lighthouse", 8))).is_err());
+        assert!(!rooms.room().has_play_area());
+        rooms.replace(imported(8), Some(&universe("lighthouse", 8))).unwrap();
+        // The user may insist: then it says nothing.
+        rooms.replace(floor(0.5), Some(&universe("lighthouse", 8))).unwrap();
+        assert_eq!((rooms.room(), rooms.space()), (&floor(0.5), Some("lighthouse:8")));
     }
 
     #[test]

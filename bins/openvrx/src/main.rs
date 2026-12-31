@@ -8,14 +8,13 @@
 //! openvrx daemon ...     the runtime
 //! openvrx dashboard      the panel in the headset; the runtime starts it
 //! openvrx ctl ...        the command line
-//! openvrx setup ...      the installer, also /S and /uninstall
+//! openvrx setup ...      the installer, also /S, /uninstall and --update
 //! openvrx compat ...     a change that needs administrator rights
 //! ```
 //!
 //! A copy with "setup" in its file name is the installer.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-#[cfg(windows)]
 mod compat;
 #[cfg(windows)]
 mod console;
@@ -31,8 +30,9 @@ fn main() {
     std::process::exit(run(mode, rest));
 }
 
-#[cfg(windows)]
 fn run(mode: Mode, arguments: &[String]) -> i32 {
+    // On Linux a program always writes to the terminal it was started from.
+    #[cfg(windows)]
     if mode.talks(arguments) {
         console::attach();
     }
@@ -47,8 +47,8 @@ fn run(mode: Mode, arguments: &[String]) -> i32 {
             drop(compat);
             openvrx_ui::end_process(code)
         }
-        Mode::Daemon => openvrxd::main(arguments, runtime_programs()),
-        Mode::Dashboard => openvrx_dashboard::run(openvrx_dashboard::DashboardOptions::default()),
+        Mode::Daemon => openvrxd::end_process(openvrxd::main(arguments, runtime_programs())),
+        Mode::Dashboard => dashboard(),
         Mode::Ctl => openvrxctl::main(arguments),
         Mode::Setup => openvrx_setup::main(arguments),
         Mode::Compat => openvrx_compat::command(arguments),
@@ -56,6 +56,16 @@ fn run(mode: Mode, arguments: &[String]) -> i32 {
 }
 
 #[cfg(windows)]
+fn dashboard() -> i32 {
+    openvrx_dashboard::run(openvrx_dashboard::DashboardOptions::default())
+}
+
+#[cfg(not(windows))]
+fn dashboard() -> i32 {
+    eprintln!("The dashboard in the headset isn't available on {}.", if cfg!(target_os = "macos") { "macOS" } else { "Linux yet" });
+    1
+}
+
 fn app_programs() -> openvrx_ui::Programs {
     // Without its own path the app looks for a runtime beside it.
     let me = std::env::current_exe().ok();
@@ -66,17 +76,12 @@ fn app_programs() -> openvrx_ui::Programs {
     }
 }
 
-#[cfg(windows)]
 fn runtime_programs() -> openvrxd::Programs {
+    // macOS has none, and the runtime says already that it shows no picture.
+    let panel = std::env::current_exe().ok().filter(|_| !cfg!(target_os = "macos"));
     openvrxd::Programs {
-        dashboard: std::env::current_exe().ok().map(|file| openvrxd::dashboard::Program { file, arguments: vec![mode::DASHBOARD.into()] }),
+        dashboard: panel.map(|file| openvrxd::dashboard::Program { file, arguments: vec![mode::DASHBOARD.into()] }),
         mode: vec![mode::DAEMON.into()],
         client: include!(concat!(env!("OUT_DIR"), "/libraries.rs")),
     }
-}
-
-#[cfg(not(windows))]
-fn run(_: Mode, _: &[String]) -> i32 {
-    eprintln!("OpenVRX only runs on Windows so far.");
-    1
 }

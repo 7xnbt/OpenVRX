@@ -6,10 +6,19 @@
 //! memory the processor can read, some refreshes later it is there, and a
 //! thread of its own puts it into the shared block.
 
+mod framing;
+mod steady;
+
+use std::collections::VecDeque;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
-use openvrx_ipc::shared::{MirrorBlock, MirrorRequest, SharedBlock, MIRROR_LEFT, MIRROR_MAX_HEIGHT, MIRROR_MAX_WIDTH, MIRROR_RIGHT};
+use glam::Quat;
+use openvrx_core::display::DisplayGeometry;
+use openvrx_ipc::shared::{
+    MirrorBlock, MirrorRequest, SharedBlock, MIRROR_BOTH, MIRROR_COMBINED, MIRROR_LEFT, MIRROR_MAX_HEIGHT, MIRROR_MAX_WIDTH, MIRROR_RIGHT,
+    MIRROR_STEADY, MIRROR_SYMMETRIC,
+};
 use windows::core::Result;
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11RenderTargetView, ID3D11Texture2D, D3D11_CPU_ACCESS_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_FLAG_DO_NOT_WAIT, D3D11_MAP_READ,
@@ -17,6 +26,9 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_SAMPLE_DESC};
 
+use self::framing::{scaled, Eye, Pair, Window};
+use self::steady::{middle, Held, Steady, Tuning};
+use super::paint::joined::Closeness;
 use super::paint::targets::Image;
 use super::paint::tools::{missing, target_view};
 use super::paint::{Canvas, Painter};
@@ -26,6 +38,10 @@ use crate::gpu::Gpu;
 const SLOTS: usize = 3;
 /// Fastest the VR View gets pictures, whatever it asks for.
 const MOST_FPS: u32 = 240;
+/// Longest a picture may wait ([`MirrorRequest::latency_ms`]), and how many wait
+/// at the most.
+const MOST_LATENCY_MS: u32 = 200;
+const MOST_WAITING: u64 = 12;
 
 /// A texture programs have opened, with what an eye sees.
 #[derive(Clone)]
@@ -168,6 +184,11 @@ impl Ring {
             sender,
         })
     }
+
+    /// Whether another picture can be sent on its way.
+    fn has_room(&self) -> bool {
+        self.slots[self.next].1 == Slot::Free
+    }
 }
 
 /// The VR View's side of the frame loop.
@@ -175,44 +196,177 @@ impl Ring {
 pub struct View {
     ring: Option<Ring>,
     due_ns: u64,
+    /// The eyes of the display it was last drawn for.
+    eyes: Option<Known>,
+    /// How close things are where both eyes' images meet in one picture.
+    closeness: Option<Closeness>,
+    steady: Steady,
+    /// What the eyes would see without what the viewer doesn't want.
+    apart: Option<[Image; 2]>,
+    waiting: Waiting,
+}
+
+/// The eyes of a display.
+struct Known {
+    of: Arc<DisplayGeometry>,
+    eyes: [Eye; 2],
+    pair: Pair,
+}
+
+impl Known {
+    fn new(geometry: &Arc<DisplayGeometry>) -> Self {
+        let eyes = Eye::both(geometry);
+        Self { of: Arc::clone(geometry), pair: Pair::new(&eyes), eyes }
+    }
+}
+
+/// Pictures that are shown later, so that it is known by then where the head
+/// goes.
+#[derive(Default)]
+struct Waiting {
+    /// What they were made for: the view, and the size of each eye's image.
+    of: (u32, [u32; 2]),
+    kept: VecDeque<Kept>,
+    /// Images to use again.
+    spare: Vec<Image>,
+}
+
+struct Kept {
+    images: Vec<Image>,
+    head: Quat,
+    at_ns: u64,
+}
+
+/// What the picture is made from.
+struct Source<'a> {
+    images: Vec<&'a Image>,
+    /// Where the head was, and where the camera should look.
+    head: Quat,
+    goal: Quat,
+    at_ns: u64,
 }
 
 impl View {
-    /// What the VR View wants to see at this refresh, if anything.
+    /// What the VR View wants to see at this refresh, if anything.  Nothing
+    /// while all pictures are still on their way: it would be thrown away.
     pub fn wanted(&mut self, block: &MirrorBlock, now_ns: u64, refresh_ns: u64) -> Option<MirrorRequest> {
         let Some(request) = block.wanted(now_ns) else {
-            self.ring = None;
+            // Nobody looks: nothing of it stays.
+            *self = Self::default();
             return None;
         };
+        let room = self.ring.as_ref().is_none_or(Ring::has_room);
         // Half a refresh early is closer than half a refresh late.
-        (now_ns + refresh_ns / 2 >= self.due_ns).then_some(request)
+        (room && now_ns + refresh_ns / 2 >= self.due_ns).then_some(request)
     }
 
-    /// Draw the picture it wants and send it on its way.
-    pub fn draw(&mut self, painter: &Painter, canvas: &Canvas, request: MirrorRequest, now_ns: u64) -> Result<()> {
-        let first = if request.view == MIRROR_RIGHT { 1 } else { 0 };
-        let size = supplied(request, canvas.eye(first).size);
+    /// Images for what the headset shows in another way than the VR View, as
+    /// large as those of the canvas.
+    pub fn apart(&mut self, gpu: &Gpu, size: [u32; 2]) -> Result<&[Image; 2]> {
+        if self.apart.as_ref().is_none_or(|images| images[0].size != size) {
+            self.apart = None;
+        }
+        match &mut self.apart {
+            Some(images) => Ok(images),
+            empty => Ok(empty.insert([Image::new(gpu, size)?, Image::new(gpu, size)?])),
+        }
+    }
+
+    /// Draw the picture it wants and send it on its way.  `head`: how it was
+    /// turned for the canvas' images.  `apart`: the ones of [`Self::apart`] are
+    /// to be shown instead.
+    pub fn draw(&mut self, painter: &Painter, canvas: &Canvas, request: MirrorRequest, head: Quat, apart: bool, now_ns: u64) -> Result<()> {
+        if self.eyes.as_ref().is_none_or(|known| !Arc::ptr_eq(&known.of, &canvas.geometry)) {
+            self.eyes = Some(Known::new(&canvas.geometry));
+            self.steady.forget();
+        }
+        let Some(Known { eyes, pair, .. }) = &self.eyes else { return Ok(()) };
+        let joined = request.view == MIRROR_BOTH && request.flags & MIRROR_COMBINED != 0;
+        if !joined {
+            self.closeness = None;
+        }
+        let seen: &[usize] = match request.view {
+            MIRROR_LEFT => &[0],
+            MIRROR_RIGHT => &[1],
+            _ => &[0, 1],
+        };
+        // How many pictures there are beside each other.
+        let parts = if joined { 1 } else { seen.len() };
+        let shape = request.width.max(1) as f32 / parts as f32 / request.height.max(1) as f32;
+        let mut windows: Vec<Window> =
+            if joined { vec![pair.window(eyes, &request, shape)] } else { seen.iter().map(|eye| eyes[*eye].window(&request, shape)).collect() };
+        same_scale(&mut windows);
+        let image = canvas.eye(seen[0]).size;
+        let edges = windows[0].edges;
+        let pixels = edges.width() / eyes[seen[0]].fov.width() * image[0] as f32;
+        let size = supplied(&request, parts, edges.width() / edges.height(), pixels);
         if self.ring.as_ref().is_none_or(|r| r.size != size) {
             // Pictures that are still on their way are for the old size.
             self.ring = None;
             self.ring = Some(Ring::new(painter.gpu(), size)?);
         }
         let Some(ring) = &mut self.ring else { return Ok(()) };
-        if ring.slots[ring.next].1 != Slot::Free {
+        if !ring.has_room() {
             return Ok(());
         }
-        let [width, height] = size.map(|s| s as f32);
-        let eyes = match request.view {
-            MIRROR_LEFT => vec![(0, [0.0, 0.0, width, height])],
-            MIRROR_RIGHT => vec![(1, [0.0, 0.0, width, height])],
-            _ => {
-                let half = (size[0] / 2) as f32;
-                vec![(0, [0.0, 0.0, half, height]), (1, [half, 0.0, width - half, height])]
+        let steadied = request.flags & MIRROR_STEADY != 0;
+        let latency_ns = if steadied { u64::from(request.latency_ms.min(MOST_LATENCY_MS)) * 1_000_000 } else { 0 };
+        // Those that wait take memory, so there are only so many.
+        let interval_ns = (1_000_000_000 / u64::from(request.fps.clamp(1, MOST_FPS))).max(latency_ns / MOST_WAITING);
+        // Counted on from when it was due, so that there are as many as were
+        // asked for, also when the headset doesn't refresh in step with them.
+        self.due_ns = if self.due_ns + interval_ns > now_ns { self.due_ns + interval_ns } else { now_ns + interval_ns };
+
+        let images: Vec<&Image> = seen.iter().map(|eye| self.apart.as_ref().filter(|_| apart).map_or(canvas.eye(*eye), |apart| &apart[*eye])).collect();
+        let source = if latency_ns == 0 {
+            self.waiting = Waiting::default();
+            Source { images, head, goal: head, at_ns: now_ns }
+        } else {
+            // No more texels than the picture has pixels.
+            let share = (size[0] as f32 / parts as f32 / pixels).min(1.0);
+            let small = image.map(|side| ((side as f32 * share).ceil() as u32).clamp(1, side));
+            self.waiting.keep(painter, (request.view, small), &images, head, now_ns)?;
+            match self.waiting.next(now_ns, latency_ns) {
+                Some(source) => source,
+                None => return Ok(()),
             }
         };
-        for (eye, into) in eyes {
-            let image = canvas.eye(eye);
-            painter.copy(image, cropped(image.size, [into[2], into[3]]), &ring.small.target, into)?;
+
+        let [width, height] = [size[0] as f32 / parts as f32, size[1] as f32];
+        let into = |n: usize| {
+            let left = (n as f32 * width).floor();
+            [left, 0.0, if n + 1 == parts { size[0] as f32 - left } else { width.floor() }, height]
+        };
+        let held = if steadied {
+            let fits = |turn: Quat, scale: f32| {
+                if joined {
+                    return pair.holds(eyes, turn * windows[0].plane, scaled(windows[0].edges, scale));
+                }
+                let mut eyes = seen.iter().map(|eye| &eyes[*eye]).zip(&windows);
+                eyes.all(|(eye, window)| eye.holds(eye.cant.inverse() * turn * window.plane, scaled(window.edges, scale)))
+            };
+            self.steady.follow(source.head, source.goal, source.at_ns, &Tuning::of(&request), fits)
+        } else {
+            self.steady.forget();
+            Held { turn: Quat::IDENTITY, scale: 1.0 }
+        };
+        let target = &ring.small.target;
+        if joined {
+            let closeness = match &mut self.closeness {
+                Some(closeness) => closeness,
+                empty => empty.insert(Closeness::new(painter.gpu())?),
+            };
+            let (images, window) = ([source.images[0], source.images[1]], &windows[0]);
+            let turn = eyes[0].cant.inverse() * held.turn * window.plane;
+            painter.joined(images, &pair.eyes, closeness, source.at_ns, turn, scaled(window.edges, held.scale), target, into(0))?;
+        }
+        for (n, (eye, window)) in seen.iter().map(|eye| &eyes[*eye]).zip(&windows).enumerate().filter(|_| !joined) {
+            if !steadied && request.flags & MIRROR_SYMMETRIC == 0 {
+                painter.copy(source.images[n], eye.part(window.edges), target, into(n))?;
+            } else {
+                let turn = eye.cant.inverse() * held.turn * window.plane;
+                painter.turned(source.images[n], eye.fov, turn, scaled(window.edges, held.scale), target, into(n))?;
+            }
         }
         let slot = &mut ring.slots[ring.next];
         // SAFETY: plain COM call on the context of this thread, between two
@@ -220,7 +374,6 @@ impl View {
         unsafe { painter.gpu().context.CopyResource(&slot.0, &ring.small.texture) };
         slot.1 = Slot::Drawn { shown_ns: now_ns };
         ring.next = (ring.next + 1) % SLOTS;
-        self.due_ns = now_ns + 1_000_000_000 / u64::from(request.fps.clamp(1, MOST_FPS));
         Ok(())
     }
 
@@ -263,51 +416,67 @@ impl View {
     }
 }
 
-/// The size of the picture for a viewer, when an eye sees `image`.  It has the
-/// shape the viewer asked for, but no more pixels than there are: the viewer
-/// enlarges it as well as the card would, and every pixel has to come back
-/// from the card while a game needs it.
-fn supplied(request: MirrorRequest, image: [u32; 2]) -> [u32; 2] {
-    let wanted = [request.width.max(1) as f32, request.height.max(1) as f32];
-    let eyes = if matches!(request.view, MIRROR_LEFT | MIRROR_RIGHT) { 1.0 } else { 2.0 };
-    let into = [wanted[0] / eyes, wanted[1]];
-    let seen = cropped(image, into)[2] * image[0] as f32;
-    let room = (MIRROR_MAX_WIDTH as f32 / wanted[0]).min(MIRROR_MAX_HEIGHT as f32 / wanted[1]);
-    let scale = (seen / into[0]).min(room).min(1.0);
-    let side = |side: f32, most: usize| ((side * scale).round() as u32).clamp(1, most as u32);
-    [side(wanted[0], MIRROR_MAX_WIDTH), side(wanted[1], MIRROR_MAX_HEIGHT)]
+impl Waiting {
+    /// Copy what the eyes see now, in this size.
+    fn keep(&mut self, painter: &Painter, of: (u32, [u32; 2]), images: &[&Image], head: Quat, at_ns: u64) -> Result<()> {
+        if self.of != of {
+            *self = Self { of, ..Self::default() };
+        }
+        let mut copies = Vec::with_capacity(images.len());
+        for image in images {
+            let copy = match self.spare.pop() {
+                Some(copy) => copy,
+                None => Image::new(painter.gpu(), of.1)?,
+            };
+            if copy.size == image.size {
+                // SAFETY: plain COM call on the context of this thread, between
+                // two textures of the same size and format.
+                unsafe { painter.gpu().context.CopyResource(&copy.texture, &image.texture) };
+            } else {
+                painter.copy(image, [0.0, 0.0, 1.0, 1.0], &copy.target, copy.area())?;
+            }
+            copies.push(copy);
+        }
+        self.kept.push_back(Kept { images: copies, head, at_ns });
+        Ok(())
+    }
+
+    /// The picture whose turn it is, which is the newest that has waited long
+    /// enough.
+    fn next(&mut self, now_ns: u64, latency_ns: u64) -> Option<Source<'_>> {
+        while self.kept.get(1).is_some_and(|kept| kept.at_ns + latency_ns <= now_ns) {
+            if let Some(shown) = self.kept.pop_front() {
+                self.spare.extend(shown.images);
+            }
+        }
+        let goal = middle(self.kept.iter().map(|kept| kept.head))?;
+        let kept = self.kept.front().filter(|kept| kept.at_ns + latency_ns <= now_ns)?;
+        Some(Source { images: kept.images.iter().collect(), head: kept.head, goal, at_ns: kept.at_ns })
+    }
 }
 
-/// The largest part from the middle of an image that fills a rectangle of
-/// another shape, as u, v, width and height.
-fn cropped(image: [u32; 2], into: [f32; 2]) -> [f32; 4] {
-    let image = image.map(|s| s.max(1) as f32);
-    let shape = (into[0].max(1.0) / into[1].max(1.0)) / (image[0] / image[1]);
-    let (width, height) = if shape < 1.0 { (shape, 1.0) } else { (1.0, 1.0 / shape) };
-    [(1.0 - width) / 2.0, (1.0 - height) / 2.0, width, height]
+/// Both eyes see everything in the same size.
+fn same_scale(windows: &mut [Window]) {
+    let least = windows.iter().map(|window| window.edges.height()).fold(f32::INFINITY, f32::min);
+    for window in windows {
+        window.edges = scaled(window.edges, least / window.edges.height().max(1e-6));
+    }
+}
+
+/// The size of the picture for a viewer who sees `eyes` side by side, each of
+/// this `shape` (width by height) and with so many `pixels` of its image from
+/// left to right.  It is as large as there is room for, but has no more pixels
+/// than there are: the viewer enlarges it as well as the card would, and every
+/// pixel has to come back from the card while a game needs it.
+fn supplied(request: &MirrorRequest, eyes: usize, shape: f32, pixels: f32) -> [u32; 2] {
+    let wanted = [request.width.max(1) as f32, request.height.max(1) as f32];
+    let shape = (shape * eyes as f32).clamp(1e-3, 1e3);
+    let whole = if wanted[0] / wanted[1] > shape { [wanted[1] * shape, wanted[1]] } else { [wanted[0], wanted[0] / shape] };
+    let room = (MIRROR_MAX_WIDTH as f32 / whole[0]).min(MIRROR_MAX_HEIGHT as f32 / whole[1]);
+    let scale = (pixels * eyes as f32 / whole[0]).min(room).min(1.0);
+    let side = |side: f32, most: usize| ((side * scale).round() as u32).clamp(1, most as u32);
+    [side(whole[0], MIRROR_MAX_WIDTH), side(whole[1], MIRROR_MAX_HEIGHT)]
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn no_more_pixels_come_back_than_there_are() {
-        let ask = |view, width, height| supplied(MirrorRequest { view, width, height, fps: 45 }, [1512, 1680]);
-        // A maximized window shows the middle of the eye.
-        assert_eq!(ask(MIRROR_RIGHT, 1920, 1080), [1512, 851]);
-        assert_eq!(ask(MIRROR_LEFT, 800, 600), [800, 600], "a small one gets what it shows");
-        assert_eq!(ask(MIRROR_LEFT, 1000, 5000), [240, 1200], "the shared memory has no more room, and the shape stays");
-        assert_eq!(ask(0, 1920, 1080), [1920, 1080], "side by side both fit");
-        assert_eq!(supplied(MirrorRequest { view: MIRROR_LEFT, width: 0, height: 0, fps: 45 }, [0, 0]), [1, 1]);
-    }
-
-    #[test]
-    fn the_middle_is_kept_when_the_shape_differs() {
-        assert_eq!(cropped([100, 100], [50.0, 50.0]), [0.0, 0.0, 1.0, 1.0]);
-        assert_eq!(cropped([100, 100], [200.0, 100.0]), [0.0, 0.25, 1.0, 0.5]);
-        assert_eq!(cropped([100, 200], [100.0, 100.0]), [0.0, 0.25, 1.0, 0.5]);
-        assert_eq!(cropped([200, 100], [100.0, 100.0]), [0.25, 0.0, 0.5, 1.0]);
-        assert!(cropped([0, 0], [0.0, 0.0]).iter().all(|v| v.is_finite()));
-    }
-}
+mod tests;

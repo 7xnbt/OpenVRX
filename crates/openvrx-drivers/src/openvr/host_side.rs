@@ -55,6 +55,12 @@ pub struct ServerDriverHost006Vtable {
 
 const _: () = assert!(size_of::<ServerDriverHost006Vtable>() == 12 * 8);
 
+/// A [`Matrix34`] as an argument of its own instead of a pointer to it.
+#[cfg(not(windows))]
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct MatrixByValue(pub Matrix34);
+
 /// `IVRServerDriverHost_005`.  No header here has it; its order comes from
 /// the way SteamVR 2.19.7 forwards its calls to version 6.
 #[repr(C)]
@@ -73,9 +79,13 @@ pub struct ServerDriverHost005Vtable {
     pub poll_next_event: unsafe extern "system" fn(This, *mut Event, u32) -> bool,
     /// As in version 6.
     pub get_raw_tracked_device_poses: unsafe extern "system" fn(This, f32, *mut TrackedDevicePose, u32),
-    /// The matrices are passed by value, which the calling convention turns
-    /// into pointers.
+    /// The matrices are passed by value, which the calling convention of
+    /// Windows turns into pointers.
+    #[cfg(windows)]
     pub tracked_device_display_transform_updated: unsafe extern "system" fn(This, u32, *const Matrix34, *const Matrix34),
+    /// The matrices are passed by value.
+    #[cfg(not(windows))]
+    pub tracked_device_display_transform_updated: unsafe extern "system" fn(This, u32, MatrixByValue, MatrixByValue),
     /// As in version 6.
     pub request_restart: unsafe extern "system" fn(This, *const c_char, *const c_char, *const c_char, *const c_char),
     /// As in version 6.

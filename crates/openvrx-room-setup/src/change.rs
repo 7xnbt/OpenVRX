@@ -10,7 +10,7 @@ use crate::{CalibrationQuality, RoomSetup, Walls, SMALLEST_SIDE_M, STATIONARY_RA
 /// metres.
 const FARTHEST_M: f32 = 1000.0;
 /// Most corners a boundary may have.
-const MOST_CORNERS: usize = 1024;
+pub const MOST_CORNERS: usize = 1024;
 /// How far a play area may reach past the walls before it counts, in metres.
 const SLACK_M: f32 = 0.03;
 
@@ -125,6 +125,13 @@ impl RoomSetup {
         let sides = corners.iter().zip(corners.iter().cycle().skip(1));
         let mut edge = sides.flat_map(|(a, b)| (0..=20).map(move |i| a.lerp(*b, i as f32 / 20.0)));
         edge.all(|p| openvrx_core::math::signed_distance_to_polygon(p, &self.chaperone) < SLACK_M)
+    }
+
+    /// Whether both have their play area, their walls and their floor at the
+    /// same place.  How people sit or stand there doesn't count.
+    pub fn is_same_area(&self, other: &RoomSetup) -> bool {
+        let place = |room: &RoomSetup| (room.floor_height, room.play_area_center, room.play_area_size, room.play_area_yaw, room.calibration_quality);
+        place(self) == place(other) && self.chaperone == other.chaperone
     }
 
     /// Whether there can be a room like that, for rooms that come from files

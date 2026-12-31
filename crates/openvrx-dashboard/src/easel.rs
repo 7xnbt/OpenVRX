@@ -12,6 +12,7 @@ use openvrx_brand::theme::font;
 
 use crate::gpu::{Canvas, Gpu, GpuError, Painter};
 use crate::placement::{BAR, CONTROLS, KEYBOARD, NOTICE, PANEL, PIXELS_PER_POINT, POPOVER, RAIL};
+use crate::screen::STRIP;
 use crate::state::{Action, State};
 use crate::ui::{self, Marks};
 
@@ -32,12 +33,14 @@ pub enum Panel {
     Rail,
     /// The buttons for what the large one shows, right below it.
     Controls,
+    /// The handle and the buttons below a desktop that stands in the room.
+    Strip,
 }
 
 impl Panel {
     /// All of them.
-    pub const ALL: [Panel; 7] =
-        [Panel::Main, Panel::Bar, Panel::Popover, Panel::Keyboard, Panel::Notice, Panel::Rail, Panel::Controls];
+    pub const ALL: [Panel; 8] =
+        [Panel::Main, Panel::Bar, Panel::Popover, Panel::Keyboard, Panel::Notice, Panel::Rail, Panel::Controls, Panel::Strip];
 
     /// Its size in points.
     pub fn size(self) -> Vec2 {
@@ -49,6 +52,7 @@ impl Panel {
             Panel::Notice => NOTICE,
             Panel::Rail => RAIL,
             Panel::Controls => CONTROLS,
+            Panel::Strip => STRIP,
         }
     }
 
@@ -73,6 +77,7 @@ impl Panel {
             Panel::Notice => ui::notice(ctx, state, act),
             Panel::Rail => ui::rail(ctx, state, act),
             Panel::Controls => ui::controls(ctx, state, act),
+            Panel::Strip => ui::strip(ctx, state, act),
         }
     }
 }

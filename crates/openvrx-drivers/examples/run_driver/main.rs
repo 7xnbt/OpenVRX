@@ -21,7 +21,9 @@
 //! to a folder among the temporary files.  A crash is reported with the place
 //! where it happened.
 
+#[cfg_attr(not(windows), path = "crash_linux.rs")]
 mod crash;
+#[cfg_attr(not(windows), path = "network_linux.rs")]
 mod network;
 
 use std::collections::HashMap;

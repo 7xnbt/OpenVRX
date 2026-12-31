@@ -10,6 +10,7 @@ use openvrx_brand::widgets::{self, Btn};
 use openvrx_core::device::DeviceClass;
 use openvrx_room_setup::{
     heading_of, headset_tracking, set_up_there, Claim, Countdown, HeadsetTracking, Here, RoomSetup, Seen, SetupPlace, Stage, Warning, Wizard,
+    SETUP_KEPT,
 };
 
 use super::{runtime_required, two_columns, PageCtx};
@@ -61,6 +62,25 @@ pub struct State {
     pub floor_device: Option<u32>,
     /// Everything that can be changed by hand is shown.
     pub adjust: bool,
+    /// The page shows what can be taken over from SteamVR.
+    pub importing: bool,
+}
+
+impl State {
+    /// Whether a setup is under way here that would be a pity to lose.
+    /// Closing its window doesn't end it, so one that the user has left counts
+    /// for as long as the headset keeps one.
+    pub fn goes_on(&self, now: f64) -> bool {
+        now - self.seen < SETUP_KEPT.as_secs_f64() && self.wizard.as_ref().is_some_and(Wizard::is_under_way)
+    }
+}
+
+#[cfg(test)]
+impl State {
+    /// The room that was sent the last time.
+    pub fn sent_room(&self) -> Option<&RoomSetup> {
+        self.sent_room.as_ref()
+    }
 }
 
 impl Default for State {
@@ -83,6 +103,7 @@ impl Default for State {
             floor_problem: None,
             floor_device: None,
             adjust: false,
+            importing: false,
         }
     }
 }
@@ -153,6 +174,17 @@ fn save_now(ctx: &mut PageCtx<'_>, room: &RoomSetup) {
     }
 }
 
+/// Use another room instead of the saved one, as when it comes from SteamVR.
+/// Whatever was being changed or set up is over.
+pub(super) fn replace(ctx: &mut PageCtx<'_>, room: &RoomSetup) -> bool {
+    let sent = send(ctx, room);
+    if sent {
+        steps::stop(ctx);
+        ctx.state.room.draft = None;
+    }
+    sent
+}
+
 /// Change the saved room, and save only that.  Other changes in `room`, the
 /// draft, stay unsaved.
 fn change_now(ctx: &mut PageCtx<'_>, room: &mut RoomSetup, change: impl Fn(&mut RoomSetup)) -> bool {
@@ -201,6 +233,7 @@ fn come_back(ctx: &mut PageCtx<'_>) {
     if ctx.now - last > AWAY {
         // Seconds that ran down meanwhile fix nothing.
         (ctx.state.room.floor, ctx.state.room.countdown) = (None, None);
+        ctx.state.room.importing = false;
         // The runtime forgets a page that isn't shown, so somebody in the
         // headset may have set the room up without a word about it here.
         if let Some(wizard) = &mut ctx.state.room.wizard {
@@ -256,6 +289,13 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>, height: f32) {
     };
     come_back(ctx);
     settle(ctx);
+    if ctx.state.room.importing {
+        // The runtime hears that the setup is over.
+        let seen = seen(ctx);
+        trace::update(ctx, &seen);
+        from_steamvr(ui, ctx);
+        return;
+    }
     steps::keep(ctx, &saved);
     let mut room = ctx.state.room.draft.clone().unwrap_or(saved.clone());
     let before = room.clone();
@@ -275,6 +315,15 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>, height: f32) {
         }
         ctx.state.room.draft = Some(room);
     }
+}
+
+/// Taking over the play area of SteamVR, instead of setting one up.
+fn from_steamvr(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
+    if ui.add(Btn::ghost("Play area").icon(icons::CARET_LEFT).small()).clicked() {
+        ctx.state.room.importing = false;
+    }
+    ui.add_space(4.0);
+    super::steamvr::boundary::card(ui, ctx);
 }
 
 /// The room that is there.
@@ -364,13 +413,25 @@ fn summary_card(ui: &mut Ui, ctx: &mut PageCtx<'_>, room: &mut RoomSetup) {
                 steps::start(ctx, true);
             }
         });
-        let open = &mut ctx.state.room.adjust;
-        let icon = if *open { icons::CARET_UP } else { icons::CARET_DOWN };
-        let help = "Move, turn or resize it, measure only the floor, or calibrate with the headset";
-        if ui.add(Btn::ghost("Adjust").icon(icon).small()).on_hover_text(help).clicked() {
-            *open = !*open;
-        }
+        ui.horizontal_wrapped(|ui| {
+            let open = &mut ctx.state.room.adjust;
+            let icon = if *open { icons::CARET_UP } else { icons::CARET_DOWN };
+            let help = "Move, turn or resize it, measure only the floor, or calibrate with the headset";
+            if ui.add(Btn::ghost("Adjust").icon(icon).small()).on_hover_text(help).clicked() {
+                *open = !*open;
+            }
+            import_button(ui, ctx);
+        });
     });
+}
+
+/// The way to the play area that SteamVR has.
+fn import_button(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
+    let help = "Use the play area and boundary you set up in SteamVR";
+    if ui.add(Btn::ghost("Import from SteamVR").icon(icons::DOWNLOAD_SIMPLE).small()).on_hover_text(help).clicked() {
+        steps::stop(ctx);
+        ctx.state.room.importing = true;
+    }
 }
 
 /// The line that somebody draws in the headset at the moment.

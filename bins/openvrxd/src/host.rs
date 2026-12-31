@@ -118,7 +118,7 @@ impl Host for DaemonHost {
     fn launch(&self, key: &str, instance: Option<&str>, overrides: &[(String, String)], arguments: &str) -> HostResult<Option<u32>> {
         let daemon = self.daemon()?;
         let launched = daemon.apps.library.launch_registered(key, instance, overrides, arguments, daemon.apps.files());
-        launched.map(|launched| Some(daemon.launched(launched))).map_err(no_application)
+        launched.map(|launched| daemon.launched(launched)).map_err(no_application)
     }
 
     fn settings_key(&self, key: &str) -> Option<String> {

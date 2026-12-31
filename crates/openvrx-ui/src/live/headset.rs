@@ -4,8 +4,10 @@ use openvrx_brand::theme::Tone;
 use openvrx_config::RuntimeConfig;
 use openvrx_core::device::DeviceClass;
 use openvrx_core::hardware::{DriverMatch, HardwareItem, PanelState};
+use openvrx_core::DeviceSnapshot;
+use openvrx_ipc::status::CompositorStatus;
 
-use crate::model::Model;
+use crate::model::{display_name, Model};
 
 /// What the user can do about it from here.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,30 +21,61 @@ pub enum Fix {
 /// What keeps a headset from being used.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trouble {
-    /// The [`HardwareItem::key`].
+    /// The [`HardwareItem::key`]; empty for a headset that only its driver
+    /// knows.
     pub key: String,
     /// The headset.
     pub name: String,
+    /// It is the one in use, and gets no picture.
+    pub in_use: bool,
     pub tone: Tone,
     /// What is wrong, and what to do.
     pub text: String,
     pub fix: Option<Fix>,
 }
 
-/// What is wrong with the headsets that are plugged in; nothing while they
-/// are ready or the runtime doesn't look for them.  That a driver is turned
-/// off is left out when the user doesn't want to be told
+/// What is wrong with the headsets that are plugged in, and with the one in
+/// use; nothing while they are ready.  That a driver is turned off is left out
+/// when the user doesn't want to be told
 /// ([`tell_when_off`](openvrx_config::DriverConfig::tell_when_off)).
 pub fn headset_troubles(model: &Model, config: Option<&RuntimeConfig>) -> Vec<Trouble> {
-    let Some(Ok(report)) = &model.live.hardware else { return Vec::new() };
-    report
-        .headsets()
+    let report = model.live.hardware.as_ref().and_then(|report| report.as_ref().ok());
+    let used = in_use(model).filter(|_| !model.live.presenting());
+    let plugged_in = report
+        .iter()
+        .flat_map(|report| report.headsets())
         .filter(|item| !(is_unused(item, model, config) && config.is_some_and(|c| !c.drivers.tell_when_off)))
         .filter_map(|item| {
             let (tone, text, fix) = trouble(item, model, config)?;
-            Some(Trouble { key: item.key.clone(), name: item.name.clone(), tone, text, fix })
-        })
-        .collect()
+            let in_use = matches!(&item.driver, DriverMatch::Installed { name, .. } if used.is_some_and(|used| used.descriptor.provider == *name));
+            Some(Trouble { key: item.key.clone(), name: item.name.clone(), in_use, tone, text, fix })
+        });
+    let mut troubles: Vec<Trouble> = plugged_in.collect();
+    // The headset in use may be one that isn't recognized by its plugs, or
+    // that has none here.
+    if !troubles.iter().any(|trouble| trouble.in_use) {
+        troubles.extend(used.zip(no_picture(model)).map(|(headset, text)| Trouble {
+            key: String::new(),
+            name: display_name(headset),
+            in_use: true,
+            tone: Tone::Warn,
+            text,
+            fix: None,
+        }));
+    }
+    troubles
+}
+
+/// The headset the runtime uses.
+fn in_use(model: &Model) -> Option<&DeviceSnapshot> {
+    model.devices.iter().find(|d| d.descriptor.class == DeviceClass::HeadMountedDisplay && d.connected)
+}
+
+/// Why it gets no picture.  What draws is asked less often than where the
+/// devices are, so for a moment it still says that there is no headset.
+fn no_picture(model: &Model) -> Option<String> {
+    let has_no_headset_yet = |c: &CompositorStatus| !c.adapter.is_empty() && c.render_size == [0, 0];
+    model.live.compositor.as_ref().filter(|c| !c.presenting && !has_no_headset_yet(c)).and_then(|c| c.problem.clone())
 }
 
 /// How the runtime begins its reason for a driver that it doesn't run.
@@ -98,15 +131,13 @@ fn trouble(item: &HardwareItem, model: &Model, config: Option<&RuntimeConfig>) -
         };
         return say(Tone::Warn, text);
     }
-    let tracked = model.devices.iter().any(|d| d.descriptor.class == DeviceClass::HeadMountedDisplay && d.connected);
     if item.panel == PanelState::Missing {
         return say(Tone::Warn, "Its display isn't connected. Check the video cable, the headset's power, and that it is switched on.".to_owned());
     }
-    if !tracked {
+    if in_use(model).is_none() {
         return say(Tone::Neutral, format!("Its driver, {driver}, is starting."));
     }
-    let problem = model.live.compositor.as_ref().filter(|c| !c.presenting).and_then(|c| c.problem.clone())?;
-    say(Tone::Warn, problem)
+    say(Tone::Warn, no_picture(model)?)
 }
 
 /// How a headset's panel is connected, in words.
@@ -115,9 +146,9 @@ pub fn panel_text(panel: &PanelState) -> Option<String> {
         PanelState::NotNeeded => return None,
         PanelState::Missing => "Not connected".to_owned(),
         PanelState::Desktop { monitor, refresh_hz, .. } => {
-            format!("Windows uses it as the monitor {} at {refresh_hz:.0} Hz", monitor.trim_start_matches(r"\\.\"))
+            format!("{} uses it as the monitor {} at {refresh_hz:.0} Hz", if cfg!(windows) { "Windows" } else { "The desktop" }, monitor.trim_start_matches(r"\\.\"))
         }
-        PanelState::Reserved { .. } => "Windows keeps it for VR".to_owned(),
+        PanelState::Reserved { .. } => (if cfg!(windows) { "Windows keeps it for VR" } else { "Kept off the desktop, for VR" }).to_owned(),
         PanelState::DirectMode { vendor } => format!("{vendor}'s graphics driver keeps it for VR (direct mode)"),
     })
 }
@@ -125,7 +156,6 @@ pub fn panel_text(panel: &PanelState) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use openvrx_core::hardware::{HardwareKind, HardwareReport};
-    use openvrx_ipc::status::CompositorStatus;
     use openvrx_ipc::{NativeDriverSummary, RuntimeInfo};
 
     use super::*;
@@ -210,10 +240,27 @@ mod tests {
         let mut model = headset(lighthouse(), PanelState::Reserved { target: 1 });
         assert_eq!(only(&model, &config).tone, Tone::Neutral, "its driver is still starting");
         model.devices.push(test_device(0, DeviceClass::HeadMountedDisplay));
+        model.devices[0].descriptor.provider = "lighthouse".into();
         assert!(headset_troubles(&model, Some(&config)).is_empty());
         model.live.compositor = Some(CompositorStatus { problem: Some("The display can't be opened.".into()), ..CompositorStatus::default() });
         assert_eq!(only(&model, &config).text, "The display can't be opened.");
         model.live.compositor = Some(CompositorStatus { presenting: true, ..CompositorStatus::default() });
+        assert!(headset_troubles(&model, Some(&config)).is_empty());
+    }
+
+    #[test]
+    fn a_headset_that_only_its_driver_knows_is_told_about_too() {
+        let config = RuntimeConfig::default();
+        let broken = CompositorStatus { problem: Some("The display can't be opened.".into()), ..CompositorStatus::default() };
+        let mut model = Model::default();
+        model.live.compositor = Some(broken.clone());
+        assert!(headset_troubles(&model, Some(&config)).is_empty(), "nobody has one");
+        model.devices.push(test_device(0, DeviceClass::HeadMountedDisplay));
+        let said = only(&model, &config);
+        assert_eq!((said.name, said.tone, said.text.as_str()), (display_name(&model.devices[0]), Tone::Warn, "The display can't be opened."));
+        model.live.hardware = Some(Err("it can't be looked for".into()));
+        assert_eq!(only(&model, &config).text, "The display can't be opened.");
+        model.live.compositor = Some(CompositorStatus { presenting: true, ..broken });
         assert!(headset_troubles(&model, Some(&config)).is_empty());
     }
 

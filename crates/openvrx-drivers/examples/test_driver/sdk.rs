@@ -44,8 +44,10 @@ pub struct Pose {
     pub connected: bool,
 }
 
-/// `VREvent_t`, with as much data as the largest event has.
-#[repr(C)]
+/// `VREvent_t`, with as much data as the largest event has.  The header packs
+/// it more tightly on Linux.
+#[cfg_attr(windows, repr(C))]
+#[cfg_attr(not(windows), repr(C, packed(4)))]
 #[derive(Debug, Clone, Copy)]
 pub struct Event {
     pub kind: u32,

@@ -13,6 +13,7 @@ use openvrx_config::{Covers, DashboardConfig, OpensOn, RailSide, TileSize};
 use super::{runtime_required, two_columns, PageCtx};
 use crate::backend::Command;
 
+mod desktop;
 mod preview;
 
 /// The buttons in the page header.
@@ -46,7 +47,8 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     });
     two_columns(ui, 0.5, dashboard, rail_card, bar_card);
     two_columns(ui, 0.5, dashboard, library_card, look_card);
-    place_card(ui, dashboard);
+    two_columns(ui, 0.5, dashboard, place_card, desktop::pointer_card);
+    two_columns(ui, 0.5, dashboard, desktop::detached_card, desktop::theater_card);
     if config.dashboard != before {
         ctx.set_config(config);
     }

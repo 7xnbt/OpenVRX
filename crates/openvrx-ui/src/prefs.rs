@@ -28,7 +28,7 @@ pub use camera_window::CameraWindowPrefs;
 pub use environment::{EnvironmentPrefs, HeadsetEnvironment};
 pub use layout::{DeviceKind, StatusLayout, Surfaces};
 pub use notices::{NoticeLevel, NoticePlace, NoticeSound, Notices};
-pub use vr_view::{EyeMode, VrViewPrefs};
+pub use vr_view::{EyeMode, SteadyProfile, ViewRate, VrViewPrefs, CLOSER, DEAD_ZONE, LATENCY_MS, MARGIN, SPEED};
 
 /// Saved geometry of a window.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -77,6 +77,8 @@ pub struct Prefs {
     pub start_minimized: bool,
     /// Play the start-up animation.
     pub show_splash: bool,
+    /// Ask GitHub for a newer version now and then.
+    pub check_for_updates: bool,
     /// Desktop notifications.
     pub notices: Notices,
     /// Show the performance graph in the status window.
@@ -115,6 +117,7 @@ impl Default for Prefs {
             stop_runtime_on_exit: true,
             start_minimized: false,
             show_splash: true,
+            check_for_updates: true,
             notices: Notices::default(),
             status_graph: false,
             advanced: false,
@@ -209,6 +212,7 @@ impl Prefs {
         self.environment.sanitize();
         self.status_layout.sanitize();
         self.notices.sanitize();
+        self.vr_view.sanitize();
         self.skin.sanitize();
         self.look.elements.sanitize();
         self.look.icons.sanitize();

@@ -1,7 +1,7 @@
 //! The real program in a process of its own, used the way applications and
 //! the desktop app use it.
 
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "linux"))]
 
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -16,6 +16,14 @@ use openvrx_ipc::protocol::{ClientKind, Request, Response, INSTANCE_VARIABLE};
 use openvrx_ipc::session::{AppApi, AppKind, AppRequest, AppResponse};
 use openvrx_ipc::shared::RUNTIME_STARTING;
 use openvrx_ipc::tools::{HeadsetTrackerState, HeadsetTrackerStatus, ToolRequest, ToolResponse, TrackedPart};
+
+/// What programs load, in the folder `client`.
+#[cfg(windows)]
+const CLIENT_FILES: [&str; 3] = ["bin/vrclient_x64.dll", "openvrx_openxr.dll", "openvrx_openxr.json"];
+#[cfg(target_os = "linux")]
+const CLIENT_FILES: [&str; 3] = ["bin/linux64/vrclient.so", "libopenvrx_openxr.so", "openvrx_openxr.json"];
+/// The program of an application, as its manifest names it.
+const PROGRAM: &str = if cfg!(windows) { "binary_path_windows" } else { "binary_path_linux" };
 
 /// Programs find the runtime by name, so only one test at a time has one.
 static ONLY_ONE: Mutex<()> = Mutex::new(());
@@ -78,10 +86,13 @@ impl Drop for Runtime {
 }
 
 fn spawn(arguments: &[&str]) -> Child {
+    // No window on the desktop of whoever runs the tests.
+    spawn_exactly(&[arguments, &["--no-compositor"]].concat())
+}
+
+fn spawn_exactly(arguments: &[&str]) -> Child {
     Command::new(env!("CARGO_BIN_EXE_openvrxd"))
         .args(arguments)
-        // No window on the desktop of whoever runs the tests.
-        .arg("--no-compositor")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -326,6 +337,27 @@ fn a_damaged_play_area_is_told_until_it_is_set_up_again() {
     assert!(!told(), "the user has done what it asked for");
 }
 
+/// Files in the place of the libraries.
+fn stand_ins(client: &std::path::Path) {
+    for file in CLIENT_FILES.map(|file| client.join(file)) {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "a stand-in").unwrap();
+    }
+}
+
+/// The system's shell, the key it gets, and arguments with which it writes
+/// its environment to a file.
+#[cfg(windows)]
+fn shell(written: &std::path::Path) -> (String, &'static str, String) {
+    (std::env::var("ComSpec").unwrap(), "cmd.exe", format!("/c set > \"{}\"", written.display()))
+}
+
+/// As above.
+#[cfg(target_os = "linux")]
+fn shell(written: &std::path::Path) -> (String, &'static str, String) {
+    ("/bin/sh".into(), "sh", format!("-c 'env > \"{}\"'", written.display()))
+}
+
 #[test]
 fn an_application_is_listed_and_started_on_openvrx() {
     let mut runtime = Runtime::start(&["--simulate", "index", "--no-compositor"]);
@@ -334,17 +366,14 @@ fn an_application_is_listed_and_started_on_openvrx() {
     // Only the released program brings the libraries along; nothing loads
     // them here.
     let client = runtime.home.join("client");
-    std::fs::create_dir_all(client.join("bin")).unwrap();
-    for file in ["bin/vrclient_x64.dll", "openvrx_openxr.dll", "openvrx_openxr.json"] {
-        std::fs::write(client.join(file), "a stand-in").unwrap();
-    }
+    stand_ins(&client);
     let manifest = runtime.home.join("test.vrmanifest");
-    let shell = std::env::var("ComSpec").unwrap();
+    let (shell, key, arguments) = shell(&written);
     let entry = serde_json::json!({ "applications": [{
         "app_key": "test.environment",
         "launch_type": "binary",
-        "binary_path_windows": shell.clone(),
-        "arguments": format!("/c set > \"{}\"", written.display()),
+        PROGRAM: shell.clone(),
+        "arguments": arguments,
         "strings": { "en_us": { "name": "Writes its environment" } },
     }]});
     std::fs::write(&manifest, entry.to_string()).unwrap();
@@ -372,13 +401,13 @@ fn an_application_is_listed_and_started_on_openvrx() {
     // One that the user adds, and one that isn't there.
     accepted(&link, Request::AddApplication { path: shell });
     let count = |link: &RuntimeLink| match link.request(Request::GetApplications).unwrap() {
-        Response::Applications { applications } => applications.iter().filter(|a| a.key == "cmd.exe").count(),
+        Response::Applications { applications } => applications.iter().filter(|a| a.key == key).count(),
         other => panic!("{other:?}"),
     };
     assert_eq!(count(&link), 1);
-    accepted(&link, Request::RemoveApplication { key: "cmd.exe".into() });
+    accepted(&link, Request::RemoveApplication { key: key.into() });
     assert_eq!(count(&link), 0);
-    let missing = link.request(Request::AddApplication { path: "C:/not/there.exe".into() });
+    let missing = link.request(Request::AddApplication { path: if cfg!(windows) { "C:/not/there.exe" } else { "/not/there" }.into() });
     assert!(!matches!(missing, Ok(Response::Ok)), "{missing:?}");
     accepted(&link, Request::Shutdown);
     assert!(runtime.wait_for_end().success());
@@ -389,28 +418,42 @@ fn accepted_by_application(link: &RuntimeLink, request: AppRequest) {
     assert!(matches!(answer, AppResponse::Done), "{answer:?}");
 }
 
+/// Write a script that adds one more letter to a file for every start.  Then
+/// it does nothing for a while.  Returns the program that runs it, and that
+/// program's arguments.
+#[cfg(windows)]
+fn sleeper(script: &std::path::Path) -> (String, String) {
+    let write =
+        "var f = new ActiveXObject('Scripting.FileSystemObject').OpenTextFile(WScript.ScriptFullName + '.starts', 8, true); f.Write('x'); f.Close(); WScript.Sleep(25000);";
+    std::fs::write(script, write).unwrap();
+    let host = PathBuf::from(std::env::var("SystemRoot").unwrap()).join("System32/wscript.exe");
+    (host.display().to_string(), format!("//B //Nologo \"{}\"", script.display()))
+}
+
+/// As above.
+#[cfg(target_os = "linux")]
+fn sleeper(script: &std::path::Path) -> (String, String) {
+    // Like a program without a window on Windows, it doesn't notice that it is
+    // to go.  Not one long sleep: that would be another process, which goes on.
+    std::fs::write(script, "trap '' TERM\nprintf x >> \"$0.starts\"\ni=0\nwhile [ $i -lt 250 ]; do sleep 0.1; i=$((i + 1)); done\n").unwrap();
+    ("/bin/sh".into(), format!("\"{}\"", script.display()))
+}
+
 /// Programs without a window that do nothing for a while, registered under
 /// `test.<name>`, and known to be games or not.
 fn sleepers(runtime: &Runtime, link: &RuntimeLink, names: &[&str]) {
     let client = runtime.home.join("client");
-    std::fs::create_dir_all(client.join("bin")).unwrap();
-    for file in ["bin/vrclient_x64.dll", "openvrx_openxr.dll", "openvrx_openxr.json"] {
-        std::fs::write(client.join(file), "a stand-in").unwrap();
-    }
-    let host = PathBuf::from(std::env::var("SystemRoot").unwrap()).join("System32/wscript.exe");
+    stand_ins(&client);
     let applications: Vec<_> = names
         .iter()
         .map(|name| {
             let script = runtime.home.join(format!("{name}.js"));
-            // One more letter in the file for every start.
-            let write =
-                "var f = new ActiveXObject('Scripting.FileSystemObject').OpenTextFile(WScript.ScriptFullName + '.starts', 8, true); f.Write('x'); f.Close(); WScript.Sleep(25000);";
-            std::fs::write(&script, write).unwrap();
+            let (host, arguments) = sleeper(&script);
             serde_json::json!({
                 "app_key": format!("test.{name}"),
                 "launch_type": "binary",
-                "binary_path_windows": host.display().to_string(),
-                "arguments": format!("//B //Nologo \"{}\"", script.display()),
+                PROGRAM: host,
+                "arguments": arguments,
                 "strings": { "en_us": { "name": name } },
             })
         })
@@ -535,4 +578,110 @@ fn with_the_setting_off_games_start_beside_each_other() {
         // Both still run: there is something to take back.
         accepted(&link, Request::CancelLaunch { key: format!("test.{name}") });
     }
+}
+
+#[cfg(target_os = "linux")]
+fn signal(runtime: &Runtime, signal: libc::c_int) {
+    // SAFETY: a plain call for a child that nobody has waited for yet.
+    assert_eq!(unsafe { libc::kill(runtime.child.id() as libc::pid_t, signal) }, 0);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn signals_end_it_properly() {
+    for (number, name) in [(libc::SIGTERM, "SIGTERM"), (libc::SIGINT, "SIGINT"), (libc::SIGHUP, "SIGHUP")] {
+        let mut runtime = Runtime::start(&["--simulate", "vive"]);
+        let app = runtime.connect(ClientKind::Application, "some.game");
+        let session = app.open_session(AppApi::OpenXr, AppKind::Utility, None).unwrap();
+        signal(&runtime, number);
+        wait("the request to quit", || session.should_quit());
+        drop(session);
+        assert_eq!(runtime.wait_for_end().code(), Some(0), "{}", runtime.log());
+        let log = runtime.log();
+        assert!(log.contains(name) && log.contains("the runtime has ended") && !log.contains("ERROR"), "{log}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn there_is_only_one_whatever_its_folder_is() {
+    let mut runtime = Runtime::start(&["--simulate", "vive"]);
+    let link = runtime.connect(ClientKind::ControlPanel, "panel");
+    let folder = runtime.home.join("another");
+    let mut second = Command::new(env!("CARGO_BIN_EXE_openvrxd"));
+    let second = second.args(["--simulate", "vive", "--no-compositor"]).env("OPENVRX_HOME", &folder).output().unwrap();
+    assert_eq!(second.status.code(), Some(3), "{second:?}");
+    assert!(link.device(0).is_some(), "the first one still has its memory");
+    accepted(&link, Request::Shutdown);
+    drop(link);
+    assert!(runtime.wait_for_end().success());
+}
+
+/// Stands for a driver's library whose code at the end of a process waits for
+/// something that never comes.
+#[cfg(target_os = "linux")]
+#[test]
+fn nothing_can_keep_a_process_that_ends() {
+    const MARK: &str = "OPENVRX_TEST_ENDS";
+    extern "C" fn waits() {
+        std::thread::sleep(Duration::from_secs(60));
+    }
+    if std::env::var_os(MARK).is_some() {
+        // SAFETY: the function stays, and may be called at any time.
+        assert_eq!(unsafe { libc::atexit(waits) }, 0);
+        openvrxd::end_process(7);
+    }
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    let mut child = child.args(["--exact", "nothing_can_keep_a_process_that_ends"]).env(MARK, "1").stdout(Stdio::null()).spawn().unwrap();
+    let mut code = None;
+    wait("its end", || {
+        code = child.try_wait().unwrap();
+        code.is_some()
+    });
+    assert_eq!(code.unwrap().code(), Some(7));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn it_starts_again_after_a_crash_and_tells_of_it() {
+    let mut runtime = Runtime::start(&["--simulate", "vive"]);
+    drop(runtime.connect(ClientKind::Application, "some.game"));
+    let crashed = runtime.child.id();
+    signal(&runtime, libc::SIGSEGV);
+    assert!(!runtime.wait_for_end().success());
+    let report = openvrx_core::crash_report::CrashReport::path_in(&runtime.home.join("logs"));
+    let read = |file: &std::path::Path| openvrx_core::crash_report::CrashReport::read(file).map(|report| (report.process, report.code));
+    assert_eq!(read(&report), Some((crashed, libc::SIGSEGV as u32)));
+    // One that has no time for anything.
+    runtime.child = spawn(&["--simulate", "vive"]);
+    drop(runtime.connect(ClientKind::Application, "some.game"));
+    assert!(runtime.log().contains("an earlier run of the runtime crashed"), "{}", runtime.log());
+    signal(&runtime, libc::SIGKILL);
+    runtime.wait_for_end();
+    runtime.child = spawn(&["--simulate", "vive"]);
+    let link = runtime.connect(ClientKind::ControlPanel, "panel");
+    wait("a headset", || link.device(0).is_some());
+    // Neither the crashes nor the end leave shared memory behind.
+    accepted(&link, Request::Shutdown);
+    drop(link);
+    assert!(runtime.wait_for_end().success());
+    let instance = std::env::var(INSTANCE_VARIABLE).unwrap();
+    let left = || std::fs::read_dir("/dev/shm").unwrap().flatten().map(|file| file.file_name()).filter(|name| name.to_string_lossy().contains(&instance)).collect::<Vec<_>>();
+    assert_eq!(left(), Vec::<std::ffi::OsString>::new());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn without_a_picture_everything_else_works_and_the_user_is_told() {
+    let mut runtime = Runtime::start(&["--simulate", "vive"]);
+    let link = runtime.connect(ClientKind::ControlPanel, "panel");
+    accepted(&link, Request::Shutdown);
+    runtime.wait_for_end();
+    runtime.child = spawn_exactly(&["--simulate", "vive"]);
+    let link = runtime.connect(ClientKind::ControlPanel, "panel");
+    wait("a headset", || link.device(0).is_some());
+    let Response::RuntimeInfo { info } = link.request(Request::GetRuntimeInfo).unwrap() else { panic!("no info") };
+    assert_eq!(info.problems.iter().filter(|problem| problem.contains("can't show a picture in the headset on Linux yet")).count(), 1, "{:?}", info.problems);
+    accepted(&link, Request::Shutdown);
+    assert!(runtime.wait_for_end().success());
 }

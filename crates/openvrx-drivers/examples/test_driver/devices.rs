@@ -327,9 +327,16 @@ unsafe extern "system" fn debug_request(this: Object, request: *const c_char, bu
 }
 
 /// Hosts don't ask for this any more.
+#[cfg(windows)]
 unsafe extern "system" fn get_pose(this: Object, result: *mut Pose) -> *mut Pose {
     result.write(device(this).pose());
     result
+}
+
+/// The same on Linux, where the compiler places a structure as C++ does.
+#[cfg(not(windows))]
+unsafe extern "system" fn get_pose(this: Object) -> Pose {
+    device(this).pose()
 }
 
 /// Do what a test asks for.
@@ -449,12 +456,14 @@ fn thumbstick(host: &Host, container: u64) -> (u64, u64) {
 /// An event from `PollNextEvent`, for the tests to read.
 pub fn in_words(driver: &Driver, event: &Event) -> String {
     let about = event.device as i32;
+    // A copy: where the event is packed, nothing may point into it.
+    let data = event.data;
     match event.kind {
         // `VREvent_Input_HapticVibration`
         1700 => {
             // SAFETY: the data of an event is larger than this, and any
             // bits are numbers.
-            let vibration: Vibration = unsafe { event.data.as_ptr().cast::<Vibration>().read() };
+            let vibration: Vibration = unsafe { data.as_ptr().cast::<Vibration>().read() };
             let devices = lock(&driver.devices).clone();
             let device = devices.iter().find(|device| driver.host.container(device.index()) == vibration.container);
             let motor = device.and_then(|device| device.components.get()).is_some_and(|components| components.motor == vibration.component);
@@ -462,11 +471,11 @@ pub fn in_words(driver: &Driver, event: &Event) -> String {
             format!("vibrate {name} {motor} {} {} {}", vibration.seconds, vibration.frequency, vibration.amplitude)
         }
         // `VREvent_PropertyChanged`: the container and the property.
-        111 => format!("property {about} {:#x} {}", event.data[0], event.data[1] as u32),
+        111 => format!("property {about} {:#x} {}", data[0], data[1] as u32),
         // `VREvent_IpdChanged`
-        105 => format!("ipd {}", f32::from_bits(event.data[0] as u32)),
+        105 => format!("ipd {}", f32::from_bits(data[0] as u32)),
         // `VREvent_StatusUpdate`: the state of VR as a whole.
-        900 => format!("status {}", event.data[0] as u32),
+        900 => format!("status {}", data[0] as u32),
         kind => format!("event {kind} {about}"),
     }
 }

@@ -5,9 +5,12 @@
 //! tells them, and its compositor shows nothing.  The runtime the user may be
 //! running is neither disturbed nor found, because everything gets another
 //! name ([`INSTANCE_VARIABLE`]).
+//!
+//! On Linux its compositor hands out tickets and takes frames, but no textures:
+//! there are none yet.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -86,6 +89,7 @@ pub struct Vibration {
 /// The "driver" of the made-up devices.
 struct TestDevices {
     display: Arc<SimulatedDisplay>,
+    sticks: bool,
     context: Mutex<Option<ProviderContext>>,
     devices: Mutex<HashMap<u32, Arc<DeviceEntry>>>,
     vibrations: Mutex<Vec<Vibration>>,
@@ -129,7 +133,7 @@ impl TestDevices {
             context.set_property(entry.id(), prop::CONTROLLER_TYPE, PropertyValue::string("knuckles"));
             let profile = "{indexcontroller}/input/index_controller_profile.json";
             context.set_property(entry.id(), prop::INPUT_PROFILE_PATH, PropertyValue::string(profile));
-            for (path, kind) in CONTROLLER {
+            for (path, kind) in CONTROLLER.iter().filter(|(path, _)| self.sticks || !path.starts_with("/input/thumbstick/")) {
                 entry.components().create(path, *kind);
             }
         }
@@ -235,7 +239,8 @@ impl Service for TestService {
         Ok(())
     }
     async fn room_status(&self) -> RoomStatus {
-        RoomStatus { set_up_by: lock(&self.desk.turns).holder(), space: None, dashboard: self.manager.dashboard_open() }
+        let turns = lock(&self.desk.turns);
+        RoomStatus { set_up_by: turns.holder(), left: turns.is_left(), space: None, dashboard: self.manager.dashboard_open() }
     }
     async fn draw_room(&self, line: Vec<[f32; 2]>, floor: Option<f32>, wrong: bool, by: Option<SetupPlace>) -> Result<(), String> {
         if lock(&self.desk.turns).may_draw(by) {
@@ -243,8 +248,10 @@ impl Service for TestService {
         }
         Ok(())
     }
-    async fn set_up_room(&self, by: SetupPlace, under_way: bool, take_over: bool) -> Result<(), String> {
-        lock(&self.desk.turns).tell(by, under_way, take_over, Instant::now());
+    async fn set_up_room(&self, by: SetupPlace, under_way: bool, take_over: bool, left: bool) -> Result<(), String> {
+        let (mut turns, now) = (lock(&self.desk.turns), Instant::now());
+        turns.leave(left.then_some(now));
+        turns.tell(by, under_way, take_over, now);
         Ok(())
     }
     async fn compositor(&self) -> CompositorStatus {
@@ -453,6 +460,9 @@ pub struct TestOptions {
     pub config: RuntimeConfig,
     /// The room.
     pub room: RoomSetup,
+    /// The controllers have a stick; without it they are left with their
+    /// trackpad, like the wands of a Vive.
+    pub sticks: bool,
 }
 
 impl Default for TestOptions {
@@ -463,8 +473,24 @@ impl Default for TestOptions {
             refresh_hz: 90.0,
             config: RuntimeConfig::default(),
             room: RoomSetup::default(),
+            sticks: true,
         }
     }
+}
+
+/// Linux finds the runtime by a file in the runtime's folder, and tests leave
+/// nothing in the user's.  Returns the folder to remove at the end; none on
+/// Windows, and when the test has chosen one itself.
+fn own_folder() -> Option<PathBuf> {
+    const VARIABLE: &str = "OPENVRX_HOME";
+    let folder = std::env::temp_dir().join(format!("openvrx-test-{}", std::process::id()));
+    let chosen = std::env::var_os(VARIABLE).is_some_and(|chosen| chosen != folder);
+    if cfg!(windows) || chosen {
+        return None;
+    }
+    // Programs the test starts inherit it.
+    std::env::set_var(VARIABLE, &folder);
+    Some(folder)
 }
 
 /// Only one at a time: programs find the runtime by name.
@@ -485,6 +511,8 @@ pub struct TestRuntime {
     ticker: Option<JoinHandle<()>>,
     shutdown: tokio::sync::watch::Sender<bool>,
     tokio: Option<tokio::runtime::Runtime>,
+    /// What to remove at the end.
+    folder: Option<PathBuf>,
     only_one: Option<MutexGuard<'static, ()>>,
 }
 
@@ -502,6 +530,7 @@ impl TestRuntime {
         let only_one = ONLY_ONE.lock().unwrap_or_else(PoisonError::into_inner);
         // Programs the test starts inherit it.
         std::env::set_var(INSTANCE_VARIABLE, format!("test-{}", std::process::id()));
+        let folder = own_folder();
 
         let runtime = Arc::new(Runtime::new());
         let host = Arc::new(TestHost {
@@ -523,6 +552,7 @@ impl TestRuntime {
         *lock(&host.manager) = Arc::downgrade(&manager);
         let devices = Arc::new(TestDevices {
             display: Arc::new(SimulatedDisplay::new(options.panel, options.refresh_hz)),
+            sticks: options.sticks,
             context: Mutex::default(),
             devices: Mutex::default(),
             vibrations: Mutex::default(),
@@ -573,6 +603,7 @@ impl TestRuntime {
             ticker: Some(ticker),
             shutdown,
             tokio: Some(tokio),
+            folder,
             only_one: Some(only_one),
         };
         test.set_pose(HEADSET, Pose { position: glam::Vec3::new(0.0, 1.7, 0.0), ..Pose::identity_valid() });
@@ -651,6 +682,11 @@ impl TestRuntime {
         lock(&self.desk.turns).holder()
     }
 
+    /// Whether a setup was left that the user can still go on with.
+    pub fn room_setup_is_left(&self) -> bool {
+        lock(&self.desk.turns).is_left()
+    }
+
     /// Set the room up somewhere, or stop, as the app there tells it.
     pub fn set_up_room(&self, by: SetupPlace, under_way: bool) {
         lock(&self.desk.turns).tell(by, under_way, true, Instant::now());
@@ -671,6 +707,14 @@ impl TestRuntime {
     /// The settings, with what programs changed.
     pub fn config(&self) -> RuntimeConfig {
         lock(&self.desk.config).clone()
+    }
+
+    /// Change the settings, as the app on the PC does.
+    pub fn change_config(&self, change: impl FnOnce(&mut RuntimeConfig)) {
+        let mut config = self.config();
+        change(&mut config);
+        self.manager.set_config(&config);
+        *lock(&self.desk.config) = config;
     }
 
     /// Change what the library shows, or why there is none.  At first there
@@ -708,6 +752,9 @@ impl Drop for TestRuntime {
         let _ = self.shutdown.send(true);
         if let Some(tokio) = self.tokio.take() {
             tokio.shutdown_timeout(Duration::from_secs(5));
+        }
+        if let Some(folder) = &self.folder {
+            let _ = std::fs::remove_dir_all(folder);
         }
     }
 }

@@ -46,6 +46,9 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Threading",
 ] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 openvrx-compositor = { path = "../openvrx-compositor" }
 openvrx-sessions = { path = "../openvrx-sessions", features = ["testing"] }

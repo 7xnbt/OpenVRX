@@ -23,7 +23,7 @@ use crate::renderer::plan::{boundary_look, Boundary, Near};
 use crate::renderer::settings::Settings;
 
 /// A display with images of another size and view.
-fn screen(width: u32, height: u32, fov: Fov) -> DisplayGeometry {
+pub(super) fn screen(width: u32, height: u32, fov: Fov) -> DisplayGeometry {
     let mut screen = display();
     screen.window = PixelRect { x: 0, y: 0, width: width * 2, height };
     screen.recommended_size = [width, height];

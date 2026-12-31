@@ -183,6 +183,7 @@ mod tests {
         assert_eq!(parse(&far), None);
     }
 
+    #[cfg(windows)]
     #[test]
     fn this_program_is_64_bit() {
         let own = headers(&std::env::current_exe().unwrap()).unwrap().unwrap();

@@ -33,6 +33,8 @@ members = [
     "crates/openvrx-brand",
     "crates/openvrx-assets",
     "crates/openvrx-compat",
+    "crates/openvrx-steamvr-import",
+    "crates/openvrx-update",
     "bins/openvrx",
     "bins/openvrxd",
     "bins/openvrxctl",
@@ -42,7 +44,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.2"
+version = "0.1.3"
 edition = "2021"
 rust-version = "1.88"
 authors = ["OpenVRX contributors"]
@@ -100,6 +102,8 @@ openvrx-sim = { path = "crates/openvrx-sim" }
 openvrx-brand = { path = "crates/openvrx-brand", default-features = false }
 openvrx-assets = { path = "crates/openvrx-assets" }
 openvrx-compat = { path = "crates/openvrx-compat" }
+openvrx-steamvr-import = { path = "crates/openvrx-steamvr-import" }
+openvrx-update = { path = "crates/openvrx-update" }
 
 [profile.release]
 lto = "thin"

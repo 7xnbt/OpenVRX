@@ -1,7 +1,5 @@
 //! Finding the runtime, and what it publishes to every program.
 
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::os::windows::process::CommandExt;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -9,25 +7,26 @@ use std::time::{Duration, Instant};
 use openvrx_core::components::HapticEvent;
 use openvrx_core::time::shared_now_ns;
 use openvrx_ipc::launch::RuntimeProgram;
-use openvrx_ipc::protocol::{endpoint, ClientKind, Endpoint, Request, Response};
+use openvrx_ipc::protocol::{endpoint, ClientKind, Request, Response};
 use openvrx_ipc::session::{AppErrorCode, AppRequest, AppResponse, DeviceDetail, DisplayDetail};
 use openvrx_ipc::tools::{ToolRequest, ToolResponse};
 use openvrx_ipc::shared::{runtime_block_name, AppEvent, DevicePose, RuntimeBlock, SharedBlock, MAX_DEVICES, RUNTIME_STARTING};
-use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
-use windows_sys::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
-use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcess, OpenProcessToken, WaitForSingleObject, CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS,
-    PROCESS_SYNCHRONIZE,
-};
 
 use crate::connection::{lock, Connection};
 use crate::identity::{AppIdentity, APP_KEY_VARIABLE};
 use crate::ClientError;
 
+#[cfg_attr(windows, path = "runtime/windows.rs")]
+#[cfg_attr(target_os = "linux", path = "runtime/linux.rs")]
+mod system;
+
 /// How long the runtime may take to answer an ordinary request.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// Details of a device are read again at most this often.
 const REFRESH_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Variables that describe the program and not the runtime it starts.
+const OF_THIS_PROGRAM: [&str; 6] = [APP_KEY_VARIABLE, "SteamAppId", "SteamGameId", "SteamOverlayGameId", "VR_OVERRIDE", "XR_RUNTIME_JSON"];
 
 /// How to connect.
 #[derive(Debug, Clone)]
@@ -60,7 +59,7 @@ pub struct RuntimeLink {
     connection: Connection,
     block: SharedBlock<RuntimeBlock>,
     /// The runtime's process, to notice when it ends.
-    process: Option<OwnedHandle>,
+    process: Option<system::Process>,
     identity: AppIdentity,
     devices: Mutex<Vec<Option<Cached<DeviceDetail>>>>,
     display: Mutex<Option<Cached<DisplayDetail>>>,
@@ -83,11 +82,7 @@ impl RuntimeLink {
             0 => block.daemon_pid.load(Ordering::Acquire),
             pid => pid,
         };
-        // SAFETY: plain Win32 call; the new handle gets one owner.
-        let process = unsafe {
-            let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
-            (!handle.is_null()).then(|| OwnedHandle::from_raw_handle(handle))
-        };
+        let process = system::Process::open(pid);
         tracing::info!(runtime = pid, "connected to the runtime");
         Ok(Arc::new(Self {
             connection,
@@ -108,9 +103,7 @@ impl RuntimeLink {
     }
 
     fn open(options: &ConnectOptions, deadline: Instant) -> Result<Connection, ClientError> {
-        let Endpoint::NamedPipe(name) = endpoint() else {
-            return Err(ClientError::NotRunning);
-        };
+        let name = system::address(endpoint()).ok_or(ClientError::NotRunning)?;
         Connection::open(&name, options.client, &options.identity.app_key, deadline).map(|(connection, _)| connection)
     }
 
@@ -121,35 +114,27 @@ impl RuntimeLink {
         if !command.program.is_file() {
             return Err(ClientError::StartFailed(format!("{} doesn't exist any more", command.program.display())));
         }
-        if is_elevated() {
-            // It would run as administrator too, and then no ordinary
-            // program could talk to it.
-            return Err(ClientError::StartFailed("this program runs as administrator; start OpenVRX first".into()));
+        if let Some(reason) = system::may_not_start() {
+            return Err(ClientError::StartFailed(reason.into()));
         }
         tracing::info!(program = %command.program.display(), "starting the runtime");
-        let spawn = |flags: u32| {
+        let make = || {
             let mut process = std::process::Command::new(&command.program);
             process
                 .args(&command.arguments)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .creation_flags(flags);
+                .stderr(std::process::Stdio::null());
             if let Some(folder) = command.program.parent() {
                 process.current_dir(folder);
             }
             // What describes this program must not describe the runtime.
-            for name in [APP_KEY_VARIABLE, "SteamAppId", "SteamGameId", "SteamOverlayGameId", "VR_OVERRIDE", "XR_RUNTIME_JSON"] {
+            for name in OF_THIS_PROGRAM.iter().chain(&system::OF_THIS_PROGRAM) {
                 process.env_remove(name);
             }
-            process.spawn()
+            process
         };
-        let flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
-        // Out of the program's job, if it is in one that lets it, so that
-        // the runtime doesn't end with the program.
-        let mut process = spawn(flags | CREATE_BREAKAWAY_FROM_JOB)
-            .or_else(|_| spawn(flags))
-            .map_err(|e| ClientError::StartFailed(format!("{}: {e}", command.program.display())))?;
+        let mut process = system::start(make).map_err(|e| ClientError::StartFailed(format!("{}: {e}", command.program.display())))?;
         loop {
             match Self::open(options, deadline) {
                 Err(ClientError::NotRunning) => {}
@@ -180,8 +165,7 @@ impl RuntimeLink {
 
     /// False once the runtime has ended.
     pub fn is_alive(&self) -> bool {
-        // SAFETY: a valid process handle.
-        let ended = self.process.as_ref().is_some_and(|p| unsafe { WaitForSingleObject(p.as_raw_handle(), 0) } != WAIT_TIMEOUT);
+        let ended = self.process.as_ref().is_some_and(system::Process::has_ended);
         !ended && !self.connection.is_broken()
     }
 
@@ -327,28 +311,6 @@ fn refresh<T>(slot: &mut Option<Cached<T>>, generation: u32, read: impl FnOnce()
             cached.read = Instant::now();
             cached.value.clone()
         }
-    }
-}
-
-fn is_elevated() -> bool {
-    let mut token = std::ptr::null_mut();
-    // SAFETY: plain Win32 calls; the token handle gets one owner, and the
-    // structure has the size that is passed.
-    unsafe {
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
-            return false;
-        }
-        let token = OwnedHandle::from_raw_handle(token);
-        let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
-        let mut size = 0;
-        GetTokenInformation(
-            token.as_raw_handle(),
-            TokenElevation,
-            (&mut elevation as *mut TOKEN_ELEVATION).cast(),
-            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
-            &mut size,
-        ) != 0
-            && elevation.TokenIsElevated != 0
     }
 }
 

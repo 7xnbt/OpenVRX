@@ -61,42 +61,29 @@ impl Default for SmoothingConfig {
 
 /// Full pipeline configuration (persisted in `openvrx.toml`).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(from = "crate::filters::stored::Stored")]
 pub struct TrackingConfig {
     /// Motion model used by the per-axis Kalman filters.
-    #[serde(default = "default_model")]
     pub motion_model: MotionModel,
     /// Process noise spectral density (acceleration noise, m^2/s^3).
-    #[serde(default = "default_process_noise")]
     pub process_spectral_density: f32,
     /// Per-axis measurement variance (m^2).
-    #[serde(default = "default_measurement_variance")]
     pub measurement_variance: f32,
     /// Second-stage smoothing.
-    #[serde(default)]
     pub smoothing: SmoothingConfig,
     /// Prediction configuration.
-    #[serde(default)]
     pub prediction: PredictionConfig,
     /// Outlier gate.
-    #[serde(default)]
     pub gate: OutlierGate,
     /// History capacity (samples).
-    #[serde(default = "default_history_capacity")]
     pub history_capacity: usize,
     /// Use the IMU fusion filter for orientation when IMU samples arrive.
-    #[serde(default = "default_use_imu")]
     pub use_imu_fusion: bool,
-    /// Also run the poses of SteamVR drivers' headsets, controllers and
-    /// trackers through these filters (see [`crate::reported`]).  Off by
-    /// default: they are used exactly as their drivers report them, as in
-    /// SteamVR.
-    #[serde(default)]
-    pub driver_devices: bool,
-    /// How much farther ahead than their applications ask the poses of
-    /// those devices are predicted, in seconds.  Only counts with
-    /// `driver_devices` on.
-    #[serde(default)]
-    pub driver_lookahead_secs: f32,
+    /// The filters for the headsets, controllers and trackers of SteamVR
+    /// drivers (see [`crate::reported`]).  Off by default: their poses are
+    /// used exactly as their drivers report them, as in SteamVR.  Everything
+    /// above is only for devices whose tracking OpenVRX works out itself.
+    pub filters: crate::filters::FilterConfig,
 }
 
 fn default_model() -> MotionModel {
@@ -139,16 +126,13 @@ impl TrackingConfig {
                 self.prediction.lookahead_secs
             ));
         }
-        if !(0.0..=0.1).contains(&self.driver_lookahead_secs) {
-            return Err(format!("extra prediction {} outside 0..0.1 s", self.driver_lookahead_secs));
-        }
         if self.prediction.max_linear_speed <= 0.0 || self.prediction.max_angular_speed <= 0.0 {
             return Err("prediction speed limits must be positive".into());
         }
         if self.history_capacity == 0 {
             return Err("history capacity must be at least 1".into());
         }
-        Ok(())
+        self.filters.validate()
     }
 }
 
@@ -163,8 +147,7 @@ impl Default for TrackingConfig {
             gate: OutlierGate::default(),
             history_capacity: default_history_capacity(),
             use_imu_fusion: default_use_imu(),
-            driver_devices: false,
-            driver_lookahead_secs: 0.0,
+            filters: crate::filters::FilterConfig::default(),
         }
     }
 }
@@ -528,6 +511,7 @@ impl TrackingPipeline {
             residual_mm: snapshot.residual_m * 1000.0,
             observation_rate_hz: self.observation_rate(),
             confidence: snapshot.confidence,
+            filter: None,
         }
     }
 
@@ -745,16 +729,6 @@ mod tests {
     #[test]
     fn default_config_has_smoothing_disabled() {
         assert!(!TrackingConfig::default().smoothing.enabled);
-    }
-
-    #[test]
-    fn drivers_devices_are_left_alone_unless_asked() {
-        assert!(!TrackingConfig::default().driver_devices);
-        // A file from before the switch existed reads as off.
-        let old: TrackingConfig = serde_json::from_str(r#"{"motion_model":"constant_velocity"}"#).unwrap();
-        assert!(!old.driver_devices);
-        let on: TrackingConfig = serde_json::from_str(r#"{"driver_devices":true}"#).unwrap();
-        assert!(on.driver_devices);
     }
 
     #[test]

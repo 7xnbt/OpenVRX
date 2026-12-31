@@ -6,7 +6,7 @@ use std::io;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use openvrx_compositor::api::SessionSetup;
+use openvrx_compositor::api::{SessionSetup, NO_HANDLE};
 use openvrx_core::events::RuntimeEvent;
 use openvrx_ipc::events;
 use openvrx_ipc::protocol::ClientKind;
@@ -37,8 +37,8 @@ pub(super) struct Session {
     pub(super) request: SessionRequest,
     pub(super) pid: u32,
     process: Arc<ClientProcess>,
-    /// The same process to watch and to end; `None` when Windows doesn't let
-    /// this one look at it.
+    /// The same process to watch and to end; `None` when the system doesn't
+    /// let this one look at it.
     pub(super) running: Option<Arc<RunningProcess>>,
     pub(super) block: Arc<SharedBlock<SessionBlock>>,
     /// Named events last as long as somebody has them open, and a program
@@ -135,7 +135,10 @@ impl SessionManager {
                     image_event: Arc::clone(&image_event),
                     limits,
                 };
-                Some(process.pass(compositor.open_session(setup)?))
+                match compositor.open_session(setup)? {
+                    NO_HANDLE => None,
+                    fence => Some(process.pass(fence).inspect_err(|_| compositor.close_session(id)).map_err(internal("a fence for the program"))?),
+                }
             }
             None => None,
         };
@@ -201,6 +204,7 @@ impl SessionManager {
 
     /// End the session of a connection, if it has one.
     pub(super) fn close_session(&self, connection: u64) {
+        self.give_back_inputs_of(connection);
         let (id, session, overlays, scene_changed) = {
             let mut inner = lock(&self.inner);
             let Some(id) = inner.by_connection.remove(&connection) else { return };
@@ -349,9 +353,17 @@ impl SessionManager {
         if let Some(session) = lock(&self.inner).sessions.get_mut(&id) {
             session.swapchains.insert(number, [request.width, request.height]);
         }
+        let handles = images.handles.iter().map(|h| process.pass(*h)).collect::<io::Result<_>>();
+        let handles = handles.map_err(|error| {
+            if let Some(session) = lock(&self.inner).sessions.get_mut(&id) {
+                session.swapchains.remove(&number);
+            }
+            compositor.destroy_swapchain(id, number);
+            refuse(AppErrorCode::Internal, format!("cannot give the program its textures: {error}"))
+        })?;
         Ok(AppResponse::Swapchain(SwapchainGrant {
             swapchain: number,
-            images: images.handles.iter().map(|h| process.pass(*h)).collect(),
+            images: handles,
             texture_format: images.texture_format,
         }))
     }

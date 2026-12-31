@@ -17,7 +17,7 @@ use crate::driver::{Driver, Run, Shared};
 use crate::gaps;
 use crate::openvr::driver_side::{call, DIRECT_MODE, DISPLAY, VIRTUAL_DISPLAY};
 use crate::openvr::types::Matrix34;
-use crate::openvr::{DirectModeVtable, DisplayVtable, DistortionCoordinates, Pointer, ServerDeviceVtable, VirtualDisplayVtable};
+use crate::openvr::{returned, DirectModeVtable, DisplayVtable, Pointer, ServerDeviceVtable, VirtualDisplayVtable};
 use crate::output::{DirectMode, VirtualScreen};
 use crate::sync::{lock, read, write};
 
@@ -35,6 +35,14 @@ const PARALLEL_CAMERAS: u32 = 2094;
 const DSC_VERSION: u32 = 2110;
 const DSC_SLICES: u32 = 2111;
 const DSC_BITS_PER_PIXEL_X16: u32 = 2112;
+
+/// What is told about a headset whose driver shows the pictures itself.
+#[cfg(not(windows))]
+const NO_PICTURES_FOR_DRIVERS: &str = if cfg!(target_os = "macos") {
+    "its headset gets no picture: the driver wants to show the pictures itself, which isn't available on macOS"
+} else {
+    "its headset gets no picture: the driver wants to show the pictures itself, which isn't available on Linux yet"
+};
 
 /// What has to be looked at again.
 pub(crate) mod dirty {
@@ -275,6 +283,16 @@ pub(crate) fn refresh(shared: &Shared, driver: &Driver, run: &Run, device: &Driv
         }
         return;
     }
+    #[cfg(not(windows))]
+    if !matches!(output(shared, run, parts).0, HeadsetOutput::Display) {
+        // The pictures would go to the driver as textures that two programs
+        // share, and there are none of those on Linux yet.
+        driver.set_problem(shared, "display", Some(NO_PICTURES_FOR_DRIVERS.into()));
+        if lock(&screen.published).take().is_some() {
+            device.entry.publish_display(None, bus);
+        }
+        return;
+    }
     driver.set_problem(shared, "display", None);
     let size = [geometry.eyes[0].viewport.width, geometry.eyes[0].viewport.height];
     device.entry.publish_display_modes(display_modes(&properties, size));
@@ -422,8 +440,7 @@ unsafe fn sample_lenses(driver: &Driver, display: Pointer<DisplayVtable>, proper
     let mut unusable = 0;
     let lenses = [0, 1].map(|eye| {
         DistortionGrid::sample(cells, cells, |[u, v]| {
-            let mut point = DistortionCoordinates::default();
-            call!(display, compute_distortion, &mut point, eye, u, v);
+            let point = returned::distortion(display, eye, u, v);
             let mut usable = |uv: [f32; 2]| {
                 if uv.iter().all(|value| value.is_finite()) {
                     return uv;

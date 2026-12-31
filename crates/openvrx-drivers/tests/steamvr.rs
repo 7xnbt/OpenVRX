@@ -1,21 +1,21 @@
 //! SteamVR's own drivers, on PCs that have SteamVR.
 //!
 //! Only the one that needs no hardware: it makes up a headset.
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "linux"))]
 
 mod common;
 
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use common::{wait_until, Place, Started};
+use common::{library, wait_until, Place, Started};
 use openvrx_core::display::HeadsetOutput;
 use openvrx_core::TrackingResult;
 use openvrx_drivers::{DriverPlaces, DriverState, HostOptions, Reason, Situation};
 
 #[test]
 fn the_null_driver_makes_up_a_headset() {
-    let Some(steamvr) = DriverPlaces::discover().steamvr.filter(|folder| folder.join("drivers/null/bin/win64/driver_null.dll").is_file()) else {
+    let Some(steamvr) = DriverPlaces::discover().steamvr.filter(|folder| folder.join("drivers/null").join(library("null")).is_file()) else {
         eprintln!("skipped: there is no SteamVR here");
         return;
     };
@@ -28,7 +28,7 @@ fn the_null_driver_makes_up_a_headset() {
 /// in it.
 #[test]
 fn steamvrs_drivers_work_from_openvrxs_copy() {
-    let Some(real) = openvrx_assets::steamvr::real_steamvr_folder(None).filter(|folder| folder.join("drivers/null/bin/win64/driver_null.dll").is_file()) else {
+    let Some(real) = openvrx_assets::steamvr::real_steamvr_folder(None).filter(|folder| folder.join("drivers/null").join(library("null")).is_file()) else {
         eprintln!("skipped: there is no SteamVR here");
         return;
     };
@@ -36,6 +36,7 @@ fn steamvrs_drivers_work_from_openvrxs_copy() {
     let copy = place.path().join("steamvr");
     let done = openvrx_assets::own_steamvr::mirror(&real, &copy);
     assert!(done.failed.is_empty(), "{:?}", done.failed);
+    #[cfg(windows)]
     assert!(copy.join("bin/win64/SDL2.dll").is_file());
 
     let (sender, events) = mpsc::channel();

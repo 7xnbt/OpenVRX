@@ -42,7 +42,7 @@ pub struct HeadsetTracker {
 
 impl HeadsetTracker {
     /// The card in a state that stays, for tests and pictures.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub fn showing(status: HeadsetTrackerStatus) -> Self {
         Self { status: Some(status), looking: Ask::unanswered(), ..Self::default() }
     }

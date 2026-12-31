@@ -1,7 +1,8 @@
 //! What happens to a finished eye image: the correction for the lenses, and
 //! copies in other sizes.
 
-use openvrx_core::display::DisplayGeometry;
+use glam::{Mat4, Quat};
+use openvrx_core::display::{DisplayGeometry, Fov};
 use windows::core::Result;
 use windows::Win32::Graphics::Direct3D11::ID3D11RenderTargetView;
 
@@ -83,6 +84,47 @@ pub fn copy(tools: &Tools, image: &Image, from: [f32; 4], target: &ID3D11RenderT
         ..Default::default()
     })?;
     tools.programs(Program::FullVs, Program::CopyPs, Mix::Replace, Depth::Ignored);
+    tools.image(&image.view);
+    tools.draw(3);
+    tools.no_image();
+    Ok(())
+}
+
+/// The first part of `cbuffer View` of `view.hlsl`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct ViewConstants {
+    eye_from_camera: [f32; 16],
+    window: [f32; 4],
+    view: [f32; 4],
+    into: [f32; 4],
+    texels: [f32; 4],
+}
+
+/// The edges of a view as the programs take them.
+pub(super) fn edges(fov: Fov) -> [f32; 4] {
+    [fov.left, fov.up, fov.width(), fov.height()]
+}
+
+impl ViewConstants {
+    /// See [`turned`].
+    pub(super) fn new(size: [u32; 2], seen: Fov, turn: Quat, window: Fov, into: [f32; 4]) -> Self {
+        Self {
+            eye_from_camera: Mat4::from_quat(turn).to_cols_array(),
+            window: edges(window),
+            view: edges(seen),
+            into: [into[0], into[1], 1.0 / into[2].max(1.0), 1.0 / into[3].max(1.0)],
+            texels: [size[0] as f32, size[1] as f32, 0.0, 0.0],
+        }
+    }
+}
+
+/// Show an eye image, which has the view `seen`, as a camera has it that is
+/// turned against the eye by `turn` and looks through `window`.
+pub fn turned(tools: &Tools, image: &Image, seen: Fov, turn: Quat, window: Fov, target: &ID3D11RenderTargetView, into: [f32; 4]) -> Result<()> {
+    tools.target(Some(target), None, into);
+    tools.constants(&ViewConstants::new(image.size, seen, turn, window, into))?;
+    tools.programs(Program::FullVs, Program::CameraViewPs, Mix::Replace, Depth::Ignored);
     tools.image(&image.view);
     tools.draw(3);
     tools.no_image();

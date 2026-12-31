@@ -285,7 +285,7 @@ fn known(call: &Call, root: Root, path: u64) -> Option<PropertyValue> {
     if filed.is_some() || root != Root::Common || paths().name(path).as_deref() != Some(STEAM_RUNS) {
         return filed;
     }
-    let runs = crate::system::program_runs("steam.exe").unwrap_or_else(|error| {
+    let runs = crate::system::program_runs(crate::system::STEAM_CLIENT).unwrap_or_else(|error| {
         call.complain(|| format!("it can't be told whether Steam runs ({error}); it counts as not running"));
         false
     });

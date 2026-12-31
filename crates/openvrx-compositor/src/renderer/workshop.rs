@@ -7,13 +7,12 @@
 //! concerns the display happens in one order.
 
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use openvrx_assets::library::AssetLibrary;
-use openvrx_assets::Rgba;
+use openvrx_assets::backgrounds::Picture;
 use openvrx_config::OutputChoice;
 use openvrx_core::display::{DisplayGeometry, HeadsetOutput};
 
@@ -148,7 +147,7 @@ pub struct Workshop {
     said: Option<String>,
     retry: Option<Instant>,
     /// Panorama that is shown or couldn't be read.
-    panorama: Option<PathBuf>,
+    panorama: Option<Picture>,
     /// Whether what moves by itself may move.
     calm: Calm,
 }
@@ -463,7 +462,7 @@ impl Workshop {
             return;
         }
         self.panorama = self.settings.panorama.clone();
-        let image = self.panorama.as_deref().and_then(|path| match load_panorama(&self.current.gpu, path) {
+        let image = self.panorama.as_ref().and_then(|picture| match load_panorama(&self.current.gpu, picture) {
             Ok(image) => Some(image),
             Err(why) => {
                 tracing::warn!("the picture for the surroundings can't be shown: {why}");
@@ -510,8 +509,8 @@ impl Workshop {
     }
 }
 
-fn load_panorama(gpu: &Gpu, path: &Path) -> Result<Sampled, String> {
-    let image = Rgba::load(path).map_err(|e| e.to_string())?.limited(PANORAMA_WIDTH);
+fn load_panorama(gpu: &Gpu, wanted: &Picture) -> Result<Sampled, String> {
+    let image = wanted.load().map_err(|e| e.to_string())?.limited(PANORAMA_WIDTH);
     picture(gpu, &image).map_err(|e| format!("the graphics card doesn't take it: {e}"))
 }
 

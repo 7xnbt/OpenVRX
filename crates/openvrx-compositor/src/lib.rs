@@ -13,15 +13,19 @@
 //! * [`lens`] builds the meshes that undo what the lenses do to the picture.
 //!
 //! The compositor that draws is in `renderer` (feature `renderer`).  Crates that
-//! only need the interface build without it.
+//! only need the interface build without it.  It needs Windows; on Linux there is
+//! no picture yet, and none on macOS.
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod api;
 #[cfg(windows)]
 pub mod gpu;
-#[cfg(all(windows, any(test, feature = "testing")))]
+#[cfg(all(target_os = "linux", any(test, feature = "testing")))]
+#[path = "gpu/linux.rs"]
+pub mod gpu;
+#[cfg(all(any(windows, target_os = "linux"), any(test, feature = "testing")))]
 pub mod headless;
-#[cfg(all(windows, any(test, feature = "testing", feature = "renderer")))]
+#[cfg(any(all(windows, any(test, feature = "testing", feature = "renderer")), all(target_os = "linux", any(test, feature = "testing"))))]
 mod ledger;
 pub mod lens;
 #[cfg(all(windows, feature = "renderer"))]

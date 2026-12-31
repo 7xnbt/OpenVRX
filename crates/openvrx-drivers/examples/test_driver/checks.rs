@@ -81,23 +81,32 @@ fn steam_link(host: &Host) {
         Err(error) => checks.equal("the applications", error, 0),
     }
     // Sets of capabilities in `IVRServerInternal_XXX`.  52 answers like a
-    // structure, with the place it wrote to.
+    // structure, on Windows with the place it wrote to.
     match host.interface("IVRServerInternal_XXX") {
         Ok(internal) => {
             type TestFn = unsafe extern "system" fn(Object, u32, i32, u8) -> u8;
             type SetFn = unsafe extern "system" fn(Object, i32, *const u64) -> u8;
+            // On Linux a structure of 8 bytes comes back in a register.
+            #[cfg(windows)]
             type GetFn = unsafe extern "system" fn(Object, *mut u64, i32) -> *mut u64;
+            #[cfg(not(windows))]
+            type GetFn = unsafe extern "system" fn(Object, i32) -> u64;
             let (test, set, get): (TestFn, SetFn, GetFn) = unsafe { (slot(internal, 50), slot(internal, 51), slot(internal, 52)) };
             checks.equal("nothing said yet: the default", unsafe { (test(internal, 0x2D, 2, 1), test(internal, 0x2D, 2, 0)) }, (1, 0));
             let mask: u64 = (1 << 0x2D) | 1;
             checks.equal("saying what the headset can", unsafe { (set(internal, 2, &mask), set(internal, 2, &mask)) }, (1, 0));
             checks.equal("a set that can't be said", unsafe { set(internal, 4, &mask) }, 0);
-            let mut out = 0u64;
-            let answer = unsafe { get(internal, &mut out, 2) };
-            checks.equal("reading it", (answer == &raw mut out, out), (true, mask));
+            #[cfg(windows)]
+            let read = |set| {
+                let mut out = 0u64;
+                let answer = unsafe { get(internal, &mut out, set) };
+                (answer == &raw mut out, out)
+            };
+            #[cfg(not(windows))]
+            let read = |set| (true, unsafe { get(internal, set) });
+            checks.equal("reading it", read(2), (true, mask));
             checks.equal("its bits", unsafe { (test(internal, 0x2D, 2, 0), test(internal, 0x2E, 2, 1)) }, (1, 0));
-            let answer = unsafe { get(internal, &mut out, 5) };
-            checks.equal("in common with nothing", (answer == &raw mut out, out), (true, 0));
+            checks.equal("in common with nothing", read(5), (true, 0));
         }
         Err(error) => checks.equal("the internal interface", error, 0),
     }

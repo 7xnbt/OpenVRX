@@ -35,6 +35,7 @@
 //!   over the images of both eyes or the finished picture.  A driver that
 //!   asks for Display Stream Compression on the cable (the PS VR2's does)
 //!   gets it from the compositor, as from SteamVR's.
+//!   On Linux only the first of these works yet.
 //! * SteamVR also loads a headset's driver into its compositor, asking for
 //!   `IVRCompositorPluginProvider_001`.  OpenVRX doesn't.  The PS VR2's
 //!   driver has no such provider: its `HmdDriverFactory` answers only to
@@ -66,7 +67,9 @@
 //! seconds there is a note about it, so that the next start leaves it out
 //! until [`DriverHost::allow_again`] is called.  The library of a driver that was
 //! stopped is unloaded unless something still needs it; in that case the
-//! driver can't be started again in the same process.
+//! driver can't be started again in the same process.  On Linux it is never
+//! unloaded, so a driver that ran and was stopped needs a restart of the
+//! runtime; one that couldn't start can be tried again.
 //!
 //! # Files
 //!
@@ -80,7 +83,7 @@
 //! `cargo run -p openvrx-drivers --example run_driver -- <name> [seconds]`
 //! runs one driver in a process of its own and prints what comes of it.
 
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "linux", target_os = "macos"))]
 
 mod bridge;
 mod camera;

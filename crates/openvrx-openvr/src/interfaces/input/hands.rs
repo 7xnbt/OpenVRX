@@ -2,6 +2,7 @@
 
 use std::ffi::{c_char, c_void};
 
+use openvrx_client::Inputs;
 use openvrx_core::components::BONE_COUNT;
 use openvrx_input::skeleton::{self, Hand};
 use openvrx_input::{ActionKind, Reading, SkeletonSource};
@@ -157,10 +158,12 @@ pub fn get_skeletal_bone_data_until_4(
     get_skeletal_bone_data(program, action, space, range, out, count)
 }
 
-/// How far each finger is bent, if the controller feels it.
+/// How far each finger is bent, if the controller feels it.  That is what the
+/// hand looks like, so it goes on when the dashboard uses a button.
 fn felt(program: &Program, device: u32) -> Option<[f32; 5]> {
     let detail = program.link().device(device)?;
-    let readings = devices::readings(program, device, detail.components.len());
+    let block = program.link().block().devices.get(device as usize)?;
+    let readings = devices::read_all(Inputs::whole(block), detail.components.len());
     let finger = |name: &str| {
         let path = format!("/input/finger/{name}");
         let index = detail.components.iter().position(|component| component.path == path)?;

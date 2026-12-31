@@ -1,5 +1,5 @@
 //! What a driver's devices become in the runtime, and what comes back.
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "linux"))]
 
 mod common;
 
@@ -44,9 +44,8 @@ fn steam_links_driver_finds_what_it_calls_and_steam_hears_of_it() {
     started.set("mine", "display", "panel");
     started.run("mine");
     started.assert_checked("mine", 100);
-    let log = started.log("mine").join("\n");
     for what in ["no application shows the scene", "reading it", "filing the connection", "whether Steam runs"] {
-        assert!(log.contains(&format!("ok: {what}")), "{log}");
+        wait_until(what, || started.log("mine").iter().any(|line| line.starts_with(&format!("ok: {what}"))));
     }
     let ready = HostEvent::SteamLinkReady { driver: "mine".into(), connection: "~test~".into() };
     let mut events = Vec::new();
@@ -82,7 +81,8 @@ fn a_controller_for_either_hand_is_given_one() {
     let started = with_devices(&place, "headset right wand");
     let wand = started.device("mine-wand");
     let hint = || wand.with_properties(|all| all.int32(3007));
-    wait_until("the wand has a hand", || hint().is_some_and(|hand| hand != 0));
+    // The property comes first, and what programs are told right after it.
+    wait_until("the wand has a hand", || matches!(wand.descriptor().handedness, Some(Handedness::Left | Handedness::Right)));
     assert_eq!(hint(), Some(1), "the right hand is taken");
     assert_eq!(wand.descriptor().handedness, Some(Handedness::Left));
     assert_eq!(started.device("mine-right").with_properties(|all| all.int32(3007)), Some(2));

@@ -24,6 +24,7 @@ doc = false
 openvrx-core.workspace = true
 openvrx-apps.workspace = true
 openvrx-audio.workspace = true
+openvrx-compat.workspace = true
 openvrx-config.workspace = true
 openvrx-ipc.workspace = true
 openvrx-sessions.workspace = true
@@ -43,8 +44,10 @@ toml.workspace = true
 tracing.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "sync", "signal", "time"] }
 
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
-openvrx-compat.workspace = true
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Media",
@@ -59,7 +62,9 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Threading",
 ] }
 
-[target.'cfg(windows)'.dev-dependencies]
+[dev-dependencies]
 openvrx-client.workspace = true
-libloading = "0.8"
 serde_json.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+libloading = "0.8"

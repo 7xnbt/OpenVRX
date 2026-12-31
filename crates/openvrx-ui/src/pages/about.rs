@@ -1,4 +1,5 @@
-//! About: version, source code, folders, and where device artwork comes from.
+//! About: updates, version, source code, folders, and where device artwork
+//! comes from.
 
 use std::path::PathBuf;
 
@@ -8,11 +9,15 @@ use openvrx_brand::theme::{font, palette, Tone};
 use openvrx_brand::widgets;
 use openvrx_brand::{icons, metrics};
 
-use super::{two_columns, PageCtx};
+use super::{two_columns, updates, PageCtx};
 use crate::app::AppAction;
 use crate::skin::{self, LogoSkin};
 
 pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
+    ui.spacing_mut().item_spacing.y = metrics::gap(14.0);
+    if ctx.state.updates.needs_card() {
+        updates::card(ui, ctx);
+    }
     two_columns(
         ui,
         0.5,
@@ -38,12 +43,20 @@ fn about_card(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.label(RichText::new("OpenVRX").font(font::semibold(20.0)).color(p.text_strong));
                 ui.label(RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION"))).color(p.text_dim));
-                if let Some(info) = &ctx.model.info {
+                // Both are one program, so this only says something while a
+                // runtime of another version still runs.
+                if let Some(info) = ctx.model.info.as_ref().filter(|info| info.build_id != openvrx_core::logging::build_id()) {
                     ui.label(RichText::new(format!("Runtime build {}", info.build_id)).color(p.text_dim));
                 }
                 ui.label(RichText::new("Open source under MIT or Apache-2.0").font(font::regular(12.5)).color(p.text_faint));
             });
         });
+        ui.add_space(6.0);
+        if ctx.state.updates.needs_card() {
+            updates::switch(ui, ctx);
+        } else {
+            updates::rows(ui, ctx);
+        }
     });
 }
 

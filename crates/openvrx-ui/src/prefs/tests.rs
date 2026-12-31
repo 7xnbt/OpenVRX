@@ -27,13 +27,13 @@ fn changed() -> Prefs {
             night: false,
             hued: false,
         },
-        vr_view: VrViewPrefs { eyes: EyeMode::Spectator, open: true },
+        vr_view: VrViewPrefs { eyes: EyeMode::Spectator, open: true, hide_boundary: true, hide_bar: true, ..VrViewPrefs::default() },
         auto_mode: AutoMode { follow: Follow::Schedule, light_from: TimeOfDay::at(6, 15), dark_from: TimeOfDay::at(20, 45) },
         reduce_motion: true,
         text_scale: 1.2,
         zoom: 1.25,
         skin: Skin { corner_radius: 4.0, ..Skin::default() },
-        surfaces: Surfaces { menus: true, notifications: true, sidebar: true },
+        surfaces: Surfaces { menus: false, notifications: true, sidebar: true },
         status_layout: StatusLayout {
             title: "Living room".into(),
             batteries: true,
@@ -58,6 +58,7 @@ fn changed() -> Prefs {
             sound_file: Some("C:/sounds/ding.wav".into()),
         },
         status_pos: Some([10.0, 20.0]),
+        check_for_updates: false,
         windows: BTreeMap::from([("settings".into(), WindowPlace { pos: [10.0, 20.0], size: [900.0, 600.0] })]),
         ..Prefs::default()
     }
@@ -144,7 +145,8 @@ fn files_from_before_the_themes_keep_their_settings() {
     // What is new has its default.
     let look = Look { mode: Mode::Dark, swatches: prefs.look.swatches, ..Look::default() };
     assert_eq!((prefs.look, prefs.status_layout, prefs.auto_mode), (look, StatusLayout::default(), AutoMode::default()));
-    assert_eq!(prefs.vr_view, VrViewPrefs { eyes: EyeMode::Both, open: false });
+    assert_eq!(prefs.vr_view, VrViewPrefs::default());
+    assert!(prefs.check_for_updates, "nobody could turn it off yet");
     let (on, _) = Prefs::parse("notifications = true");
     assert_eq!(on, Prefs::default());
     // A newer choice wins over the old switch.
@@ -175,6 +177,18 @@ fn files_of_the_larger_window_open_at_the_new_sizes() {
     // Saved again, they are kept.
     prefs.windows.insert("settings".into(), WindowPlace { pos: [10.0, 20.0], size: [1080.0, 720.0] });
     assert_eq!(Prefs::parse(&toml::to_string_pretty(&prefs).unwrap()).0, prefs);
+}
+
+#[test]
+fn menus_follow_the_window_until_somebody_switches_that_off() {
+    // As the versions before wrote it, whose default was off.
+    let old = "[surfaces]\nmenus = false\nnotifications = true\nsidebar = false\n";
+    let (mut prefs, problems) = Prefs::parse(old);
+    assert_eq!((&prefs.surfaces, problems), (&Surfaces { menus: true, notifications: true, sidebar: false }, vec![]));
+    // Switched off now, it stays off.
+    prefs.surfaces.menus = false;
+    let text = toml::to_string_pretty(&prefs).unwrap();
+    assert_eq!(Prefs::parse(&text), (prefs, vec![]), "{text}");
 }
 
 #[test]

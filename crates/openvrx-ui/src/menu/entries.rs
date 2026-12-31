@@ -24,7 +24,7 @@ pub struct MenuEnv<'a> {
 }
 
 const NOT_RUNNING: &str = "The runtime isn't running.";
-const NO_HEADSET: &str = "No headset is being tracked.";
+pub const NO_HEADSET: &str = "No headset is being tracked.";
 const NO_RESTART: &str = "OpenVRX can't restart headsets yet.";
 
 pub(super) fn main_menu(env: &MenuEnv<'_>) -> Vec<Entry> {

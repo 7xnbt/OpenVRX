@@ -22,7 +22,7 @@ impl Follow {
     pub fn label(self) -> &'static str {
         match self {
             Follow::Off => "I choose",
-            Follow::Windows => "Like Windows",
+            Follow::Windows => if cfg!(windows) { "Like Windows" } else { "Like the desktop" },
             Follow::Schedule => "By time of day",
         }
     }

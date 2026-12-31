@@ -5,6 +5,9 @@
 //! compositor, but draws nothing.  Tests look at what was submitted with
 //! [`HeadlessCompositor::last_frame`] and at the pixels with
 //! [`HeadlessCompositor::read_pixel`].
+//!
+//! On Linux there are only the tickets and the submissions so far: textures are
+//! refused, and a session has no fence.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,9 +21,6 @@ use openvrx_ipc::formats;
 use openvrx_ipc::session::{AppErrorCode, AppLimits, OverlayState, Sky, SwapchainRequest};
 use openvrx_ipc::shared::{DisplayClock, FrameStats, FrameSubmission, ImageRef, RUNTIME_PRESENTING};
 use openvrx_ipc::status::{CompositorStatus, RefreshTiming};
-use windows::Win32::Graphics::Direct3D11::{
-    ID3D11Texture2D, D3D11_BOX, D3D11_CPU_ACCESS_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
-};
 
 use crate::api::{
     ApiError, BoundaryShape, CompositorApi, CompositorEvent, CompositorServices, Headset, MirrorTexture, OverlayImage, OverlaySetup, SessionActivity,
@@ -28,6 +28,12 @@ use crate::api::{
 };
 use crate::gpu::{AdapterChoice, FenceState, Gpu, SharedTexture};
 use crate::ledger::Ledger;
+
+#[cfg_attr(windows, path = "headless/windows.rs")]
+#[cfg_attr(target_os = "linux", path = "headless/linux.rs")]
+mod system;
+
+pub use system::Failure;
 
 /// Refresh rate while no headset says otherwise.
 const DEFAULT_REFRESH_NS: u64 = 1_000_000_000 / 90;
@@ -112,7 +118,7 @@ pub struct HeadlessCompositor {
 
 impl HeadlessCompositor {
     /// Start one on the given adapter.
-    pub fn new(services: CompositorServices, adapter: AdapterChoice) -> windows::core::Result<Self> {
+    pub fn new(services: CompositorServices, adapter: AdapterChoice) -> Result<Self, Failure> {
         let shared = Arc::new(Shared { gpu: Gpu::new(adapter, false)?, services, state: Mutex::default(), stop: AtomicBool::new(false) });
         let thread = std::thread::Builder::new()
             .name("headless-compositor".into())
@@ -120,7 +126,7 @@ impl HeadlessCompositor {
                 let shared = Arc::clone(&shared);
                 move || shared.run()
             })
-            .map_err(|_| windows::core::Error::from(windows::Win32::Foundation::E_OUTOFMEMORY))?;
+            .map_err(system::no_thread)?;
         Ok(Self { shared, thread: Mutex::new(Some(thread)) })
     }
 
@@ -171,45 +177,11 @@ impl HeadlessCompositor {
     pub fn read_pixel(&self, session: u32, image: ImageRef, x: u32, y: u32) -> Option<Vec<u8>> {
         let state = self.shared.state.lock().unwrap();
         let textures = state.sessions.get(&session)?.swapchains.get(&image.swapchain)?;
-        self.shared.read_pixel(&textures.get(image.image as usize)?.texture, image.slice, x, y)
+        system::read_pixel(&self.shared.gpu, textures.get(image.image as usize)?, image.slice, x, y)
     }
 }
 
 impl Shared {
-    /// Copy one pixel to the CPU.  Needs the context, so the caller holds
-    /// the state's lock, as the thread does while it works.
-    fn read_pixel(&self, texture: &ID3D11Texture2D, slice: u32, x: u32, y: u32) -> Option<Vec<u8>> {
-        // SAFETY: plain COM calls; the mapped row is read within the pixel
-        // that was copied into it.
-        unsafe {
-            let mut desc = D3D11_TEXTURE2D_DESC::default();
-            texture.GetDesc(&mut desc);
-            let bytes = formats::FORMATS.iter().find(|f| f.texture == desc.Format.0 as u32)?.bytes as usize;
-            let mips = desc.MipLevels;
-            if x >= desc.Width || y >= desc.Height || slice >= desc.ArraySize {
-                return None;
-            }
-            desc.Width = 1;
-            desc.Height = 1;
-            desc.MipLevels = 1;
-            desc.ArraySize = 1;
-            desc.Usage = D3D11_USAGE_STAGING;
-            desc.BindFlags = 0;
-            desc.MiscFlags = 0;
-            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
-            let mut staging = None;
-            self.gpu.device.CreateTexture2D(&desc, None, Some(&mut staging)).ok()?;
-            let staging = staging?;
-            let region = D3D11_BOX { left: x, top: y, front: 0, right: x + 1, bottom: y + 1, back: 1 };
-            self.gpu.context.CopySubresourceRegion(&staging, 0, 0, 0, 0, texture, slice * mips, Some(&region));
-            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            self.gpu.context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).ok()?;
-            let pixel = std::slice::from_raw_parts(mapped.pData.cast::<u8>(), bytes).to_vec();
-            self.gpu.context.Unmap(&staging, 0);
-            Some(pixel)
-        }
-    }
-
     fn run(&self) {
         let start = shared_now_ns();
         let mut index = 0u64;
@@ -297,7 +269,7 @@ impl Shared {
 
 impl CompositorApi for HeadlessCompositor {
     fn adapter_luid(&self) -> Option<u64> {
-        Some(self.shared.gpu.luid)
+        system::card(&self.shared.gpu)
     }
 
     fn status(&self) -> CompositorStatus {

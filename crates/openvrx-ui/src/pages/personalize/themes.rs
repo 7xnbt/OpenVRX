@@ -45,9 +45,35 @@ impl State {
 // ---------------------------------------------------------------------------
 // Choosing a theme
 
+/// The themes that come with OpenVRX, and the user's own.
+fn all(ctx: &mut PageCtx<'_>) -> (Vec<Theme>, Vec<Theme>) {
+    let own = ctx.state.personalize.themes.library().themes.iter().map(|saved| saved.theme.clone()).collect();
+    (built_in(&ctx.prefs.skin), own)
+}
+
+/// The names of all of them in one line, for another page.
+pub fn line(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
+    let (ready, own) = all(ctx);
+    let themes = || ready.iter().chain(&own);
+    let used = themes().position(|theme| theme.is_used(ctx.prefs));
+    let name = used.and_then(|used| themes().nth(used)).map_or("Your own", |theme| theme.name.as_str());
+    let mut chosen = None;
+    widgets::setting_row(ui, "Theme", "", |ui| {
+        egui::ComboBox::from_id_salt("theme-line").selected_text(name).width(ui.available_width()).truncate().show_ui(ui, |ui| {
+            for (i, theme) in themes().enumerate() {
+                if ui.selectable_label(used == Some(i), &theme.name).clicked() {
+                    chosen = Some(theme.clone());
+                }
+            }
+        });
+    });
+    if let Some(theme) = chosen {
+        apply(ctx, &theme);
+    }
+}
+
 pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
-    let ready = built_in(&ctx.prefs.skin);
-    let own: Vec<Theme> = ctx.state.personalize.themes.library().themes.iter().map(|saved| saved.theme.clone()).collect();
+    let (ready, own) = all(ctx);
     let mut chosen = tiles(ui, ctx, &ready, 0);
     if !own.is_empty() {
         ui.add_space(6.0);

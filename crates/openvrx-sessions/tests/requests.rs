@@ -4,7 +4,7 @@
 //! The requests go to the manager without the pipe between, as made by
 //! programs that don't exist.
 
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "linux"))]
 
 use std::sync::atomic::Ordering;
 
@@ -17,11 +17,12 @@ use openvrx_ipc::protocol::ClientKind;
 use openvrx_ipc::server::ClientIdentity;
 use openvrx_ipc::session::{
     AppApi, AppErrorCode, AppKind, AppRequest, AppResponse, KeyboardRequest, OverlayDetail, OverlayInput, OverlayPurpose, OverlayScroll,
-    OverlayState, PageOptions, RegisteredApplication, SceneState, SessionRequest, SettingValue, Sky, SkyImage, SkyLayout, SwapchainRequest,
+    OverlayState, PageOptions, RegisteredApplication, SceneState, SessionRequest, SettingValue, Sky, SkyImage, SkyLayout, SwapchainGrant,
+    SwapchainRequest,
 };
 use openvrx_ipc::shared::{AppEvent, SessionState};
 use openvrx_room_setup::RoomSetup;
-use openvrx_sessions::testing::{wait_until, TestOptions, TestRuntime, HEADSET};
+use openvrx_sessions::testing::{wait_until, TestOptions, TestRuntime, HEADSET, LEFT, RIGHT};
 
 /// A program that only makes requests.
 struct Caller<'a> {
@@ -80,6 +81,21 @@ impl<'a> Caller<'a> {
     fn overlay(&self, key: &str, purpose: OverlayPurpose) -> u32 {
         match self.ask(AppRequest::CreateOverlay { key: key.into(), name: format!("{key}, named"), purpose }) {
             AppResponse::Overlay { overlay } => overlay,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Three images of this size.  `None` on Linux, where the runtime has to say
+    /// that it has no textures yet: what is about pictures is only tested on
+    /// Windows.
+    #[track_caller]
+    fn textures(&self, width: u32, height: u32, slices: u32) -> Option<SwapchainGrant> {
+        match self.ask(AppRequest::CreateSwapchain(SwapchainRequest::new(width, height, slices, 28))) {
+            AppResponse::Swapchain(chain) if cfg!(windows) => Some(chain),
+            AppResponse::Failed { code: AppErrorCode::NotImplemented, message } if cfg!(target_os = "linux") => {
+                assert!(message.contains("on Linux yet"), "{message}");
+                None
+            }
             other => panic!("{other:?}"),
         }
     }
@@ -170,6 +186,57 @@ fn the_keyboard_belongs_to_one_program_at_a_time() {
 }
 
 #[test]
+fn the_dashboard_takes_single_inputs_from_the_game_and_gives_them_back() {
+    let test = TestRuntime::start();
+    let dashboard = Caller::dashboard(&test);
+    let game = Caller::new(&test, 2, AppKind::Scene);
+    let taken = || {
+        test.manager.tick();
+        [LEFT, RIGHT].map(|device| test.manager.publisher().block().devices[device as usize].taken.load(Ordering::Acquire))
+    };
+    let take = |inputs: &[(u32, u64)]| AppRequest::TakeInputs { taken: inputs.to_vec() };
+    assert_eq!(game.refused(take(&[(LEFT, 1)])), AppErrorCode::NotAllowed);
+    assert_eq!(taken(), [0, 0]);
+
+    dashboard.tell(take(&[(LEFT, 0b101), (RIGHT, 1 << 63)]));
+    assert_eq!(taken(), [0b101, 1 << 63]);
+    assert_eq!(game.refused(take(&[])), AppErrorCode::NotAllowed, "nor may it take them back");
+    dashboard.tell(take(&[(RIGHT, 0b10)]));
+    assert_eq!(taken(), [0, 0b10], "what isn't named is given back");
+    // Of what isn't there nothing can be taken; the rest counts all the same.
+    for nowhere in [9, 64, u32::MAX] {
+        assert_eq!(dashboard.refused(take(&[(nowhere, 1), (LEFT, nowhere.into())])), AppErrorCode::NotFound);
+        assert_eq!(taken(), [nowhere.into(), 0]);
+    }
+    dashboard.tell(take(&[]));
+    assert_eq!(taken(), [0, 0]);
+
+    // Once the dashboard is open, no input is for the game anyway, and
+    // afterwards all of it.
+    dashboard.tell(take(&[(LEFT, 1)]));
+    dashboard.tell(AppRequest::ShowDashboard { visible: true, page: None });
+    assert_eq!(taken(), [0, 0]);
+    assert_eq!(dashboard.refused(take(&[(LEFT, 1)])), AppErrorCode::NotAllowed);
+    dashboard.tell(take(&[(LEFT, 0)]));
+    dashboard.tell(AppRequest::ShowDashboard { visible: false, page: None });
+    assert_eq!(taken(), [0, 0]);
+
+    // A controller is switched off and on again.
+    dashboard.tell(take(&[(LEFT, 1), (RIGHT, 2)]));
+    test.set_connected(LEFT, false);
+    assert_eq!(taken(), [0, 2]);
+    assert_eq!(dashboard.refused(take(&[(LEFT, 1), (RIGHT, 2)])), AppErrorCode::NotFound);
+    test.set_connected(LEFT, true);
+    assert_eq!(taken(), [0, 2], "it doesn't come back taken");
+
+    // Another program goes, then the one that has asked.
+    game.leave();
+    assert_eq!(taken(), [0, 2]);
+    dashboard.leave();
+    assert_eq!(taken(), [0, 0]);
+}
+
+#[test]
 fn everybody_can_ask_what_is_running() {
     let test = TestRuntime::start();
     let mut tool = Caller::new(&test, 2, AppKind::Background);
@@ -232,10 +299,12 @@ fn the_dashboard_knows_what_can_be_pointed_at() {
     assert_eq!((target.overlay, target.input, target.mouse_scale, target.height_m()), (panel, input, [800.0, 400.0], None));
 
     // A picture gives it a height.
-    let AppResponse::Swapchain(chain) = tool.ask(AppRequest::CreateSwapchain(SwapchainRequest::new(64, 32, 1, 28))) else { panic!() };
-    let picture = AppRequest::SetOverlayImage { overlay: panel, swapchain: chain.swapchain, image: 0, slice: 0, fence_value: 0, update: 1 };
-    tool.tell(picture);
-    assert_eq!(targets(&dashboard)[0].height_m(), Some(0.25));
+    let chain = tool.textures(64, 32, 1);
+    if let Some(chain) = &chain {
+        let picture = AppRequest::SetOverlayImage { overlay: panel, swapchain: chain.swapchain, image: 0, slice: 0, fence_value: 0, update: 1 };
+        tool.tell(picture);
+        assert_eq!(targets(&dashboard)[0].height_m(), Some(0.25));
+    }
 
     // The same again is no change.
     dashboard.events(events::POINTER_TARGETS_CHANGED);
@@ -257,7 +326,8 @@ fn the_dashboard_knows_what_can_be_pointed_at() {
     let found = test.manager.handle(&stranger, AppRequest::FindOverlay { key: "tool.panel".into() });
     assert_eq!(found, AppResponse::Overlay { overlay: panel });
     let AppResponse::OverlayDetail(detail) = test.manager.handle(&stranger, AppRequest::GetOverlay { overlay: panel }) else { panic!() };
-    assert_eq!((detail.name.as_str(), detail.image_size, detail.session), ("tool.panel, named", [64, 32], tool.session));
+    let size = if chain.is_some() { [64, 32] } else { [0, 0] };
+    assert_eq!((detail.name.as_str(), detail.image_size, detail.session), ("tool.panel, named", size, tool.session));
     let missing = test.manager.handle(&stranger, AppRequest::FindOverlay { key: "nobody".into() });
     assert!(matches!(missing, AppResponse::Failed { code: AppErrorCode::NotFound, .. }));
     tool.tell(AppRequest::DestroyOverlay { overlay: panel });
@@ -280,7 +350,7 @@ fn a_page_says_what_belongs_around_it() {
     let too_long = AppRequest::RenameOverlay { overlay: page, name: "x".repeat(128) };
     assert_eq!(tool.refused(too_long), AppErrorCode::Invalid);
 
-    let AppResponse::Swapchain(chain) = tool.ask(AppRequest::CreateSwapchain(SwapchainRequest::new(64, 48, 1, 28))) else { panic!() };
+    let Some(chain) = tool.textures(64, 48, 1) else { return };
     let picture = |update| AppRequest::SetOverlayImage { overlay: page, swapchain: chain.swapchain, image: 0, slice: 0, fence_value: 0, update };
     tool.tell(picture(1));
     tool.tell(picture(2));
@@ -352,7 +422,14 @@ fn programs_can_change_what_is_around_their_world() {
     assert_eq!((effects.fade, effects.surroundings), (([0.0, 0.5, 1.0, 1.0], 0.5), (true, 0.25)));
     assert_eq!(test.compositor.effects(tool.session).unwrap().fade, ([0.0, 0.0, 0.0, 0.3], 0.0));
 
-    let AppResponse::Swapchain(chain) = game.ask(AppRequest::CreateSwapchain(SwapchainRequest::new(32, 32, 6, 28))) else { panic!() };
+    let viewer = ClientIdentity { connection: 55, kind: ClientKind::Application, app_key: "viewer".into(), pid: Some(std::process::id()) };
+    let Some(chain) = game.textures(32, 32, 6) else {
+        // Nor is there a finished picture to look at.
+        let mirror = test.manager.handle(&viewer, AppRequest::OpenMirror { eye: 1 });
+        assert!(matches!(mirror, AppResponse::Failed { code: AppErrorCode::NotImplemented, .. }), "{mirror:?}");
+        assert_eq!(test.compositor.has_mirrors(), [false, false]);
+        return;
+    };
     let images = |n| (0..n).map(|slice| SkyImage { swapchain: chain.swapchain, image: 0, slice }).collect::<Vec<_>>();
     let sky = Sky { layout: SkyLayout::Cube, images: images(6), fence_value: 0 };
     game.tell(AppRequest::SetSky { sky: Some(sky.clone()) });
@@ -364,7 +441,6 @@ fn programs_can_change_what_is_around_their_world() {
     assert_eq!(test.compositor.effects(game.session).unwrap().sky, None);
 
     // The finished picture, for as long as somebody looks.
-    let viewer = ClientIdentity { connection: 55, kind: ClientKind::Application, app_key: "viewer".into(), pid: Some(std::process::id()) };
     let AppResponse::Mirror { size, .. } = test.manager.handle(&viewer, AppRequest::OpenMirror { eye: 1 }) else { panic!() };
     assert!(size[0] > 0 && size[1] > 0);
     assert_eq!(test.compositor.has_mirrors(), [false, true]);
@@ -437,7 +513,7 @@ fn applications_are_known_by_their_key() {
     test.manager.set_config(&config);
     let mut launcher = Caller::new(&test, 1, AppKind::Background);
     let game = Caller::new(&test, 2, AppKind::Scene);
-    launcher.tell(AppRequest::AddManifest { path: r"C:\games\steam.app.42.vrmanifest".into(), temporary: true });
+    launcher.tell(AppRequest::AddManifest { path: "C:/games/steam.app.42.vrmanifest".into(), temporary: true });
     assert_eq!(launcher.events(events::APPLICATION_LIST_UPDATED).len(), 1);
     let list = |launcher: &Caller| -> Vec<RegisteredApplication> {
         let AppResponse::RegisteredApplications { applications } = launcher.ask(AppRequest::GetRegisteredApplications) else { panic!() };
@@ -467,7 +543,7 @@ fn applications_are_known_by_their_key() {
     assert_eq!(launcher.refused(launch("nobody")), AppErrorCode::NotFound);
     let launches = test.launches();
     assert_eq!((launches.len(), launches[0].instance.as_deref(), launches[0].arguments.as_str()), (1, Some("made.from.it"), "-b"));
-    launcher.tell(AppRequest::RemoveManifest { path: r"C:\games\steam.app.42.vrmanifest".into() });
+    launcher.tell(AppRequest::RemoveManifest { path: "C:/games/steam.app.42.vrmanifest".into() });
     assert!(registered(&launcher).is_empty());
 }
 

@@ -7,8 +7,8 @@
 //! - `drivers`, every driver that came with SteamVR;
 //! - `resources`, the settings drivers start from, icons, models of
 //!   devices, input profiles; not the web pages of SteamVR's own windows;
-//! - `bin\win64\*.dll`, libraries that drivers load from there, such as
-//!   `SDL2.dll` for `gamepad`;
+//! - `bin\win64\*.dll` (`bin/linux64/*.so*` on Linux), libraries that drivers
+//!   load from there, such as `SDL2.dll` for `gamepad`;
 //! - `tools\lighthouse`, the firmware files and SteamVR's updater, which
 //!   OpenVRX's "Update device" runs as SteamVR does ([`crate::firmware`]).
 //!
@@ -19,7 +19,8 @@
 //!
 //! Nothing of this is part of OpenVRX or goes anywhere else: it is what the
 //! user installed with SteamVR, on the same PC.  Files are hard links where
-//! the disk allows, which take no room; else they are copied.
+//! the disk allows, which take no room; else they are copied.  Symbolic links
+//! on Linux, by which libraries have several names, stay links.
 
 use std::collections::HashMap;
 use std::fs;
@@ -27,6 +28,9 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use serde_json::json;
+
+#[cfg(target_os = "linux")]
+mod linux;
 
 /// The copy's folder in OpenVRX's folder.
 pub const FOLDER: &str = "steamvr";
@@ -38,13 +42,33 @@ const NOT_NEEDED: [&str; 1] = ["webinterface"];
 /// run and are set up with.  They are few; the thousands of others are
 /// pictures, models and the like.
 const LOOKED_AT: [&str; 5] = ["dll", "exe", "ax", "vrsettings", "vrdrivermanifest"];
+/// The folder in `bin` with SteamVR's programs and libraries for this system.
+const PROGRAMS: &str = if cfg!(windows) { "win64" } else { "linux64" };
+
+fn is_looked_at(file: &Path) -> bool {
+    let known = file.extension().is_some_and(|ending| LOOKED_AT.iter().any(|known| ending.eq_ignore_ascii_case(known)));
+    #[cfg(target_os = "linux")]
+    let known = known || linux::is_library_or_program(file);
+    known
+}
+
+fn is_library(name: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    return linux::is_library(name);
+    #[cfg(not(target_os = "linux"))]
+    name.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("dll"))
+}
 
 /// OpenVRX's folder, as `openvrx_core::logging::runtime_dir` finds it (this
-/// crate doesn't depend on core).
+/// crate doesn't depend on core).  On Linux it is the one for data, as this is
+/// far more than state: `$XDG_DATA_HOME/openvrx`.
 fn openvrx_folder() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("OPENVRX_HOME") {
         return Some(PathBuf::from(dir));
     }
+    #[cfg(target_os = "linux")]
+    return crate::steamvr::xdg_folder("XDG_DATA_HOME", ".local/share").map(|data| data.join("openvrx"));
+    #[cfg(not(target_os = "linux"))]
     std::env::var_os("LOCALAPPDATA").map(|local| PathBuf::from(local).join("OpenVRX"))
 }
 
@@ -99,20 +123,20 @@ pub fn mirror(from: &Path, to: &Path) -> Mirrored {
     // though: a hard link to a file that was changed under its other name, and
     // then replaced there by what it was before, looks unchanged.
     let there: HashMap<PathBuf, Option<Stamp>> = list(to).into_iter().collect();
-    let programs = Path::new("bin").join("win64");
+    let programs = Path::new("bin").join(PROGRAMS);
     if let Ok(entries) = fs::read_dir(from.join(&programs)) {
         for entry in entries.flatten() {
             let name = entry.file_name();
-            let is_library = Path::new(&name).extension().is_some_and(|extension| extension.eq_ignore_ascii_case("dll"));
-            if is_library && entry.path().is_file() {
+            // Links are brought afterwards.
+            let is_link = cfg!(target_os = "linux") && entry.file_type().is_ok_and(|kind| kind.is_symlink());
+            if is_library(Path::new(&name)) && !is_link && entry.path().is_file() {
                 files.push((programs.join(name), None));
             }
         }
     }
     files.push((Path::new("bin").join("version.txt"), None));
     for (relative, stamp) in files {
-        let looked_at = relative.extension().is_some_and(|ending| LOOKED_AT.iter().any(|known| ending.eq_ignore_ascii_case(known)));
-        if !looked_at && stamp.is_some() && there.get(&relative) == Some(&stamp) {
+        if !is_looked_at(&relative) && stamp.is_some() && there.get(&relative) == Some(&stamp) {
             done.unchanged += 1;
             continue;
         }
@@ -127,6 +151,8 @@ pub fn mirror(from: &Path, to: &Path) -> Mirrored {
             Err(error) => done.failed.push(format!("{}: {error}", relative.display())),
         }
     }
+    #[cfg(target_os = "linux")]
+    linux::bring_links(from, to, &folders, &mut done);
     if done.failed.is_empty() {
         let version = fs::read_to_string(from.join("bin").join("version.txt")).unwrap_or_default();
         let mark = json!({ "from": from.to_string_lossy(), "steamvr_version": version.trim(), "files": done.linked + done.copied + done.unchanged });
@@ -192,7 +218,14 @@ fn bring(source: &Path, target: &Path) -> std::io::Result<Brought> {
     }
     let part = target.with_extension("openvrx-part");
     fs::copy(source, &part)?;
-    fs::File::options().write(true).open(&part)?.set_modified(wanted.1)?;
+    // The copy may be read-only, as the file is; Linux changes its times also
+    // through a file that is open for reading.
+    #[cfg(target_os = "linux")]
+    let opened = fs::File::open(&part)?;
+    #[cfg(not(target_os = "linux"))]
+    let opened = fs::File::options().write(true).open(&part)?;
+    opened.set_modified(wanted.1)?;
+    drop(opened);
     fs::rename(&part, target)?;
     Ok(Brought::Copied)
 }
@@ -200,6 +233,10 @@ fn bring(source: &Path, target: &Path) -> std::io::Result<Brought> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DRIVER: &str = if cfg!(windows) { "drivers/null/bin/win64/driver_null.dll" } else { "drivers/null/bin/linux64/driver_null.so" };
+    const LIBRARY: &str = if cfg!(windows) { "bin/win64/SDL2.dll" } else { "bin/linux64/libSDL2-2.0.so.0" };
+    const SERVER: &str = if cfg!(windows) { "bin/win64/vrserver.exe" } else { "bin/linux64/vrserver" };
 
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("openvrx-own-steamvr-{name}-{}", std::process::id()));
@@ -217,12 +254,12 @@ mod tests {
     fn the_copy_has_the_drivers_their_files_and_libraries_and_nothing_else() {
         let dir = temp("whole");
         let (steamvr, copy) = (dir.join("SteamVR"), dir.join("copy"));
-        put(&steamvr.join("drivers/null/bin/win64/driver_null.dll"), "null");
+        put(&steamvr.join(DRIVER), "null");
         put(&steamvr.join("drivers/null/driver.vrdrivermanifest"), "{}");
         put(&steamvr.join("resources/settings/default.vrsettings"), "{}");
         put(&steamvr.join("resources/webinterface/index.html"), "web");
-        put(&steamvr.join("bin/win64/SDL2.dll"), "sdl");
-        put(&steamvr.join("bin/win64/vrserver.exe"), "server");
+        put(&steamvr.join(LIBRARY), "sdl");
+        put(&steamvr.join(SERVER), "server");
         put(&steamvr.join("bin/version.txt"), "123\n");
         put(&steamvr.join("tools/lighthouse/bin/win32/lighthouse_watchman_update.exe"), "updater");
         put(&steamvr.join("tools/other/tool.exe"), "other");
@@ -231,9 +268,9 @@ mod tests {
         let first = mirror(&steamvr, &copy);
         assert_eq!((first.changed(), first.unchanged, first.failed.len()), (6, 0, 0), "{first:?}");
         assert!(is_whole(&copy));
-        assert_eq!(fs::read_to_string(copy.join("drivers/null/bin/win64/driver_null.dll")).unwrap(), "null");
-        assert!(copy.join("bin/win64/SDL2.dll").is_file());
-        assert!(!copy.join("bin/win64/vrserver.exe").exists(), "SteamVR's programs aren't needed");
+        assert_eq!(fs::read_to_string(copy.join(DRIVER)).unwrap(), "null");
+        assert!(copy.join(LIBRARY).is_file());
+        assert!(!copy.join(SERVER).exists(), "SteamVR's programs aren't needed");
         assert!(!copy.join("resources/webinterface").exists());
         assert!(copy.join("tools/lighthouse/bin/win32/lighthouse_watchman_update.exe").is_file(), "the firmware updater is");
         assert!(!copy.join("tools/other").exists(), "other tools aren't");
@@ -242,15 +279,15 @@ mod tests {
         assert_eq!((again.changed(), again.unchanged), (0, 6), "nothing changed in SteamVR");
 
         // SteamVR is updated: a new file in place of the old.
-        fs::remove_file(steamvr.join("drivers/null/bin/win64/driver_null.dll")).unwrap();
-        put(&steamvr.join("drivers/null/bin/win64/driver_null.dll"), "newer null");
+        fs::remove_file(steamvr.join(DRIVER)).unwrap();
+        put(&steamvr.join(DRIVER), "newer null");
         let updated = mirror(&steamvr, &copy);
         assert_eq!(updated.changed(), 1);
-        assert_eq!(fs::read_to_string(copy.join("drivers/null/bin/win64/driver_null.dll")).unwrap(), "newer null");
+        assert_eq!(fs::read_to_string(copy.join(DRIVER)).unwrap(), "newer null");
 
         // Somebody changes a driver where it is, and later puts the file back
         // that they had set aside.  The copy was a link to the changed one.
-        let (driver, aside) = (steamvr.join("drivers/null/bin/win64/driver_null.dll"), dir.join("aside.dll"));
+        let (driver, aside) = (steamvr.join(DRIVER), dir.join("aside.dll"));
         let before = fs::metadata(&driver).unwrap().modified().unwrap();
         fs::copy(&driver, &aside).unwrap();
         fs::File::options().write(true).open(&aside).unwrap().set_modified(before).unwrap();
@@ -258,7 +295,7 @@ mod tests {
         fs::remove_file(&driver).unwrap();
         fs::rename(&aside, &driver).unwrap();
         mirror(&steamvr, &copy);
-        assert_eq!(fs::read_to_string(copy.join("drivers/null/bin/win64/driver_null.dll")).unwrap(), "newer null");
+        assert_eq!(fs::read_to_string(copy.join(DRIVER)).unwrap(), "newer null");
 
         // SteamVR is gone: the copy stays whole.
         fs::remove_dir_all(&steamvr).unwrap();

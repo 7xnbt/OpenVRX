@@ -84,7 +84,8 @@ fn what_the_loading_view_costs() {
     let chain = program.swapchain(1512, 1680, 2);
     let watch = || {
         // Without a display, pictures are only drawn while somebody looks.
-        room.view.watch(MirrorRequest { view: MIRROR_BOTH, width: 640, height: 360, fps: 240 }, openvrx_core::time::shared_now_ns());
+        let request = MirrorRequest { view: MIRROR_BOTH, width: 640, height: 360, fps: 240, ..MirrorRequest::default() };
+        room.view.watch(request, openvrx_core::time::shared_now_ns());
     };
     for (what, draws) in [("the loading view", false), ("a program's picture", true)] {
         let start = Instant::now();

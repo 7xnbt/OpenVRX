@@ -1,22 +1,21 @@
 //! The group about the surroundings in the headset, which the runtime draws.
 
 use egui::{RichText, Ui};
-use openvrx_assets::backgrounds::steamvr_background;
+use openvrx_assets::backgrounds::Picture;
 use openvrx_brand::icons;
 use openvrx_brand::theme::{font, palette};
 use openvrx_brand::widgets;
 use openvrx_config::headset::BRIGHTNESS_RANGE;
 use openvrx_config::EnvironmentConfig;
 
-use super::backgrounds;
 use super::editors::{self, Pick};
-use super::PageCtx;
+use super::{backgrounds, dome, PageCtx};
 use crate::pages::boundary::{hex, rgb};
 
 pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     let p = palette();
     let mut follow = ctx.prefs.headset_environment.follow;
-    widgets::setting_row(ui, "Like here", "The same horizon, ground, grid and background", |ui| widgets::toggle(ui, &mut follow));
+    widgets::setting_row(ui, "Like here", "The same horizon, ground, grid, background and size", |ui| widgets::toggle(ui, &mut follow));
     let config = ctx.config();
     if follow != ctx.prefs.headset_environment.follow {
         ctx.prefs.headset_environment.follow = follow;
@@ -48,7 +47,7 @@ fn own(ui: &mut Ui, ctx: &mut PageCtx<'_>, env: &mut EnvironmentConfig) {
     widgets::setting_row(ui, "Brightness", "", |ui| ui.add(widgets::slider(&mut env.brightness, BRIGHTNESS_RANGE).percent()));
     // A picture hides the colors, and without the surroundings there is only
     // the first.
-    let plain = env.enabled && env.picture(steamvr_background).is_none();
+    let plain = env.enabled && env.picture(Picture::included).is_none();
     let mut colors = Vec::new();
     if plain || !env.enabled {
         colors.push(("Horizon", &mut env.horizon));
@@ -68,13 +67,16 @@ fn own(ui: &mut Ui, ctx: &mut PageCtx<'_>, env: &mut EnvironmentConfig) {
         return;
     }
     ui.label(RichText::new("Background").font(font::regular(14.0)).color(palette().text_strong));
-    if let Some(name) = backgrounds::tiles(ui, env.panorama.is_none().then_some(env.steamvr_background.as_str())) {
-        (env.panorama, env.steamvr_background) = (None, name);
+    if let Some(name) = backgrounds::tiles(ui, env.panorama.is_none().then_some(env.background.as_str())) {
+        (env.panorama, env.background) = (None, name);
     }
     if let Some(path) = env.panorama.clone() {
-        if editors::chosen_file(ui, &path, "Show SteamVR's background again") {
+        if editors::chosen_file(ui, &path, "Show the background again") {
             env.panorama = None;
         }
     }
     editors::pick_button(ui, ctx, "Choose a panorama of yours…", icons::PANORAMA, Pick::HeadsetPanorama);
+    if env.picture(Picture::included).is_some() {
+        dome::show(ui, &mut env.dome, dome::lacks_floor(ctx.model));
+    }
 }

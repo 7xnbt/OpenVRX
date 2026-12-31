@@ -1,6 +1,7 @@
 //! The PC's desktop in the headset.
 
 pub mod capture;
+pub mod hotkey;
 pub mod input;
 pub mod keymap;
 
@@ -19,6 +20,18 @@ pub trait DesktopSource {
     fn stop(&mut self);
 }
 
+/// A button of the mouse.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum MouseButton {
+    /// The one that clicks.
+    #[default]
+    Left,
+    /// The one for menus.
+    Right,
+    /// The wheel, pressed.
+    Middle,
+}
+
 /// Something a mouse or a keyboard does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputEvent {
@@ -26,8 +39,8 @@ pub enum InputEvent {
     Move([i32; 2]),
     /// A mouse button.
     Button {
-        /// The right one, not the left one.
-        right: bool,
+        /// Which one.
+        button: MouseButton,
         /// It goes down.
         down: bool,
     },

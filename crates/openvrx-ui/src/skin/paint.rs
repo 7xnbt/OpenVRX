@@ -41,6 +41,15 @@ impl BackgroundCache {
         BackgroundCache { detail: 256, ..BackgroundCache::default() }
     }
 
+    /// Look for the picture of `bg`, if it has one.  Its colors decide those of
+    /// the text on it, also of what is drawn for the first time.
+    pub fn find_picture(&mut self, ctx: &egui::Context, bg: &Background) {
+        self.picture = (bg.kind == FillKind::Image).then(|| match &bg.image {
+            Some(path) => pictures::get(ctx, path, bg.fit == ImageFit::Tile, self.detail),
+            None => State::Loading,
+        });
+    }
+
     /// Average linear color of the background picture, while it is shown.
     pub fn picture_average(&self) -> Option<[f32; 3]> {
         match &self.picture {
@@ -101,48 +110,44 @@ pub fn paint_background(
     now: f64,
     dark_mode: bool,
 ) {
-    if bg.kind != FillKind::Image {
-        cache.picture = None;
-    }
+    cache.find_picture(painter.ctx(), bg);
     let solid = bg.gradient.stops.first().copied().unwrap_or(Rgba8([255; 4])).color32();
     match bg.kind {
         FillKind::Solid => {
             painter.rect_filled(rect, radius, solid);
         }
         FillKind::Linear | FillKind::Radial => paint_gradient(painter, rect, radius, bg, cache, now),
-        FillKind::Image => {
-            let state = match &bg.image {
-                Some(path) => pictures::get(painter.ctx(), path, bg.fit == ImageFit::Tile, cache.detail),
-                None => State::Loading,
-            };
-            match &state {
-                State::Ready(picture) => {
-                    let size = picture.texture.size_vec2();
-                    let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-                    let (at, uv) = match bg.fit {
-                        ImageFit::Stretch => (rect, whole),
-                        ImageFit::Cover => {
-                            let scale = (rect.width() / size.x).max(rect.height() / size.y);
-                            (rect, Rect::from_center_size(pos2(0.5, 0.5), (rect.size() / scale / size).min(vec2(1.0, 1.0))))
-                        }
-                        ImageFit::Contain => {
-                            painter.rect_filled(rect, radius, solid);
-                            let scale = (rect.width() / size.x).min(rect.height() / size.y);
-                            (Rect::from_center_size(rect.center(), size * scale), whole)
-                        }
-                        ImageFit::Tile => (rect, Rect::from_min_size(pos2(0.0, 0.0), rect.size() * painter.ctx().pixels_per_point() / size)),
-                    };
-                    painter.add(RectShape::filled(at, radius, Color32::WHITE).with_texture(picture.texture.id(), uv));
-                    let veil = (bg.dim * 255.0) as u8;
-                    painter.rect_filled(rect, radius, if dark_mode { Color32::from_black_alpha(veil) } else { Color32::from_white_alpha(veil) });
-                }
-                State::Loading | State::Failed(_) => {
-                    painter.rect_filled(rect, radius, solid);
-                }
+        FillKind::Image => match &cache.picture {
+            Some(State::Ready(picture)) => {
+                let size = picture.texture.size_vec2();
+                let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                let (at, uv) = match bg.fit {
+                    ImageFit::Stretch => (rect, whole),
+                    ImageFit::Cover => {
+                        let scale = (rect.width() / size.x).max(rect.height() / size.y);
+                        (rect, Rect::from_center_size(pos2(0.5, 0.5), (rect.size() / scale / size).min(vec2(1.0, 1.0))))
+                    }
+                    ImageFit::Contain => {
+                        painter.rect_filled(rect, radius, solid);
+                        let scale = (rect.width() / size.x).min(rect.height() / size.y);
+                        (Rect::from_center_size(rect.center(), size * scale), whole)
+                    }
+                    ImageFit::Tile => (rect, Rect::from_min_size(pos2(0.0, 0.0), rect.size() * painter.ctx().pixels_per_point() / size)),
+                };
+                painter.add(RectShape::filled(at, radius, Color32::WHITE).with_texture(picture.texture.id(), uv));
+                painter.rect_filled(rect, radius, picture_veil(bg, dark_mode));
             }
-            cache.picture = Some(state);
-        }
+            _ => {
+                painter.rect_filled(rect, radius, solid);
+            }
+        },
     }
+}
+
+/// What lies over a picture.
+pub(super) fn picture_veil(bg: &Background, dark_mode: bool) -> Color32 {
+    let veil = (bg.dim * 255.0) as u8;
+    if dark_mode { Color32::from_black_alpha(veil) } else { Color32::from_white_alpha(veil) }
 }
 
 fn paint_gradient(painter: &Painter, rect: Rect, radius: CornerRadius, bg: &Background, cache: &mut BackgroundCache, now: f64) {

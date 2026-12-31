@@ -6,6 +6,8 @@ use openvrx_ipc::session::{AppApi, AppKind};
 use openvrx_ipc::status::{ApplicationEntry, ApplicationSource};
 use serde::{Deserialize, Serialize};
 
+pub(crate) use crate::system::comparable;
+
 /// A VR application on this PC.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Application {
@@ -115,40 +117,27 @@ pub(crate) fn program_key(program: &Path) -> String {
 }
 
 /// True when both paths mean the same file or folder, as far as their text
-/// tells: Windows ignores letter case and takes both kinds of slashes.
+/// tells: Windows ignores letter case and takes both kinds of slashes, Linux
+/// does neither.
 pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     comparable(a) == comparable(b)
 }
 
+/// The one folder that ends with a slash itself.
+const ROOT: &str = "/";
+
 /// True when `path` is `folder` or inside of it.
 pub(crate) fn is_inside(path: &Path, folder: &Path) -> bool {
     let (path, folder) = (comparable(path), comparable(folder));
-    !folder.is_empty() && path.strip_prefix(&folder).is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
-}
-
-/// A path in a form that can be compared.
-pub(crate) fn comparable(path: &Path) -> String {
-    let text = path.to_string_lossy().replace('/', "\\").to_lowercase();
-    // `components` would drop these too, but not in front of `..`.
-    let mut parts: Vec<&str> = Vec::new();
-    for (index, part) in text.split('\\').enumerate() {
-        match part {
-            "." => {}
-            // Only the two in front of a network path mean something.
-            "" if index > 1 || parts.first().is_some_and(|first| !first.is_empty()) => {}
-            ".." if parts.last().is_some_and(|last| !last.is_empty() && *last != ".." && !last.ends_with(':')) => {
-                parts.pop();
-            }
-            part => parts.push(part),
-        }
-    }
-    parts.join("\\")
+    let below = |rest: &str| rest.is_empty() || folder == ROOT || rest.starts_with(std::path::MAIN_SEPARATOR);
+    !folder.is_empty() && path.strip_prefix(&folder).is_some_and(below)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     #[test]
     fn paths_are_compared_like_windows_does() {
         let same = |a: &str, b: &str| same_path(Path::new(a), Path::new(b));
@@ -161,6 +150,7 @@ mod tests {
         assert!(same("C:\\", "c:"));
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_folder_contains_what_is_below_it_only() {
         let inside = |a: &str, b: &str| is_inside(Path::new(a), Path::new(b));
@@ -171,10 +161,21 @@ mod tests {
         assert!(inside(r"D:\game.exe", r"D:\") && !inside(r"D:\game.exe", ""));
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_folder_on_linux_contains_what_is_below_it_only() {
+        let inside = |a: &str, b: &str| is_inside(Path::new(a), Path::new(b));
+        assert!(inside("/steam/common/Game/game", "/steam/common/Game/") && inside("/steam/common/Game", "/steam/common/Game"));
+        assert!(!inside("/steam/common/Game 2/game", "/steam/common/Game") && !inside("/steam/common/game/game", "/steam/common/Game"));
+        assert!(!inside("/steam/common/Game/../Other/game", "/steam/common/Game") && !inside("/game", ""));
+        assert!(inside("/games/x", "/"));
+    }
+
     #[test]
     fn keys_are_what_the_library_in_the_application_calls_itself() {
         assert_eq!(steam_key(620980), "steam.app.620980");
-        assert_eq!(program_key(Path::new(r"C:\Games\Cube World\CubeWorld.exe")), "cubeworld.exe");
+        let program = if cfg!(windows) { r"C:\Games\Cube World\CubeWorld.exe" } else { "/games/Cube World/CubeWorld.exe" };
+        assert_eq!(program_key(Path::new(program)), "cubeworld.exe");
         assert_eq!(program_key(Path::new("")), "unknown.exe");
     }
 
@@ -244,6 +245,7 @@ mod tests {
         assert_eq!(shown(Some(&chosen)), stock, "its file is gone");
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_program_with_the_same_file_name_elsewhere_is_another_one() {
         let app = Application {

@@ -30,16 +30,16 @@ mod stationary;
 mod turns;
 mod wizard;
 
-pub use change::{length_text, size_text, TOO_CLOSE_TO_CENTER};
+pub use change::{length_text, size_text, MOST_CORNERS, TOO_CLOSE_TO_CENTER};
 pub use drawing::{is_roomy, Drawing, Flaw, Step, Walls, ROOM_SCALE_M, SMALLEST_SIDE_M};
 pub use first_run::{heading_of, headset_tracking, needs_setup, Ask, Asking, HeadsetTracking};
 pub use floor_search::{FloorFlaw, FloorSearch, FloorStep, Lying};
 pub use headset_floor::{Countdown, HeadsetFloor, HeadsetFloorStep};
 pub use quick::{BoundarySize, Crossing, LeavingWatch, HEADSET_ON_FLOOR_M, LEAVING_MARGIN_M};
 pub use rectangle::{largest_rectangle, Rectangle};
-pub use rooms::{may_be_same_space, Rooms, Universe};
+pub use rooms::{may_be_same_space, number_of_space, Rooms, Universe};
 pub use stationary::{circle, STATIONARY_RADII_M, STATIONARY_RADIUS_M};
-pub use turns::{set_up_there, Claim, SetupPlace, Told, Turns};
+pub use turns::{set_up_there, Claim, SetupPlace, Told, Turns, SETUP_KEPT};
 pub use wizard::{Here, Method, Need, Said, Seen, SpaceKind, Stage, Warning, Wizard, SIDES_M};
 
 /// Which posture the user configured.
@@ -112,6 +112,12 @@ pub struct RoomSetup {
     /// Seated zero pose, set by "Reset seated position".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seated_origin: Option<SeatedOrigin>,
+    /// The number of the tracking space it was measured in, for a room that
+    /// comes from somewhere else, such as SteamVR.  While the space of the
+    /// headset isn't known, only this tells where the room belongs
+    /// ([`Rooms::enter`]).
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "rooms::number_as_text")]
+    pub measured_in: Option<u64>,
 }
 
 fn default_play_area_size() -> Vec2 {
@@ -135,6 +141,7 @@ impl Default for RoomSetup {
             origin_mode: default_mode(),
             calibration_quality: default_quality(),
             seated_origin: None,
+            measured_in: None,
         }
     }
 }

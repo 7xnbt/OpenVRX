@@ -1,8 +1,16 @@
 //! Closing the game that runs when another one starts, with real processes.
 //! Copies of this test program play the games: the runtime tells programs
 //! apart by their files.
+//!
+//! On Linux nobody knows the windows of a game.  Its process is asked to end
+//! instead, and `window` in what a game does means that it listens to that.
+//! What is about questions to the user is only tested on Windows.
 
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "linux"))]
+
+#[cfg_attr(windows, path = "closing/windows.rs")]
+#[cfg_attr(target_os = "linux", path = "closing/linux.rs")]
+mod desktop;
 
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -18,12 +26,8 @@ use openvrx_ipc::shared::SessionState;
 use openvrx_ipc::switching::ClosingStep;
 use openvrx_sessions::testing::{wait_until, TestOptions, TestRuntime};
 use openvrx_sessions::Patience;
-use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, PeekMessageW, RegisterClassW, MSG, PM_REMOVE, WM_CLOSE, WNDCLASSW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
-};
+
+use desktop::Desktop;
 
 const PART: &str = "OPENVRX_TEST_GAME";
 /// What a game ends with that closes because its window was closed.
@@ -35,6 +39,7 @@ const BY_ITSELF: i32 = 44;
 /// Because the user answered its question.
 const BY_ANSWER: i32 = 45;
 /// Because its question was closed, and with it what it asked about.
+#[cfg(windows)]
 const BY_CLOSED_QUESTION: i32 = 46;
 
 const MS: Duration = Duration::from_millis(1);
@@ -54,37 +59,6 @@ fn answered() -> bool {
     std::env::current_exe().unwrap().with_file_name("answer").exists()
 }
 
-/// A window where nobody sees it, and that doesn't take the focus.
-unsafe fn show(class: PCWSTR, owner: Option<HWND>) -> HWND {
-    let ex = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
-    unsafe { CreateWindowExW(ex, class, w!("Test"), WS_POPUP | WS_VISIBLE, -20000, -20000, 8, 8, owner.unwrap_or_default(), None, None, None) }.unwrap()
-}
-
-const GAME: PCWSTR = w!("OpenVRX test game");
-const QUESTION: PCWSTR = w!("OpenVRX test question");
-
-unsafe extern "system" fn question(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    if message == WM_CLOSE {
-        std::process::exit(BY_CLOSED_QUESTION);
-    }
-    unsafe { DefWindowProcW(window, message, w, l) }
-}
-
-unsafe extern "system" fn window(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    if message == WM_CLOSE {
-        let part = std::env::var(PART).unwrap_or_default();
-        if part.contains("window") {
-            std::process::exit(BY_WINDOW);
-        }
-        if part.split(' ').any(|p| p == "asks") {
-            // "Save changes?"
-            unsafe { show(QUESTION, Some(window)) };
-        }
-        return LRESULT(0);
-    }
-    unsafe { DefWindowProcW(window, message, w, l) }
-}
-
 /// Not a test of its own: the tests below run it in other processes.  What it
 /// does is in [`PART`]: `quits` when asked, closes with its `window`, says
 /// that it `needs-time`, is an `overlay`, `starts-another`, `leaves-vr` when
@@ -102,11 +76,7 @@ fn game() {
     let name = std::env::current_exe().unwrap().file_stem().unwrap().to_string_lossy().into_owned();
     let key = part.split(' ').find_map(|p| p.strip_prefix("key=")).map_or_else(|| format!("test.{name}"), str::to_owned);
     // Before the session, so that who sees that sees the window too.
-    let main = unsafe {
-        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(window), lpszClassName: GAME, ..Default::default() });
-        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(question), lpszClassName: QUESTION, ..Default::default() });
-        (!plays("late")).then(|| show(GAME, None))
-    };
+    let desktop = Desktop::new(!plays("late"));
     let identity = AppIdentity { app_key: key, name, ..AppIdentity::current() };
     let client = if plays("runtime") { ClientKind::ControlPanel } else { ClientKind::Application };
     let link = RuntimeLink::connect(&ConnectOptions { client, ..ConnectOptions::application(identity, false) }).unwrap();
@@ -126,10 +96,7 @@ fn game() {
     let started = Instant::now();
     let (mut asked, mut said, mut reopened) = (false, false, false);
     while started.elapsed() < 15_000 * MS {
-        let mut message = MSG::default();
-        while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
-            unsafe { DispatchMessageW(&message) };
-        }
+        desktop.react();
         if (plays("asks") || plays("asks-at-once")) && answered() {
             std::process::exit(BY_ANSWER);
         }
@@ -155,13 +122,10 @@ fn game() {
                 link.tell(AppRequest::QuitAcknowledged { asks_user: plays("says-it-asks") }).unwrap();
             }
             if plays("asks-at-once") {
-                unsafe { show(QUESTION, None) };
+                desktop.ask();
             }
             if plays("replaces") || plays("late") {
-                unsafe {
-                    show(GAME, None);
-                    main.iter().for_each(|main| DestroyWindow(*main).unwrap());
-                }
+                desktop.replace();
             }
             if plays("hangs") {
                 std::thread::sleep(15_000 * MS);
@@ -231,7 +195,7 @@ impl Stage {
             code = self.games[game].try_wait().unwrap();
             code.is_some()
         });
-        code.unwrap().code().unwrap()
+        desktop::code_of(code.unwrap())
     }
 
     /// Long enough for every step, and then some.
@@ -433,7 +397,7 @@ fn only_what_the_user_asked_to_quit_can_be_ended() {
     stage.test.manager.quit_session(session(&stage, other)).unwrap();
     std::thread::sleep(PATIENCE.before_user_ends + 100 * MS);
     // It waits for a line that never comes.
-    let mut stranger = Command::new("cmd").args(["/c", "set /p line="]).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+    let mut stranger = desktop::waits_for_a_line().stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
     for pid in [stage.pid(other), std::process::id(), stranger.id(), stage.pid(old), 0] {
         assert!(stage.test.manager.end_by_user(pid).is_err(), "{pid}");
     }
@@ -531,7 +495,21 @@ fn a_program_the_user_quit_and_that_goes_on_without_vr_is_never_ended() {
     drop(stage);
     let (mut stage, old, closed) = after_leaving_vr("leaves-vr window", 100 * MS);
     assert!(closed);
+    if cfg!(windows) {
+        assert_eq!(stage.end_of(old), BY_WINDOW);
+    } else {
+        // It couldn't ask the user anything before it ends.
+        stage.stays(old);
+    }
+    drop(stage);
+    // A game has nothing to ask, but it isn't forced either.
+    let (mut stage, old, closed) = after_leaving_vr("leaves-vr window key=game.old", 100 * MS);
+    assert!(closed);
     assert_eq!(stage.end_of(old), BY_WINDOW);
+    drop(stage);
+    let (mut stage, old, closed) = after_leaving_vr("leaves-vr key=game.old", 100 * MS);
+    assert!(closed);
+    stage.stays(old);
 }
 
 #[test]
@@ -542,6 +520,7 @@ fn a_program_that_left_vr_a_while_ago_is_no_game_that_runs() {
     stage.stays(old);
 }
 
+#[cfg(windows)]
 #[test]
 fn a_program_that_asks_the_user_something_gets_time_for_the_answer() {
     let mut stage = Stage::new(true);
@@ -569,7 +548,7 @@ fn a_program_that_left_vr_and_asks_the_user_something_is_never_ended() {
 }
 
 #[test]
-fn a_program_that_left_vr_is_only_ended_if_it_is_a_game_or_hangs() {
+fn a_program_that_left_vr_is_only_ended_if_it_is_a_game() {
     // It shows no other window: it may ask something in the one it has.
     let mut stage = Stage::new(true);
     let mut events = stage.test.runtime.events().subscribe();
@@ -587,8 +566,12 @@ fn a_program_that_left_vr_is_only_ended_if_it_is_a_game_or_hangs() {
     let old = stage.start("old", "leaves-vr key=game.old");
     stage.start("new", "");
     assert_eq!(stage.end_of(old), 1, "a game");
-    drop(stage);
+}
 
+/// Linux doesn't tell whether a program hangs.
+#[cfg(windows)]
+#[test]
+fn a_program_that_left_vr_and_hangs_is_ended() {
     let mut stage = Stage::new(true);
     // Windows says after five seconds that a window doesn't react.
     stage.test.manager.set_patience(Patience { before_end: Duration::from_secs(7), ..PATIENCE });
@@ -603,6 +586,7 @@ fn a_program_that_left_vr_is_only_ended_if_it_is_a_game_or_hangs() {
     assert_eq!(code.and_then(|code| code.code()), Some(1), "one that hangs");
 }
 
+#[cfg(windows)]
 #[test]
 fn a_question_right_after_the_request_to_quit_gets_time_and_is_not_closed() {
     let all = PATIENCE.before_windows + PATIENCE.asks_user + PATIENCE.before_end;
@@ -632,6 +616,7 @@ fn a_question_right_after_the_request_to_quit_gets_time_and_is_not_closed() {
     stage.stays(old);
 }
 
+#[cfg(windows)]
 #[test]
 fn a_question_after_the_user_quit_a_program_counts_for_the_next_game_too() {
     let mut stage = Stage::new(true);
@@ -656,6 +641,7 @@ fn a_program_that_says_that_it_asks_gets_its_time_once() {
     assert!(asked.elapsed() < PATIENCE.asks_user * 2 + PATIENCE.before_end, "{:?}", asked.elapsed());
 }
 
+#[cfg(windows)]
 #[test]
 fn another_main_window_is_no_question() {
     for part in ["leaves-vr replaces window", "late window"] {

@@ -94,8 +94,8 @@ fn plain(display: &mut DisplayGeometry) {
 impl Default for Setup {
     fn default() -> Self {
         let mut config = RuntimeConfig { output: OutputChoice::Nothing, ..RuntimeConfig::default() };
-        // Plain colours, not SteamVR's background, which only some PCs have.
-        config.environment.steamvr_background = String::new();
+        // Plain colours, no background.
+        config.environment.background = String::new();
         // Blue over sand, which the tests tell apart; the stock ones are all
         // black.
         config.environment.horizon = HexColor([0xAC, 0xD1, 0xE9]);
@@ -144,8 +144,12 @@ impl Room {
 
     /// What the headset shows, from now on.
     pub fn look(&self, view: u32, size: [u32; 2]) -> Image {
-        let asked_ns = shared_now_ns();
-        let request = MirrorRequest { view, width: size[0], height: size[1], fps: 240 };
+        self.look_as(MirrorRequest { view, width: size[0], height: size[1], fps: 240, ..MirrorRequest::default() })
+    }
+
+    /// The same, as a viewer wants it.
+    pub fn look_as(&self, request: MirrorRequest) -> Image {
+        let (asked_ns, size) = (shared_now_ns(), [request.width, request.height]);
         let deadline = Instant::now() + 5 * SECOND;
         let (mut rgba, mut seen) = (Vec::new(), 0);
         loop {

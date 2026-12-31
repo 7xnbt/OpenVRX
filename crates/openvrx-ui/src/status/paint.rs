@@ -37,6 +37,8 @@ pub const MIN_W: f32 = 262.0;
 const DIVIDER: f32 = 2.0;
 /// From one window button to the next.
 pub const BUTTON_STEP: f32 = 24.0;
+/// Between the title and the word behind it.
+const WORD_GAP: f32 = 8.0;
 /// The docked performance graph: from the bottom of the window without it to
 /// the divider and the graph, and the graph's height.
 const GRAPH_DIVIDER: f32 = 12.0;
@@ -175,9 +177,10 @@ pub fn title_ends(row: Rect) -> (Pos2, Pos2) {
 }
 
 /// Paint the logo and the title, between the menu button and the window
-/// buttons.  `note` stands behind the title.
+/// buttons.  `note` stands behind the title.  Behind both there is room for a
+/// word that is `word` wide.  Returns where that begins, on the baseline.
 #[allow(clippy::too_many_arguments)]
-pub fn paint_title(ui: &Ui, row: Rect, prefs: &Prefs, ink: Ink, note: Option<&str>, pose: &LogoPose, opacity: f32, now: f64) {
+pub fn paint_title(ui: &Ui, row: Rect, prefs: &Prefs, ink: Ink, note: Option<&str>, word: Option<f32>, pose: &LogoPose, opacity: f32, now: f64) -> Pos2 {
     let skin = &prefs.skin;
     let (first, last) = title_ends(row);
     let size = skin.logo.size;
@@ -196,15 +199,25 @@ pub fn paint_title(ui: &Ui, row: Rect, prefs: &Prefs, ink: Ink, note: Option<&st
         let gap = if skin.show_title { 7.0 } else { 0.0 };
         title.append(note, gap, TextFormat::simple(font::regular(text_size), ink.dim));
     }
-    if title.is_empty() {
-        return;
-    }
-    // A title of the user's can be wider than the window.
-    title.wrap = TextWrapping::truncate_at_width((last.x - BUTTON_STEP * 1.5 - logo.right() - 5.0).max(0.0));
-    let galley = ui.fonts(|f| f.layout_job(title));
     // Capitals are 0.7 high in the interface font: center those.
     let baseline = first.y + text_size * font::scale() * 0.35;
-    ui.painter().galley(pos2(logo.right() + 5.0, baseline - widgets::baseline(&galley)), galley, ink.text);
+    let left = logo.right() + 5.0;
+    if title.is_empty() {
+        return pos2(left, baseline);
+    }
+    // A title of the user's can be wider than the window.
+    let room = title_right(last) - left - word.map_or(0.0, |width| WORD_GAP + width);
+    title.wrap = TextWrapping::truncate_at_width(room.max(0.0));
+    let galley = ui.fonts(|f| f.layout_job(title));
+    let end = pos2(left + galley.size().x + WORD_GAP, baseline);
+    ui.painter().galley(pos2(left, baseline - widgets::baseline(&galley)), galley, ink.text);
+    end
+}
+
+/// Where the text of the title row ends at the latest, before the window
+/// buttons.  `last` is the center of the last one.
+pub fn title_right(last: Pos2) -> f32 {
+    last.x - BUTTON_STEP * 1.5
 }
 
 /// Paint the glyphs of the title row's buttons: the menu, minimize and exit.
@@ -295,7 +308,7 @@ impl Preview {
             let title = at(arranged.layout.title);
             let reduce = motion::reduce_motion();
             let (pose, opacity) = logo_pose(RuntimeView::Running, skin.logo.spin, now as f32 + sequence::BOOT_SECS, reduce);
-            paint_title(ui, title, prefs, arranged.ink, None, &pose, opacity, now);
+            paint_title(ui, title, prefs, arranged.ink, None, None, &pose, opacity, now);
             paint_title_buttons(ui.painter(), title, arranged.ink);
             for ((dev, icon), rect) in arranged.devices.iter().zip(&arranged.icons).zip(&arranged.layout.icons) {
                 paint_device(ui, dev, icon.as_ref(), at(*rect), prefs, arranged.ink, devicon::time(now));

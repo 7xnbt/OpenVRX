@@ -5,15 +5,18 @@
 //! `bin\vrwebhelper\win64` folders (SteamVR 2.19.7 on the PC this was written
 //! on).  A process counts as SteamVR's when it has one of these names and its
 //! program lies in a folder that has `bin\win64\vrserver.exe`, so that other
-//! programs with the same name are left alone.
+//! programs with the same name are left alone.  On Linux the names are the
+//! same without `.exe`, and the folder is `bin/linux64`.
 
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use crate::place::server_in;
 use crate::process::{self, Process};
 
 /// Programs of SteamVR that run while it runs.
+#[cfg(windows)]
 pub const PROGRAMS: [&str; 9] = [
     "vrserver.exe",
     "vrmonitor.exe",
@@ -25,13 +28,35 @@ pub const PROGRAMS: [&str; 9] = [
     "vrserverhelper.exe",
     "vrservice.exe",
 ];
+/// Programs of SteamVR that run while it runs.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub const PROGRAMS: [&str; 9] = [
+    "vrserver",
+    "vrmonitor",
+    "vrcompositor",
+    "vrdashboard",
+    "vrstartup",
+    "vrwebhelper",
+    "vrprismhost",
+    "vrserverhelper",
+    "vrservice",
+];
 
 /// The ones whose presence means that SteamVR runs; the others are helpers
 /// that may outlive it for a moment.
+#[cfg(windows)]
 const CORE: [&str; 4] = ["vrserver.exe", "vrmonitor.exe", "vrcompositor.exe", "vrstartup.exe"];
+/// The ones whose presence means that SteamVR runs; the others are helpers
+/// that may outlive it for a moment.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const CORE: [&str; 4] = ["vrserver", "vrmonitor", "vrcompositor", "vrstartup"];
 
 /// The program whose window is SteamVR's; closing it ends SteamVR.
+#[cfg(windows)]
 const MONITOR: &str = "vrmonitor.exe";
+/// The program whose window is SteamVR's; closing it ends SteamVR.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const MONITOR: &str = "vrmonitor";
 
 /// A process of SteamVR.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,7 +92,7 @@ pub fn runs(processes: &[SteamVrProcess]) -> bool {
 /// SteamVR's folder for a program of it: the closest folder above it that has
 /// `bin\win64\vrserver.exe`.
 pub fn install_of(program: &Path) -> Option<PathBuf> {
-    program.ancestors().skip(1).take(5).find(|folder| folder.join("bin").join("win64").join("vrserver.exe").is_file()).map(Path::to_owned)
+    program.ancestors().skip(1).take(5).find(|folder| server_in(folder).is_file()).map(Path::to_owned)
 }
 
 /// How closing went.
@@ -81,8 +106,9 @@ pub struct Closed {
     pub failed: Vec<(SteamVrProcess, String)>,
 }
 
-/// Close SteamVR: ask its window to close as the close button does, give it
-/// `grace` to end, then end what is left by force.  Only on the user's
+/// Close SteamVR: ask its window to close as the close button does (on Linux
+/// its program is asked to end), give it `grace` to end, then end what is
+/// left by force.  Only on the user's
 /// request.
 pub fn close(grace: Duration) -> io::Result<Closed> {
     close_where(grace, |_| true)
@@ -102,7 +128,10 @@ fn close_where(grace: Duration, chosen: impl Fn(&Path) -> bool) -> io::Result<Cl
         return Ok(closed);
     }
     let mut asked = 0;
-    for monitor in before.iter().filter(|p| p.name.eq_ignore_ascii_case(MONITOR)) {
+    let is_monitor = |p: &&SteamVrProcess| p.name.eq_ignore_ascii_case(MONITOR);
+    // Any program can be asked there, not only one with a window.
+    let ask_all = cfg!(not(windows)) && !before.iter().any(|p| is_monitor(&p));
+    for monitor in before.iter().filter(|p| ask_all || is_monitor(p)) {
         asked += Process::open(monitor.pid, false).map_or(0, |process| process.close_windows());
     }
     tracing::info!(processes = before.len(), windows = asked, "closing SteamVR");
@@ -143,20 +172,23 @@ mod tests {
     fn a_program_counts_only_inside_a_steamvr_folder() {
         let folder = std::env::temp_dir().join(format!("openvrx-compat-install-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
-        std::fs::create_dir_all(folder.join(r"SteamVR\bin\win64")).unwrap();
-        std::fs::write(folder.join(r"SteamVR\bin\win64\vrserver.exe"), b"").unwrap();
         let install = folder.join("SteamVR");
-        assert_eq!(install_of(&folder.join(r"SteamVR\bin\win64\vrmonitor.exe")), Some(install.clone()));
-        assert_eq!(install_of(&folder.join(r"SteamVR\bin\vrwebhelper\win64\vrwebhelper.exe")), Some(install));
-        assert_eq!(install_of(&folder.join(r"Elsewhere\vrserver.exe")), None);
+        let server = server_in(&install);
+        std::fs::create_dir_all(server.parent().unwrap()).unwrap();
+        std::fs::write(&server, b"").unwrap();
+        assert_eq!(install_of(&server.with_file_name(MONITOR)), Some(install.clone()));
+        let helper = install.join("bin").join("vrwebhelper").join(crate::place::PROGRAM_FOLDER).join("vrwebhelper.exe");
+        assert_eq!(install_of(&helper), Some(install));
+        assert_eq!(install_of(&folder.join("Elsewhere").join("vrserver.exe")), None);
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
     fn helpers_alone_are_not_steamvr() {
         let process = |name: &str| SteamVrProcess { pid: 1, name: name.into(), program: PathBuf::new() };
-        assert!(!runs(&[process("vrwebhelper.exe"), process("vrdashboard.exe")]));
-        assert!(runs(&[process("vrwebhelper.exe"), process("vrserver.exe")]));
+        let named = |name: &str| process(PROGRAMS.iter().find(|program| program.trim_end_matches(".exe") == name).unwrap());
+        assert!(!runs(&[named("vrwebhelper"), named("vrdashboard")]));
+        assert!(runs(&[named("vrwebhelper"), named("vrserver")]));
         assert!(!runs(&[]));
     }
 

@@ -108,8 +108,8 @@ impl DeviceProvider for DriverProvider {
         true
     }
 
-    /// Only while OpenVRX's tracking filters are on for drivers' devices:
-    /// otherwise nothing measures it.
+    /// Only while the device has one of OpenVRX's tracking filters: otherwise
+    /// nothing measures it.
     fn tracking_quality(&self, id: DeviceId) -> Option<TrackingQualityInfo> {
         self.driver().run().and_then(|run| run.device_by_id(id)).and_then(|_| self.host.tracking_quality(id))
     }

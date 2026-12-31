@@ -1,7 +1,7 @@
 //! Video: where the picture goes, refresh rate, render resolution and what
 //! happens to late frames.
 
-use egui::{RichText, Ui};
+use egui::{Id, RichText, Ui};
 use openvrx_brand::icons;
 use openvrx_brand::theme::{font, palette};
 use openvrx_brand::widgets;
@@ -9,7 +9,9 @@ use openvrx_config::{frame_limit, refresh_rate, MotionSmoothing, RuntimeConfig, 
 use openvrx_core::device::DeviceClass;
 
 use super::{output, runtime_required, two_columns, PageCtx};
+use crate::app::AppAction;
 use crate::model::Model;
+use crate::windows::vrview::options::combine;
 
 pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     if runtime_required(ui, ctx, "display settings") {
@@ -25,6 +27,8 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     let hmd = ctx.model.devices.iter().find(|d| d.descriptor.class == DeviceClass::HeadMountedDisplay);
     let model = ctx.model;
 
+    let mut vr_view = ctx.prefs.vr_view.clone();
+
     two_columns(
         ui,
         0.5,
@@ -34,18 +38,20 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
             widgets::card(ui, |ui| {
                 widgets::card_header(ui, icons::MONITOR, "Refresh rate", hmd.map(|h| h.descriptor.model.as_str()), |_| {});
                 ui.add_space(10.0);
-                refresh_rate(ui, model, &mut config.compositor.forced_refresh_hz);
+                let rates = refresh_rate(ui, model, &mut config.compositor.forced_refresh_hz);
+                let text = match rates[..] {
+                    [] => return,
+                    [only] => format!("This headset only runs at {only} Hz."),
+                    _ => "A higher rate is smoother, but leaves games less time for each frame.".to_owned(),
+                };
+                ui.add_space(6.0);
+                ui.label(RichText::new(text).font(font::regular(12.5)).color(p.text_dim));
             });
             widgets::card(ui, |ui| {
                 widgets::card_header(ui, icons::FRAME_CORNERS, "Render resolution", Some("Relative to what the headset recommends"), |_| {});
                 ui.add_space(10.0);
-                let mut pct = config.compositor.render_scale * 100.0;
-                if ui.add(widgets::slider(&mut pct, 50.0..=200.0).suffix("%").decimals(0).fill()).changed() {
-                    config.compositor.render_scale = (pct / 100.0).clamp(0.1, 3.0);
-                }
-                if let Some([width, height]) = full_size(model) {
-                    let s = config.compositor.render_scale;
-                    let (w, h) = ((width as f32 * s).round(), (height as f32 * s).round());
+                render_scale(ui, &mut config.compositor.render_scale);
+                if let Some([w, h]) = eye_size(model, config.compositor.render_scale) {
                     let mpix = w * h * 2.0 / 1e6;
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
@@ -81,6 +87,11 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
                         ui.add(ipd_slider(&mut config.ipd.millimetres));
                     });
                 }
+            });
+            widgets::card(ui, |ui| {
+                widgets::card_header(ui, icons::VIRTUAL_REALITY, "VR View", Some("With both eyes, in the window on this PC"), |_| {});
+                ui.add_space(8.0);
+                combine(ui, &mut vr_view);
             });
         },
         |ui, config| {
@@ -148,6 +159,10 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
         },
     );
 
+    if vr_view != ctx.prefs.vr_view {
+        ctx.prefs.vr_view = vr_view;
+        ctx.actions.push(AppAction::SavePrefs);
+    }
     if config != before {
         ctx.set_config(config);
     }
@@ -161,15 +176,26 @@ fn full_size(model: &Model) -> Option<[u32; 2]> {
     asked.or_else(|| headset?.display_modes.first().map(|mode| [mode.width, mode.height]))
 }
 
+/// The size of one eye's image at this render resolution, in pixels.
+pub(super) fn eye_size(model: &Model, scale: f32) -> Option<[f32; 2]> {
+    full_size(model).map(|size| size.map(|side| (side as f32 * scale).round()))
+}
+
+/// The slider for the render resolution.
+pub(super) fn render_scale(ui: &mut Ui, scale: &mut f32) {
+    let mut percent = *scale * 100.0;
+    if ui.add(widgets::slider(&mut percent, 50.0..=200.0).suffix("%").decimals(0).fill()).changed() {
+        *scale = (percent / 100.0).clamp(0.1, 3.0);
+    }
+}
+
 /// What motion smoothing does.
-pub(super) const SMOOTHING_HELP: &str = "Moves hands, objects and the scenery on when a game has no new frame, by what moved between its last two. \
-     Late frames: only when one is missing. Half rate: games draw every second frame, for those that can't keep up at all. \
-     Edges of things that move fast can wobble. It works on every graphics card.";
+pub(super) const SMOOTHING_HELP: &str = "Moves the picture on when a game has no new frame. Late frames: only when one is missing. \
+     Half rate: games draw every second frame. Edges of things that move fast can wobble.";
 const STRENGTH_HELP: &str = "How much of a movement is made up for. Lower wobbles less and is less smooth.";
 /// What fixed foveated rendering does, and where.
-const FOVEATION_HELP: &str = "Shades the edges of each eye's picture once per 2×2 or 4×4 pixels, where the lenses blur anyway. \
-     Higher is faster and blurrier at the edges; 0% is off. It works in Direct3D 11 games on NVIDIA GeForce GTX 16, RTX 20 and newer cards. \
-     Other games draw every pixel, and the game's log in OpenVRX's logs says why.";
+const FOVEATION_HELP: &str = "Draws the edges of the picture coarser, where the lenses blur anyway. Higher is faster and blurrier; 0% is off. \
+     Only for Direct3D 11 games on NVIDIA GeForce GTX 16, RTX 20 and newer cards.";
 
 pub(super) const FRAME_CAP_HELP: &str =
     "How often apps draw a new frame. In between, the headset shows the last one again, turned with your head, and moved on if motion smoothing is on.";
@@ -207,14 +233,36 @@ pub(super) fn refresh_hz(config: &RuntimeConfig, model: &Model) -> f32 {
         .unwrap_or(90.0)
 }
 
-/// A circle for each refresh rate that the headset has.
-fn refresh_rate(ui: &mut Ui, model: &Model, chosen: &mut u32) {
+/// For how long the headset has run at another rate than the chosen one before
+/// that is said, in seconds: changing it takes a moment.
+const CHANGES_S: f64 = 3.0;
+
+/// The rate the headset runs at while that isn't the one that is `shown` as
+/// chosen: its own driver may not change it, or not before it starts again.
+fn other_rate(ui: &Ui, model: &Model, shown: Option<u32>) -> Option<f32> {
+    let running = model.live.compositor.as_ref().filter(|c| c.presenting && c.refresh_hz > 1.0).map(|c| c.refresh_hz);
+    let other = running.zip(shown).filter(|(running, shown)| (running - *shown as f32).abs() > 1.0);
+    let (id, now) = (Id::new("runs-at-another-rate"), ui.input(|i| i.time));
+    ui.data_mut(|data| {
+        let Some((running, shown)) = other else {
+            data.remove::<(u32, f64)>(id);
+            return None;
+        };
+        let since = data.get_temp::<(u32, f64)>(id).filter(|(rate, _)| *rate == shown).map_or(now, |(_, since)| since);
+        data.insert_temp(id, (shown, since));
+        (now - since >= CHANGES_S).then_some(running)
+    })
+}
+
+/// A circle for each refresh rate that the headset has, or why there are
+/// none.  Returns the rates.
+pub(super) fn refresh_rate(ui: &mut Ui, model: &Model, chosen: &mut u32) -> Vec<u32> {
     let hmd = model.devices.iter().find(|d| d.descriptor.class == DeviceClass::HeadMountedDisplay);
     let rates = refresh_rate::offered(hmd.iter().flat_map(|h| &h.display_modes).map(|mode| mode.refresh_hz()));
     if rates.is_empty() {
         let text = if hmd.is_some() { "The headset doesn't say which refresh rates it has." } else { "Connect a headset to see its refresh rates." };
         ui.label(RichText::new(text).color(palette().text_dim));
-        return;
+        return rates;
     }
     let running = model.live.compositor.as_ref().map_or(0.0, |c| c.refresh_hz);
     let names: Vec<String> = rates.iter().map(|hz| format!("{hz} Hz")).collect();
@@ -222,12 +270,11 @@ fn refresh_rate(ui: &mut Ui, model: &Model, chosen: &mut u32) {
     if let Some(rate) = widgets::circles(ui, "refresh", &options, refresh_rate::current(&rates, *chosen, running)) {
         *chosen = rate;
     }
-    ui.add_space(6.0);
-    let text = match rates[..] {
-        [only] => format!("This headset only runs at {only} Hz."),
-        _ => "A higher rate is smoother, but leaves games less time for each frame.".to_owned(),
-    };
-    ui.label(RichText::new(text).font(font::regular(12.5)).color(palette().text_dim));
+    if let Some(hz) = other_rate(ui, model, refresh_rate::current(&rates, *chosen, running)) {
+        ui.add_space(4.0);
+        ui.label(RichText::new(format!("It runs at {hz:.0} Hz now.")).font(font::regular(12.5)).color(palette().text_dim));
+    }
+    rates
 }
 
 /// The slider for a field-of-view fraction.

@@ -174,6 +174,27 @@ impl StatePublisher {
         self.system_presses.swap(0, Ordering::AcqRel)
     }
 
+    /// Keep components from the scene application
+    /// ([`DeviceBlock::taken`]): exactly these, by the index of their device
+    /// and a bit for each.  Returns the indices at which nothing is
+    /// connected, of which nothing can be taken.
+    pub fn take_inputs(&self, taken: &[(u32, u64)]) -> Vec<u32> {
+        let nowhere = taken.iter().filter(|(device, components)| *device as usize >= MAX_DEVICES && *components != 0);
+        let mut missing: Vec<u32> = nowhere.map(|(device, _)| *device).collect();
+        for (index, (slot, shared)) in (0u32..).zip(self.slots.iter().zip(&self.block.devices)) {
+            let components = taken.iter().filter(|(device, _)| *device == index).fold(0, |all, (_, components)| all | components);
+            // With the slot's lock, so that a device that goes at this moment
+            // leaves nothing behind.
+            let slot = lock(slot);
+            let is_there = slot.connected && !slot.gone;
+            shared.taken.store(if is_there { components } else { 0 }, Ordering::Release);
+            if components != 0 && !is_there {
+                missing.push(index);
+            }
+        }
+        missing
+    }
+
     /// Work on the slot of a device.  `None` when the device has no index,
     /// or another device has taken it over.
     fn with_slot<R>(&self, device: &DeviceEntry, work: impl FnOnce(&mut Slot, &DeviceBlock, u32) -> R) -> Option<R> {
@@ -213,6 +234,7 @@ impl StatePublisher {
         shared.pose.store(DevicePose::default());
         shared.battery.store((-1f32).to_bits(), Ordering::Relaxed);
         shared.used_ns.store(0, Ordering::Relaxed);
+        shared.taken.store(0, Ordering::Relaxed);
         shared.component_count.store(0, Ordering::Relaxed);
         for component in &shared.components {
             component.active.store(0, Ordering::Relaxed);
@@ -284,6 +306,8 @@ impl StatePublisher {
                     if index == 0 {
                         self.display_changed();
                     }
+                    // Nobody holds what isn't there.
+                    shared.taken.store(0, Ordering::Release);
                 }
                 (slot.connected, slot.activated) = (connected, activated);
                 self.store_pose(device, shared);
@@ -601,6 +625,30 @@ mod tests {
         controller.publish_pose(valid_at(3.0), now(), f.registry.events());
         assert_eq!(shared[1].class.load(Ordering::Acquire), 0);
         assert_eq!(shared[1].pose.load(), DevicePose::default());
+    }
+
+    #[test]
+    fn a_device_that_goes_takes_along_what_was_taken_of_it() {
+        let f = fixture("taken");
+        let taken = || [1, 2].map(|index| f.publisher.block.devices[index as usize].taken.load(Ordering::Acquire));
+        assert_eq!(f.publisher.take_inputs(&[(1, 5)]), [1], "nobody is there");
+        let (first, second) = (f.add("C1", DeviceClass::Controller), f.add("C2", DeviceClass::Controller));
+        f.publisher.refresh(&f.registry);
+        assert_eq!(f.publisher.take_inputs(&[(1, 1), (2, 8), (1, 4), (70, 0)]), [0u32; 0]);
+        assert_eq!(taken(), [5, 8]);
+        first.set_component(first.components().create("/input/a/click", ComponentKind::Boolean).0, 1.0, now());
+        f.publisher.refresh(&f.registry);
+        assert_eq!(taken(), [5, 8], "a new component changes nothing");
+
+        f.registry.remove(first.id(), now());
+        f.publisher.refresh(&f.registry);
+        assert_eq!(taken(), [0, 8]);
+        assert_eq!(f.add("C3", DeviceClass::Controller).tracked_index(), Some(1));
+        f.publisher.refresh(&f.registry);
+        assert_eq!(taken(), [0, 8], "the next one is whole");
+        second.set_connected(false, now(), f.registry.events());
+        f.publisher.refresh(&f.registry);
+        assert_eq!(taken(), [0, 0]);
     }
 
     #[test]

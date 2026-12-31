@@ -59,10 +59,23 @@ impl App {
             }
             _ => return,
         };
+        self.open_keyboard(typing, whom);
+    }
+
+    fn open_keyboard(&mut self, typing: Typing, whom: For) {
         (self.state.keyboard, self.typing) = (Some(typing), whom);
         self.state.popover = None;
         self.state.keys.reset();
         self.refresh_layout();
+    }
+
+    /// Open the keyboard for the desktop away from the dashboard, whatever
+    /// that shows and also while it is closed, or put it away.
+    pub(super) fn switch_desktop_keyboard(&mut self, open: bool) {
+        self.close_keyboard(false);
+        if open {
+            self.open_keyboard(Typing::desktop(), For::Desktop);
+        }
     }
 
     /// Open the keyboard to search the library, or close it.  What was typed
@@ -78,10 +91,7 @@ impl App {
         }
         let purpose = Purpose::Text { multiline: false, done: true };
         let typing = Typing { purpose, description: "Search".into(), text: self.state.search.clone(), password: false, most: 60, search: true };
-        (self.state.keyboard, self.typing) = (Some(typing), For::Search);
-        self.state.popover = None;
-        self.state.keys.reset();
-        self.refresh_layout();
+        self.open_keyboard(typing, For::Search);
     }
 
     /// Put the keyboard away.  `done` says that a text is finished.

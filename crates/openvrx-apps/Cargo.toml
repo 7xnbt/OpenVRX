@@ -34,6 +34,10 @@ windows-sys = { version = "0.59", features = [
     "Win32_UI_Shell",
 ] }
 
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+libc = "0.2"
+openvrx-core.workspace = true
+
 [dev-dependencies]
 # To prove that the runtime knows a started program by the key it has in the list.
 openvrx-client.workspace = true

@@ -52,7 +52,7 @@ impl State {
             Err(TryRecvError::Disconnected) => Err("listing the fonts failed".to_owned()),
         };
         if let Err(why) = &fonts {
-            tracing::warn!("Windows' fonts can't be listed: {why}");
+            tracing::warn!("{} fonts can't be listed: {why}", if cfg!(windows) { "Windows'" } else { "the installed" });
         }
         (self.fonts, self.listing) = (Some(fonts), None);
     }
@@ -66,10 +66,15 @@ pub fn reset_text(prefs: &mut Prefs) {
     prefs.look.font = FontChoice::Default;
 }
 
-pub fn show_text(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
+/// The size, also for another page.
+pub fn size_line(ui: &mut Ui, prefs: &mut Prefs) {
     widgets::setting_row(ui, "Text size", "", |ui| {
-        ui.add(widgets::slider(&mut ctx.prefs.text_scale, 0.85..=1.3).percent());
+        ui.add(widgets::slider(&mut prefs.text_scale, 0.85..=1.3).percent());
     });
+}
+
+pub fn show_text(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
+    size_line(ui, ctx.prefs);
     let state = &mut ctx.state.personalize.text;
     let name = ctx.prefs.look.font.name();
     widgets::setting_row(ui, "Font", "Signs the font doesn't have come from OpenVRX's own.", |ui| {
@@ -107,7 +112,7 @@ fn font_list(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     let fonts = match &state.fonts {
         Some(Ok(fonts)) => fonts,
         Some(Err(why)) => {
-            widgets::callout(ui, icons::WARNING_CIRCLE, Tone::Bad, &format!("Windows' fonts can't be listed: {why}. You can still choose a file."));
+            widgets::callout(ui, icons::WARNING_CIRCLE, Tone::Bad, &format!("{} fonts can't be listed: {why}. You can still choose a file.", if cfg!(windows) { "Windows'" } else { "The installed" }));
             return;
         }
         None => {

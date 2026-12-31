@@ -22,7 +22,7 @@ pub enum Exit {
     Crashed {
         /// The number of its process.
         pid: u32,
-        /// Windows' number for what happened.
+        /// Windows' number for what happened, or that of the signal on Linux.
         code: u32,
     },
 }
@@ -43,7 +43,7 @@ impl Exit {
         match self {
             Exit::Clean | Exit::AlreadyRunning => None,
             Exit::Failed(why) => Some(why.clone()),
-            Exit::Crashed { code, .. } => Some(format!("exit code {code:#010X}")),
+            Exit::Crashed { code, .. } => Some(crash_text(*code)),
         }
     }
 }
@@ -60,6 +60,45 @@ fn is_crash(code: u32) -> bool {
     // The upper end leaves out -1 and the like, with which programs end others.
     let error = code == BREAKPOINT || (0xC000_0000..0xF000_0000).contains(&code);
     error && code != CONTROL_C && !NOT_STARTED.contains(&code)
+}
+
+#[cfg(windows)]
+fn crash_text(code: u32) -> String {
+    format!("exit code {code:#010X}")
+}
+
+#[cfg(windows)]
+fn how(pid: u32, status: std::process::ExitStatus) -> Exit {
+    Exit::of(pid, status.code())
+}
+
+/// The signals with which Linux and macOS end a program for a mistake of its own, by
+/// their names.  Others, such as SIGKILL, come from somebody who ends it.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const CRASHES: [(i32, &str); 7] = [
+    (libc::SIGSEGV, "SIGSEGV"),
+    (libc::SIGABRT, "SIGABRT"),
+    (libc::SIGBUS, "SIGBUS"),
+    (libc::SIGILL, "SIGILL"),
+    (libc::SIGFPE, "SIGFPE"),
+    (libc::SIGTRAP, "SIGTRAP"),
+    (libc::SIGSYS, "SIGSYS"),
+];
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn crash_text(signal: u32) -> String {
+    let name = CRASHES.iter().find(|(number, _)| *number as u32 == signal).map_or("a signal", |(_, name)| name);
+    format!("{name}, signal {signal}")
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn how(pid: u32, status: std::process::ExitStatus) -> Exit {
+    use std::os::unix::process::ExitStatusExt;
+    match status.signal() {
+        Some(signal) if CRASHES.iter().any(|(number, _)| *number == signal) => Exit::Crashed { pid, code: signal as u32 },
+        Some(signal) => Exit::Failed(format!("ended by signal {signal}")),
+        None => Exit::of(pid, status.code()),
+    }
 }
 
 /// The runtime's process, if this app started it.
@@ -95,7 +134,8 @@ impl DaemonControl {
         DaemonControl { program: self.program.clone(), child: self.child.take(), started: self.started.take() }
     }
 
-    /// Start the daemon with the hardware that is plugged in.
+    /// Start the daemon with the hardware that is plugged in, or with
+    /// simulated devices where OpenVRX is only a preview.
     pub fn start(&mut self) -> Result<(), String> {
         if self.child.is_some() {
             return Ok(());
@@ -104,9 +144,14 @@ impl DaemonControl {
         let exe = &program.file;
         let mut cmd = Command::new(exe);
         cmd.args(&program.arguments);
-        // Real hardware only.  It is the runtime's default too; saying so
-        // keeps a runtime from before that default real as well.
-        cmd.arg("--no-simulator");
+        if crate::platform::PREVIEW {
+            // Nothing real can be used here.
+            cmd.args(["--simulate", "generic"]);
+        } else {
+            // Real hardware only.  It is the runtime's default too; saying so
+            // keeps a runtime from before that default real as well.
+            cmd.arg("--no-simulator");
+        }
         cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         #[cfg(windows)]
         {
@@ -115,6 +160,10 @@ impl DaemonControl {
             const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
             cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
         }
+        // Ctrl+C in the app's terminal is for the app, which ends the runtime
+        // properly.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
         let child = cmd.spawn().map_err(|e| format!("could not start {}: {e}", exe.display()))?;
         tracing::info!(pid = child.id(), exe = %exe.display(), "runtime started");
         self.program = Some(program);
@@ -131,7 +180,7 @@ impl DaemonControl {
             Ok(Some(status)) => {
                 self.child = None;
                 self.started = None;
-                let exit = Exit::of(pid, status.code());
+                let exit = how(pid, status);
                 tracing::info!(?exit, "runtime process ended");
                 Some(exit)
             }
@@ -173,6 +222,21 @@ fn locate() -> Option<Program> {
 mod tests {
     use super::*;
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn only_a_crash_counts_as_one() {
+        use std::os::unix::process::ExitStatusExt;
+        let of = |status| how(7, std::process::ExitStatus::from_raw(status));
+        assert_eq!(of(libc::SIGSEGV), Exit::Crashed { pid: 7, code: 11 });
+        assert_eq!(of(libc::SIGABRT | 0x80), Exit::Crashed { pid: 7, code: 6 }, "with a core dump");
+        assert_eq!(of(libc::SIGSEGV).problem().as_deref(), Some("SIGSEGV, signal 11"));
+        // Somebody ended it, or it gave up.
+        assert_eq!(of(libc::SIGKILL), Exit::Failed("ended by signal 9".into()));
+        assert_eq!(of(1 << 8), Exit::Failed("exit code 1".into()));
+        assert_eq!((of(0), of(3 << 8)), (Exit::Clean, Exit::AlreadyRunning));
+    }
+
+    #[cfg(windows)]
     #[test]
     fn only_a_crash_counts_as_one() {
         let of = |code: u32| Exit::of(7, Some(code as i32));

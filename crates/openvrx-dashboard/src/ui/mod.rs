@@ -25,6 +25,7 @@ mod rail;
 mod room;
 mod rows;
 mod settings;
+mod strip;
 mod widgets;
 
 use std::collections::HashMap;
@@ -41,6 +42,7 @@ pub use library::SHELF;
 pub use notice::notice;
 pub use popover::popover;
 pub use rail::rail;
+pub use strip::{strip, STRIP_HANDLE, STRIP_PLACE};
 
 use crate::placement::PANEL;
 use crate::state::{Action, Page, State};
@@ -58,6 +60,8 @@ pub const PAGE_AREA: Rect = Rect { min: pos2(0.0, 0.0), max: pos2(PANEL.x, PANEL
 pub const POPOVER_PLACE: &str = "popover";
 /// The same for the pages on the rail.
 pub const RAIL_PLACE: &str = "rail";
+/// The same for the plates of the bar, down to its handle.
+pub const BAR_PLACE: &str = "bar";
 /// The same for the buttons below the main panel.
 pub const CONTROLS_PLACE: &str = "controls";
 /// The same for the keyboard.
@@ -70,6 +74,8 @@ pub struct Marks {
     pub places: HashMap<String, Rect>,
     /// The one the pointer is on.
     pub hovered: Option<String>,
+    /// Where something can be clicked now, for [`crate::snap`].
+    pub buttons: Vec<Rect>,
 }
 
 #[derive(Clone, Default)]
@@ -94,6 +100,12 @@ pub(crate) fn mark(ctx: &egui::Context, name: &str, rect: Rect, hovered: bool) {
             marks.hovered = Some(name.to_owned());
         }
     });
+}
+
+/// Note down a place that can be clicked.
+pub(crate) fn mark_button(ctx: &egui::Context, rect: Rect) {
+    let view = ctx.viewport_id();
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<AllMarks>(marks_id()).0.entry(view).or_default().buttons.push(rect));
 }
 
 /// Where the things on a panel were when it was drawn last.

@@ -58,6 +58,7 @@ struct Table {
     name: &'static CStr,
     vtable: *const c_void,
     /// Only for checks: whether a driver left something in the table.
+    #[cfg_attr(not(windows), allow(dead_code))]
     functions: usize,
 }
 
@@ -206,7 +207,9 @@ unsafe fn give<T>(place: *mut T, value: T) {
 ///
 /// Some drivers replace functions of the host, to see or change what other
 /// drivers do.  One that forgets to put them back before its library is
-/// unloaded would take all others down.
+/// unloaded would take all others down.  On Linux none is unloaded, so there
+/// only the tests ask.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn functions_led_into(library: &Range<usize>) -> Vec<String> {
     let mut found = Vec::new();
     for table in &TABLES {
@@ -230,6 +233,7 @@ pub(crate) fn functions_led_into(library: &Range<usize>) -> Vec<String> {
 ///
 /// # Safety
 /// There must be code at `address`.
+#[cfg_attr(not(windows), allow(dead_code))]
 unsafe fn end_of_jumps(mut address: usize) -> usize {
     // Nobody stacks more, and a circle has to end somewhere.
     for _ in 0..16 {

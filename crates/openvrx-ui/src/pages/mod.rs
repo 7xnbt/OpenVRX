@@ -7,7 +7,7 @@ use egui::{vec2, RichText, Ui};
 use openvrx_brand::theme::{font, palette, Tone};
 use openvrx_brand::widgets::{self, Btn};
 use openvrx_brand::{icons, metrics};
-use openvrx_config::RuntimeConfig;
+use openvrx_config::{BaseStationPower, RuntimeConfig};
 
 use crate::app::{AppAction, Page, RuntimeView, WindowKind};
 use crate::backend::{Backend, Command};
@@ -36,7 +36,9 @@ pub mod personalize;
 mod power;
 pub mod room;
 pub mod startup;
+pub mod steamvr;
 pub mod tracking;
+pub mod updates;
 
 /// Everything a page may read or change.
 pub struct PageCtx<'a> {
@@ -67,9 +69,10 @@ impl PageCtx<'_> {
     /// Store an edited configuration; it is sent to the runtime shortly.  The
     /// user is told when a change can't be used.
     pub fn set_config(&mut self, config: RuntimeConfig) {
-        if tracing::enabled!(tracing::Level::DEBUG) {
-            let base = self.config();
-            tracing::debug!(changed = ?config_edit::diff(base.as_ref(), &config), "configuration edited");
+        let base = self.config();
+        tracing::debug!(changed = ?config_edit::diff(base.as_ref(), &config), "configuration edited");
+        if let Some(rest) = base.map(|base| base.power.base_stations).filter(|mode| *mode != BaseStationPower::Manual) {
+            self.state.base_stations_rest = rest;
         }
         if let Err(notice) = self.state.config.set(config, self.now) {
             self.actions.push(AppAction::Notify(notice));
@@ -85,7 +88,7 @@ impl PageCtx<'_> {
     pub fn show_in_explorer(&mut self, path: &Path) {
         let shown = if path.is_dir() { platform::open_path(path) } else { platform::reveal_path(path) };
         if let Err(e) = shown {
-            self.notify(Tone::Bad, "Couldn't open Explorer", e.to_string());
+            self.notify(Tone::Bad, format!("Couldn't open {}", platform::FILE_MANAGER), e.to_string());
         }
     }
 
@@ -99,7 +102,6 @@ impl PageCtx<'_> {
 #[derive(Default)]
 pub struct PageState {
     pub config: ConfigEditor,
-    pub general: general::State,
     pub devices: devices::State,
     pub room: room::State,
     pub tracking: tracking::State,
@@ -109,12 +111,46 @@ pub struct PageState {
     pub personalize: personalize::State,
     pub drivers: drivers::State,
     pub startup: startup::State,
+    pub steamvr: steamvr::State,
+    pub updates: updates::State,
+    /// How base stations were put to rest when they last were: so again when
+    /// the user turns that on again.
+    pub base_stations_rest: BaseStationPower,
     /// Pairing, firmware updates and base stations.
     pub tools: crate::windows::device_tools::DeviceTools,
 }
 
+/// What of a page doesn't work where OpenVRX is only a preview, which is on
+/// macOS.  Other pages say so themselves.
+fn missing_here(page: Page) -> Option<&'static str> {
+    if !platform::PREVIEW {
+        return None;
+    }
+    Some(match page {
+        Page::General => {
+            "This is a preview for macOS with simulated devices. macOS has neither headset drivers nor VR games, so OpenVRX shows no picture \
+             in a headset there and starts no VR apps."
+        }
+        Page::Video => "OpenVRX draws no picture on macOS, neither for a headset nor for the VR View. The settings here are kept, but nothing uses them.",
+        Page::Camera => "The cameras of headsets aren't available on macOS.",
+        Page::Dashboard => "The dashboard in the headset isn't available on macOS.",
+        Page::Drivers => "Headset drivers aren't available on macOS.",
+        Page::Apps => "Starting VR apps isn't available on macOS: there are none that could use OpenVRX.",
+        Page::SteamVr => "There is no SteamVR for macOS whose settings could be taken over.",
+        _ => return None,
+    })
+}
+
 /// Draw a page body.
 pub fn show(page: Page, ui: &mut Ui, ctx: &mut PageCtx<'_>, height: f32) {
+    if let Some(missing) = missing_here(page) {
+        widgets::callout(ui, icons::INFO, Tone::Info, missing);
+        ui.add_space(14.0);
+        // Nothing else is on that page.
+        if page == Page::SteamVr {
+            return;
+        }
+    }
     match page {
         Page::General => general::show(ui, ctx),
         Page::Video => display::show(ui, ctx),
@@ -129,6 +165,7 @@ pub fn show(page: Page, ui: &mut Ui, ctx: &mut PageCtx<'_>, height: f32) {
         Page::Apps => apps::show(ui, ctx),
         Page::Personalize => personalize::show(ui, ctx),
         Page::Developer => diagnostics::show(ui, ctx, height),
+        Page::SteamVr => steamvr::show(ui, ctx),
         Page::Startup => startup::show(ui, ctx),
         Page::About => about::show(ui, ctx),
     }

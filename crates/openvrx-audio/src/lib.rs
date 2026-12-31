@@ -16,19 +16,32 @@ use serde::{Deserialize, Serialize};
 use openvrx_core::logging;
 
 pub mod mirror;
+#[cfg(target_os = "linux")]
+pub mod pulse;
 pub mod route;
 pub mod service;
+#[cfg(target_os = "linux")]
+pub mod sounds;
+#[cfg(target_os = "macos")]
+#[path = "sounds_macos.rs"]
+pub mod sounds;
 #[cfg(windows)]
 pub mod wasapi;
 
 pub use route::{Endpoint, Endpoints, Flow, HeadsetEndpoints, Request, Router};
 pub use service::{AudioService, Wanted};
 
-/// Play Windows' warning sound without waiting for it; nothing happens on
-/// other systems.
+/// Play the system's warning sound without waiting for it.
 pub fn play_warning() {
     #[cfg(windows)]
     wasapi::play_warning();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let play = || sounds::play_event(sounds::Event::Warning).unwrap_or_else(|why| tracing::warn!("no warning sound: {why}"));
+        if let Err(error) = std::thread::Builder::new().name("openvrx-warning".into()).spawn(play) {
+            tracing::warn!(%error, "couldn't start a thread to play a sound");
+        }
+    }
 }
 
 /// Errors the audio layer reports.
@@ -40,6 +53,9 @@ pub enum AudioError {
     /// Enumeration failed.
     #[error("cannot enumerate audio devices: {0}")]
     Enumeration(String),
+    /// Nobody can switch the default devices here.
+    #[error("OpenVRX doesn't switch sound devices on macOS")]
+    Unsupported,
     /// The requested device is gone.
     #[error("audio device `{0}` is not connected")]
     DeviceGone(String),
@@ -129,6 +145,15 @@ impl AudioSubsystem {
     /// A host with no audio devices at all is reported (the runtime then runs
     /// without audio instead of crashing).
     pub fn enumerate(&mut self) -> Result<Vec<AudioDevice>, AudioError> {
+        #[cfg(target_os = "linux")]
+        let unanswered = match Self::of_the_sound_server() {
+            Ok(found) => {
+                self.devices = found.iter().map(|device| (device.id.clone(), device.clone())).collect();
+                self.last_enumeration = Some(std::time::Instant::now());
+                return Ok(found);
+            }
+            Err(error) => error,
+        };
         use cpal::traits::{DeviceTrait, HostTrait};
         let host = cpal::default_host();
         let mut found = BTreeMap::new();
@@ -169,11 +194,34 @@ impl AudioSubsystem {
                 }
             }
         }
+        #[cfg(target_os = "linux")]
+        if !any {
+            return Err(AudioError::NoDevice(format!("ALSA has none, and the sound server didn't answer ({unanswered})")));
+        }
+        #[cfg(not(target_os = "linux"))]
         if !any {
             return Err(AudioError::NoDevice("cpal reported no devices".into()));
         }
         self.devices = found.clone();
         self.last_enumeration = Some(std::time::Instant::now());
+        Ok(found.into_values().collect())
+    }
+
+    /// The devices as [`pulse::PulseEndpoints`] names them, which has to find
+    /// the one the user chooses.
+    #[cfg(target_os = "linux")]
+    fn of_the_sound_server() -> Result<Vec<AudioDevice>, AudioError> {
+        let mut server = pulse::PulseEndpoints::new()?;
+        let mut found = BTreeMap::new();
+        for (flow, direction) in [(Flow::Playback, AudioDirection::Output), (Flow::Recording, AudioDirection::Input)] {
+            for Endpoint { name, .. } in server.list(flow)? {
+                let id = format!("{direction:?}:{name}");
+                found.insert(id.clone(), AudioDevice { id, name, direction, connected: true });
+            }
+        }
+        if found.is_empty() {
+            return Err(AudioError::NoDevice("the sound server has none".into()));
+        }
         Ok(found.into_values().collect())
     }
 

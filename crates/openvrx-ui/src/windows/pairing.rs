@@ -31,9 +31,22 @@ pub struct Pairing {
 
 impl Pairing {
     /// The window with dongles in it, for pictures.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub fn showing(status: PairingStatus) -> Self {
         Self { status: Some(status), looking: Ask::unanswered(), ..Self::default() }
+    }
+
+    /// Whether a dongle waits for a device, as far as this window knows: it
+    /// asks only while it is open, and no dongle waits for longer than this.
+    pub fn is_under_way(&self, now: f64) -> bool {
+        let lately = |at: Option<f64>| at.is_some_and(|at| now - at < f64::from(SECONDS));
+        lately(self.started_at) || (self.status.as_ref().is_some_and(|status| status.pairing) && lately(self.asked_at))
+    }
+
+    /// The window right after a click on "Pair".
+    #[cfg(test)]
+    pub fn started(now: f64) -> Self {
+        Self { started_at: Some(now), ..Self::default() }
     }
 
     fn poll(&mut self, backend: &Backend, connected: bool, now: f64) {
@@ -169,4 +182,18 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
             RichText::new("Pairing a dongle replaces the device it was paired with. Each dongle waits 10 seconds.").small().color(p.text_faint),
         );
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pairing_is_over_when_the_driver_says_so_or_after_its_time() {
+        let started = Pairing::started(100.0);
+        assert!(started.is_under_way(105.0) && !started.is_under_way(110.0), "the window may have been closed since");
+        let said = |pairing| Pairing { status: Some(PairingStatus { pairing, ..PairingStatus::default() }), asked_at: Some(112.0), ..Pairing::default() };
+        assert!(said(true).is_under_way(113.0) && !said(true).is_under_way(122.0));
+        assert!(!said(false).is_under_way(113.0) && !Pairing::default().is_under_way(0.0));
+    }
 }

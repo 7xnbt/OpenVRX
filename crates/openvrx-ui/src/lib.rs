@@ -57,7 +57,7 @@ pub struct Program {
 /// What the app needs from the program it is part of.
 #[derive(Debug, Clone, Default)]
 pub struct Programs {
-    /// The runtime; `None` runs the `openvrxd.exe` beside this program.
+    /// The runtime; `None` runs the `openvrxd` beside this program.
     pub runtime: Option<Program>,
     /// A file that holds a pack of device art, such as this program itself.
     pub art: Option<PathBuf>,
@@ -79,6 +79,7 @@ fn parse_args(arguments: &[String]) -> Result<CommandLine, String> {
         match arg.as_str() {
             "--background" => args.background = true,
             "--no-runtime" => args.no_runtime = true,
+            "--start-runtime" => args.start_runtime = true,
             "--settings" | "--page" => {
                 let key = it.next().ok_or("--settings needs a category")?;
                 args.settings = Some(Page::from_key(key).ok_or_else(|| format!("unknown settings category '{key}'"))?);
@@ -97,6 +98,7 @@ fn parse_args(arguments: &[String]) -> Result<CommandLine, String> {
                     "openvrx {} - OpenVRX\n\n\
                      --background         start minimized (used by launch at login)\n\
                      --no-runtime         don't start the runtime automatically\n\
+                     --start-runtime      start the runtime, whatever the settings say\n\
                      --settings <name>    open Settings at a category: general, video, audio,\n\
                      \x20                    devices, tracking, room, drivers, apps, personalize,\n\
                      \x20                    developer, startup, about\n\
@@ -155,7 +157,9 @@ pub fn main(arguments: &[String], programs: Programs) -> i32 {
 
     let loaded = prefs::Prefs::load();
     let prefs = &loaded.prefs;
-    let minimized = args.background || (prefs.start_minimized && args.tour.is_none());
+    // After an update there is something to say.
+    let updated = openvrx_update::handover::result_path().exists();
+    let minimized = !updated && (args.background || (prefs.start_minimized && args.tour.is_none()));
     let icon = openvrx_brand::mark::window_icon(256, &openvrx_brand::color::IconColors::from_swatches(&prefs.look.swatches));
 
     // The status window is the main window: small, borderless and
@@ -181,13 +185,31 @@ pub fn main(arguments: &[String], programs: Programs) -> i32 {
     // Multisampling smooths the VR View; some drivers offer no transparent
     // multisampled configuration, so fall back to none.
     let mut result = Ok(());
-    for samples in [4u16, 0] {
+    // Bits of the depth buffer, for the VR View.
+    const DEPTH: u8 = 24;
+    #[cfg(target_os = "linux")]
+    let x11 = platform::can_use_x11();
+    #[cfg(target_os = "linux")]
+    let (samples_to_try, transparent) = match kinds_of_windows(x11, DEPTH) {
+        Ok(kinds) => kinds,
+        Err(why) => {
+            tracing::error!("no window can be opened: {why}");
+            eprintln!("openvrx: no window can be opened: {why}");
+            return EXIT_FAILED;
+        }
+    };
+    #[cfg(not(target_os = "linux"))]
+    let (samples_to_try, transparent) = ([4u16, 0], true);
+    viewport = viewport.with_transparent(transparent);
+    for samples in samples_to_try {
         let options = eframe::NativeOptions {
             viewport: viewport.clone(),
             renderer: eframe::Renderer::Glow,
             centered: saved.is_none(),
             multisampling: samples,
-            depth_buffer: 24,
+            depth_buffer: DEPTH,
+            #[cfg(target_os = "linux")]
+            event_loop_builder: event_loop(x11),
             ..Default::default()
         };
         let created = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -225,6 +247,37 @@ pub fn main(arguments: &[String], programs: Programs) -> i32 {
     0
 }
 
+/// How many samples to try, and whether windows can be transparent.
+#[cfg(target_os = "linux")]
+fn kinds_of_windows(x11: bool, depth: u8) -> Result<([u16; 2], bool), String> {
+    if !x11 {
+        if std::env::var_os("WAYLAND_DISPLAY").or_else(|| std::env::var_os("WAYLAND_SOCKET")).is_none_or(|name| name.is_empty()) {
+            return Err("there is no desktop here (neither DISPLAY nor WAYLAND_DISPLAY leads to one)".to_owned());
+        }
+        return Ok(([4, 0], true));
+    }
+    let kind = platform::best_kind(depth)?;
+    tracing::debug!(?kind, "the best windows for OpenGL here");
+    if !kind.transparent {
+        tracing::warn!("this X server has no transparent windows for OpenGL; the corners of the windows are black");
+    }
+    Ok(([kind.samples, 0], kind.transparent))
+}
+
+/// Open the windows through X11 where that is possible, also on desktops that
+/// use Wayland: only there can the app put its menus and notifications where
+/// they belong.
+#[cfg(target_os = "linux")]
+fn event_loop(x11: bool) -> Option<eframe::EventLoopBuilderHook> {
+    if !x11 {
+        tracing::warn!("no windows through X11 here; menus and notifications may turn up in odd places");
+        return None;
+    }
+    Some(Box::new(|builder| {
+        winit::platform::x11::EventLoopBuilderExtX11::with_x11(builder);
+    }))
+}
+
 /// End this process at once with an exit code.  Unlike the usual way it runs
 /// no code of the graphics driver's libraries any more, which could hang.
 pub fn end_process(code: i32) -> ! {
@@ -247,7 +300,8 @@ mod tests {
         let Ok(CommandLine::Run(args)) = parse(&["--background", "--no-runtime", "--settings", "video", "--open", "vr-view"]) else {
             panic!("these are the app's own arguments");
         };
-        assert!(args.background && args.no_runtime && args.tour.is_none());
+        assert!(args.background && args.no_runtime && !args.start_runtime && args.tour.is_none());
+        assert!(matches!(parse(&["--start-runtime"]), Ok(CommandLine::Run(args)) if args.start_runtime));
         assert_eq!((args.settings, args.open), (Some(Page::Video), vec![WindowKind::VrView]));
         assert!(matches!(parse(&["--help"]), Ok(CommandLine::Print(text)) if text.contains("--settings <name>")));
         assert!(matches!(parse(&["--version"]), Ok(CommandLine::Print(text)) if text.contains(env!("CARGO_PKG_VERSION"))));

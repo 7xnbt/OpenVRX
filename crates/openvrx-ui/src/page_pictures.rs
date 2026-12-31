@@ -10,7 +10,13 @@
 //! the icons of the SteamVR on this PC; such pictures are only for looking.
 
 mod camera;
+mod dome;
+mod filters;
+mod general;
+mod menus;
 mod readme;
+mod steamvr;
+mod updates;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -70,16 +76,24 @@ fn entry(number: u32, name: &str, art: Option<&Path>) -> ApplicationEntry {
 enum Of<'a> {
     /// A page of the Settings window, scrolled down this far.
     Page(Page, f32),
+    /// The top of a page in a window that is wide enough for two columns.
+    Wide(Page),
     /// The Tracking page with a headset tracker in this state.
     Tracker(&'a str),
     /// The page of an application.
     App(&'a str),
+    /// The About or the General page while this is known about updates.
+    Updates(Page, &'a openvrx_update::View),
     /// A search in the sidebar, with the first hit just opened or not.
     Search(&'a str, bool),
     /// A window of its own.
     Window(fn(&mut egui::Ui, &mut PageCtx<'_>)),
+    /// The same with the mouse at rest there.
+    Pointed(egui::Pos2, fn(&mut egui::Ui, &mut PageCtx<'_>)),
     /// The same, three times as high, for what is long.
     Tall(fn(&mut egui::Ui, &mut PageCtx<'_>)),
+    /// As high, the Tracking page with this one's filter chosen.
+    Filter(&'a openvrx_tracking::filters::FilterTarget, fn(&mut egui::Ui, &mut PageCtx<'_>)),
 }
 
 /// Made-up devices for the tool windows.
@@ -111,13 +125,18 @@ fn tools() -> DeviceTools {
     DeviceTools { pairing: Pairing::showing(pairing), firmware: Firmware::showing(firmware), stations: Stations::showing(stations) }
 }
 
+/// Without the icons of devices, unless it is asked for them.
+fn library() -> Arc<AssetLibrary> {
+    let art = if std::env::var_os("OVX_STEAMVR_ART").is_some() { SteamVrInstall::discover(None) } else { SteamVrInstall::default() };
+    Arc::new(AssetLibrary::new(art))
+}
+
 /// Draw something until its pictures are there and nothing moves any more.
 fn picture(gpu: &Gpu, prefs: &mut Prefs, model: &Model, of: Of<'_>, file: &Path) {
     let ctx = egui::Context::default();
     theme::install_look(&ctx, &prefs.appearance());
     let backend = Backend::start(ctx.clone(), nowhere());
-    let art = if std::env::var_os("OVX_STEAMVR_ART").is_some() { SteamVrInstall::discover(None) } else { SteamVrInstall::default() };
-    let library = Arc::new(AssetLibrary::new(art));
+    let library = library();
     let renderer = Arc::new(Mutex::new(Renderer::new(Arc::clone(&library))));
     let mut state = PageState::default();
     state.tools = tools();
@@ -125,16 +144,27 @@ fn picture(gpu: &Gpu, prefs: &mut Prefs, model: &Model, of: Of<'_>, file: &Path)
     let mut scroll = 0.0;
     match of {
         Of::Page(page, down) => (settings.page, scroll) = (page, down),
+        Of::Wide(page) => settings.page = page,
         Of::Tracker(name) => {
             settings.page = Page::Tracking;
             state.tracking.headset = HeadsetTracker::showing(headset_tracker(name));
         }
         Of::App(key) => (settings.page, state.apps.open) = (Page::Apps, Some(key.to_owned())),
+        Of::Updates(page, view) => {
+            (settings.page, state.updates.view) = (page, view.clone());
+            // They are the last card on General.
+            scroll = if page == Page::General { 5000.0 } else { 0.0 };
+        }
         Of::Search(query, _) => settings.search = query.to_owned(),
-        Of::Window(_) | Of::Tall(_) => {}
+        Of::Filter(target, _) => state.tracking.target = target.clone(),
+        Of::Window(_) | Of::Pointed(..) | Of::Tall(_) => {}
     }
     let mut painter = Painter::new(gpu).unwrap();
-    let size = if matches!(of, Of::Tall(_)) { Vec2::new(600.0, SIZE.y * 3.0) } else { SIZE };
+    let size = match of {
+        Of::Tall(_) | Of::Filter(..) => Vec2::new(600.0, SIZE.y * 3.0),
+        Of::Wide(_) => Vec2::new(1300.0, SIZE.y),
+        _ => SIZE,
+    };
     let pixels = (size * SCALE).round();
     let canvas = Canvas::new(gpu, pixels.x as u32, pixels.y as u32).unwrap();
     for pass in 0..60 {
@@ -150,6 +180,8 @@ fn picture(gpu: &Gpu, prefs: &mut Prefs, model: &Model, of: Of<'_>, file: &Path)
             events: if scroll > 0.0 && pass == 5 {
                 let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -scroll), modifiers: Default::default() };
                 vec![egui::Event::PointerMoved((SIZE * 0.6).to_pos2()), wheel]
+            } else if let (Of::Pointed(at, _), 5) = (&of, pass) {
+                vec![egui::Event::PointerMoved(*at)]
             } else {
                 Vec::new()
             },
@@ -172,8 +204,8 @@ fn picture(gpu: &Gpu, prefs: &mut Prefs, model: &Model, of: Of<'_>, file: &Path)
                     font_problem: None,
                 };
                 match of {
-                    Of::Window(show) | Of::Tall(show) => show(ui, &mut page),
-                    Of::Page(..) | Of::Tracker(_) | Of::App(_) => settings.show(ui, &mut page),
+                    Of::Window(show) | Of::Pointed(_, show) | Of::Tall(show) | Of::Filter(_, show) => show(ui, &mut page),
+                    Of::Page(..) | Of::Wide(_) | Of::Tracker(_) | Of::App(_) | Of::Updates(..) => settings.show(ui, &mut page),
                     Of::Search(query, open) => {
                         // Its mark is still there at the end.
                         if open && pass == 50 {
@@ -244,7 +276,8 @@ fn page_pictures() {
     let mut filtered = Model::default();
     (filtered.conn, filtered.config) = (Conn::Connected, Some(Default::default()));
     if let Some(config) = &mut filtered.config {
-        config.tracking.driver_devices = true;
+        use openvrx_tracking::filters::{FilterPreset, FilterSettings};
+        config.tracking.filters.all = FilterSettings::of(FilterPreset::Balanced);
     }
     picture(&gpu, &mut prefs, &filtered, Of::Page(Page::Tracking, 0.0), &folder.join("pc-tracking.png"));
     save(&mut prefs, Of::App("steam.app.2"), "app-advanced-no-art");
@@ -264,21 +297,29 @@ fn headset_tracker_pictures() {
     }
 }
 
-/// The refresh rates of a headset with several, and of one with a single one.
+/// The refresh rates of a headset with several, of one with a single one, and
+/// of one that doesn't run at the chosen one.
 #[test]
 #[ignore = "only makes pictures"]
 fn refresh_rate_pictures() {
     use openvrx_core::device::{DeviceClass, DisplayMode};
     let folder = PathBuf::from(std::env::var_os("OVX_PAGE_PICTURES").expect("OVX_PAGE_PICTURES names a folder"));
     let gpu = Gpu::new(Adapter::Software).unwrap();
-    for (name, rates, running) in [("several", vec![80, 90, 120, 144], 120.0), ("one", vec![90], 89.527)] {
+    for (name, page, rates, chosen, running) in [
+        ("several", Page::Video, vec![80, 90, 120, 144], 0, 120.0),
+        ("one", Page::Video, vec![90], 0, 89.527),
+        ("other", Page::Video, vec![80, 90, 120, 144], 120, 90.0),
+        ("other-general", Page::General, vec![80, 90, 120, 144], 120, 90.0),
+    ] {
+        let mut config = openvrx_config::RuntimeConfig::default();
+        config.compositor.forced_refresh_hz = chosen;
         let mut model = Model::default();
-        (model.conn, model.config) = (Conn::Connected, Some(Default::default()));
+        (model.conn, model.config) = (Conn::Connected, Some(config));
         let mut headset = crate::model::test_device(0, DeviceClass::HeadMountedDisplay);
         headset.display_modes = rates.into_iter().map(|hz| DisplayMode::new(1440, 1600, hz)).collect();
         model.devices = vec![headset];
-        model.live.compositor = Some(openvrx_ipc::status::CompositorStatus { refresh_hz: running, ..Default::default() });
-        picture(&gpu, &mut Prefs::default(), &model, Of::Page(Page::Video, 0.0), &folder.join(format!("pc-video-rates-{name}.png")));
+        model.live.compositor = Some(openvrx_ipc::status::CompositorStatus { presenting: true, refresh_hz: running, ..Default::default() });
+        picture(&gpu, &mut Prefs::default(), &model, Of::Page(page, 0.0), &folder.join(format!("pc-video-rates-{name}.png")));
     }
 }
 
@@ -412,6 +453,8 @@ fn dashboard_pictures() {
     let mut prefs = Prefs::default();
     picture(&gpu, &mut prefs, &model, Of::Page(Page::Dashboard, 420.0), &folder.join("pc-dashboard-lower.png"));
     picture(&gpu, &mut prefs, &model, Of::Page(Page::Dashboard, 1300.0), &folder.join("pc-dashboard-lowest.png"));
+    picture(&gpu, &mut prefs, &model, Of::Page(Page::Dashboard, 2700.0), &folder.join("pc-dashboard-pointer.png"));
+    picture(&gpu, &mut prefs, &model, Of::Page(Page::Dashboard, 9000.0), &folder.join("pc-dashboard-desktop.png"));
     if let Some(config) = &mut model.config {
         let layout = &mut config.dashboard.layout;
         (layout.rail_side, layout.tiles, layout.covers, layout.shelf) = (RailSide::Right, TileSize::Large, Covers::Upright, false);
@@ -557,6 +600,27 @@ fn device_icon_settings_picture() {
     }
 }
 
+/// The surroundings in Personalize: a background, a picture that isn't there
+/// and plain colors, light and dark.
+#[test]
+#[ignore = "only makes pictures"]
+fn surroundings_pictures() {
+    use crate::pages::personalize::Section;
+
+    let folder = PathBuf::from(std::env::var_os("OVX_PAGE_PICTURES").expect("OVX_PAGE_PICTURES names a folder"));
+    let gpu = Gpu::new(Adapter::Software).unwrap();
+    let show = |ui: &mut egui::Ui, ctx: &mut PageCtx<'_>| {
+        ctx.state.personalize.go(Section::Surroundings);
+        crate::pages::personalize::show(ui, ctx);
+    };
+    for (name, mode, background) in [("light", openvrx_brand::color::Mode::Light, "blue_hour"), ("dark", openvrx_brand::color::Mode::Dark, "")] {
+        let mut prefs = Prefs::default();
+        prefs.set_look(openvrx_brand::look::Look { mode, ..Default::default() });
+        prefs.environment.background = background.to_owned();
+        picture(&gpu, &mut prefs, &Model::default(), Of::Tall(show), &folder.join(format!("pc-personalize-surroundings-{name}.png")));
+    }
+}
+
 /// OpenVRX's own icons changed by the user: the group in Personalize, the
 /// sidebar, and the drawing of the dashboard.
 #[test]
@@ -626,6 +690,83 @@ fn window_pictures() {
     let problem = "The headset's display isn't connected to this PC. Check the cable to the graphics card.";
     model.live.compositor = Some(CompositorStatus { problem: Some(problem.into()), ..CompositorStatus::default() });
     save(&mut prefs, &model, Of::Window(vr_view), "vr-view-problem");
+    // The mouse asks what the last of the views is.
+    save(&mut prefs, &model, Of::Pointed(egui::pos2(300.0, 25.0), vr_view), "vr-view-spectator-help");
+    prefs.vr_view.eyes = crate::prefs::EyeMode::Spectator;
+    save(&mut prefs, &model, Of::Window(vr_view), "vr-view-spectator");
+}
+
+/// The VR View with a picture (`OVX_VIEW_PICTURE`), its options and its hidden
+/// bar.  `OPENVRX_INSTANCE` must be set, so that no runtime of the user's is met.
+#[test]
+#[ignore = "only makes pictures"]
+fn vr_view_pictures() {
+    use openvrx_ipc::shared::{mirror_block_name, MirrorBlock, SharedBlock};
+    use openvrx_ipc::status::CompositorStatus;
+
+    use openvrx_brand::color::Mode;
+
+    use crate::prefs::{EyeMode, SteadyProfile};
+    use crate::windows::vrview::VrView;
+
+    let folder = PathBuf::from(std::env::var_os("OVX_PAGE_PICTURES").expect("OVX_PAGE_PICTURES names a folder"));
+    assert!(std::env::var_os("OPENVRX_INSTANCE").is_some(), "OPENVRX_INSTANCE names an instance of its own");
+    let sample = image::open(std::env::var_os("OVX_VIEW_PICTURE").expect("OVX_VIEW_PICTURE names a picture")).unwrap();
+    let gpu = Gpu::new(Adapter::Software).unwrap();
+    let mut model = Model::default();
+    (model.conn, model.config) = (Conn::Connected, Some(Default::default()));
+    model.devices = vec![crate::model::test_device(0, openvrx_core::device::DeviceClass::HeadMountedDisplay)];
+    model.live.compositor = Some(CompositorStatus { presenting: true, render_size: [2000, 2000], ..CompositorStatus::default() });
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        // A compositor with one picture, in the size that is asked for.
+        scope.spawn(|| {
+            let block = SharedBlock::<MirrorBlock>::create(&mirror_block_name()).unwrap();
+            block.publish();
+            let mut fits = image::RgbaImage::new(0, 0);
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                if let Some(asked) = block.wanted(openvrx_core::time::shared_now_ns()) {
+                    let (mut width, height) = (asked.width.max(16), asked.height.max(16));
+                    if asked.flags & openvrx_ipc::shared::MIRROR_WHOLE != 0 {
+                        width = width.min(height * 2);
+                    }
+                    if fits.dimensions() != (width, height) {
+                        fits = sample.resize_to_fill(width, height, image::imageops::FilterType::Nearest).to_rgba8();
+                    }
+                    let now = openvrx_core::time::shared_now_ns();
+                    assert!(MirrorBlock::publish(&block, width, height, now, |pixels| pixels[..fits.len()].copy_from_slice(&fits)));
+                }
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        });
+        thread_local!(static VIEW: std::cell::RefCell<VrView> = std::cell::RefCell::default());
+        let show = |ui: &mut egui::Ui, ctx: &mut PageCtx<'_>| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            VIEW.with_borrow_mut(|view| view.show(ui, ctx.model, ctx.view, ctx.prefs, ctx.renderer, ctx.now, ctx.actions));
+        };
+        let rows = |ui: &mut egui::Ui, ctx: &mut PageCtx<'_>| {
+            crate::windows::vrview::options::rows(ui, &mut ctx.prefs.vr_view, Default::default());
+        };
+        let shot = |prefs: &mut Prefs, options: bool, name: &str| {
+            VIEW.set(VrView::showing(options, name.ends_with("-saved")));
+            picture(&gpu, prefs, &model, Of::Window(show), &folder.join(format!("vr-view-{name}.png")));
+        };
+        for (mode, name) in [(Mode::Light, "light"), (Mode::Dark, "dark")] {
+            let mut prefs = Prefs::default();
+            prefs.set_look(openvrx_brand::look::Look { mode, ..Default::default() });
+            shot(&mut prefs, false, &format!("{name}-saved"));
+            shot(&mut prefs, true, &format!("{name}-options"));
+            prefs.vr_view.steady.profile = SteadyProfile::Custom;
+            (prefs.vr_view.whole, prefs.vr_view.eyes) = (true, EyeMode::Left);
+            shot(&mut prefs, true, &format!("{name}-options-custom"));
+            picture(&gpu, &mut prefs, &model, Of::Tall(rows), &folder.join(format!("vr-view-{name}-rows.png")));
+            prefs.vr_view.hide_bar = true;
+            shot(&mut prefs, false, &format!("{name}-hidden-bar"));
+        }
+        // It ends a thread of its own, which a thread that is ending can't wait for.
+        drop(VIEW.take());
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
 }
 
 /// What the Room page says about the look of the boundary.

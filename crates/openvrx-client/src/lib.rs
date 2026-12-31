@@ -26,16 +26,20 @@
 //! Coordinates that the program sees are converted by a [`TrackingSpace`],
 //! which is also where the world scale comes in.
 
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "linux"))]
 
 pub mod connection;
 pub mod foveation;
 pub mod graphics;
+#[cfg_attr(target_os = "linux", path = "handles/linux.rs")]
 pub mod handles;
 pub mod identity;
+pub mod inputs;
 pub mod log;
 pub mod mask;
+#[cfg_attr(target_os = "linux", path = "pipe/linux.rs")]
 pub mod pipe;
+#[cfg_attr(target_os = "linux", path = "power/linux.rs")]
 pub mod power;
 pub mod runtime;
 pub mod session;
@@ -45,6 +49,7 @@ pub mod views;
 
 pub use connection::Connection;
 pub use identity::AppIdentity;
+pub use inputs::Inputs;
 pub use runtime::{ConnectOptions, RuntimeLink};
 pub use session::{Overlay, Session};
 pub use space::{Space, TrackingSpace};

@@ -47,6 +47,20 @@ impl AudioService {
         Self::start_with(memory, || crate::wasapi::WindowsEndpoints::new().map(|e| Box::new(e) as Box<dyn Endpoints>), true)
     }
 
+    /// Start the thread with the devices of the user's sound server.  `memory`
+    /// is the file that remembers what was switched, so that a run that ended
+    /// without giving the defaults back has them given back by the next one.
+    #[cfg(target_os = "linux")]
+    pub fn start(memory: PathBuf) -> std::io::Result<Self> {
+        Self::start_with(memory, || crate::pulse::PulseEndpoints::new().map(|e| Box::new(e) as Box<dyn Endpoints>), true)
+    }
+
+    /// Start the thread, which ends at once and says why in the log.
+    #[cfg(target_os = "macos")]
+    pub fn start(memory: PathBuf) -> std::io::Result<Self> {
+        Self::start_with(memory, || Err(crate::AudioError::Unsupported), false)
+    }
+
     /// Start the thread with any [`Endpoints`], made on the thread itself
     /// as Windows' must be.  `mirror` allows starting the sound mirror.
     pub fn start_with<F>(memory: PathBuf, endpoints: F, mirror: bool) -> std::io::Result<Self>
@@ -233,17 +247,18 @@ impl Worker {
     #[cfg(not(windows))]
     fn mirror(&mut self) {
         if self.mirror_pair().is_some() && self.mirror_failed.is_none() {
-            tracing::warn!("mirroring sound is only done on Windows");
+            tracing::warn!("mirroring the headset's sound is not available on {}", if cfg!(target_os = "macos") { "macOS" } else { "Linux yet" });
             self.mirror_failed = Some(Default::default());
         }
     }
 }
 
 fn report(changes: &[Change]) {
+    let (default, owner) = if cfg!(windows) { ("Windows' default", "Windows") } else { ("the default", "the PC") };
     for change in changes {
         match change {
-            Change::Switched { flow, to } => tracing::info!(?flow, to, "made the headset's device Windows' default"),
-            Change::Restored { flow, to } => tracing::info!(?flow, to, "gave Windows its default sound device back"),
+            Change::Switched { flow, to } => tracing::info!(?flow, to, "made the headset's device {default}"),
+            Change::Restored { flow, to } => tracing::info!(?flow, to, "gave {owner} its default sound device back"),
             Change::LeftAlone { flow } => tracing::info!(?flow, "left the default sound device the user picked"),
         }
     }

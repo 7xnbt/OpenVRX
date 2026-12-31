@@ -19,7 +19,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
@@ -159,6 +159,20 @@ impl ArtPack {
             Some((start, len)) => Self::open_part(program, start, len).map(Some),
             None => Ok(None),
         }
+    }
+
+    /// Add the pack at the end of the program `from` to the end of the program
+    /// `to`, which takes its place.  Returns `false` when there is none, or
+    /// `to` has one of its own.
+    pub fn carry_over(from: &Path, to: &Path) -> std::io::Result<bool> {
+        let Some((start, len)) = attached(from)? else { return Ok(false) };
+        if attached(to)?.is_some() {
+            return Ok(false);
+        }
+        let mut pack = File::open(from)?;
+        pack.seek(SeekFrom::Start(start))?;
+        let copied = std::io::copy(&mut pack.take(len), &mut File::options().append(true).open(to)?)?;
+        if copied == len { Ok(true) } else { Err(std::io::ErrorKind::UnexpectedEof.into()) }
     }
 
     /// The file it is in.
@@ -675,9 +689,11 @@ mod tests {
         program[0x3C..0x40].copy_from_slice(&64u32.to_le_bytes());
         program[64..68].copy_from_slice(b"PE\0\0");
         program[232..240].fill(0);
-        let whole = dir.join("program.exe");
+        let (whole, newer) = (dir.join("program.exe"), dir.join("newer.exe"));
         std::fs::write(&whole, &program).unwrap();
+        std::fs::write(&newer, [&program[..], &[7; 100]].concat()).unwrap();
         assert!(ArtPack::open_attached(&whole).unwrap().is_none());
+        assert!(!ArtPack::carry_over(&whole, &newer).unwrap(), "there is none");
         std::fs::write(&whole, [&program[..], &pack].concat()).unwrap();
         assert_eq!(ArtPack::open_attached(&whole).unwrap().unwrap().summary().icons, 1);
         program[232..236].copy_from_slice(&(1000 + pack.len() as u32 + 5).to_le_bytes());
@@ -685,6 +701,11 @@ mod tests {
         std::fs::write(&whole, [&program[..], &pack, &[0; 5], &[9; 16]].concat()).unwrap();
         assert_eq!(ArtPack::open_attached(&whole).unwrap().unwrap().summary().icons, 1);
         assert!(ArtPack::open_attached(&file).unwrap().is_none());
+        // It stays when a newer program takes the place of this one.
+        assert!(ArtPack::carry_over(&whole, &newer).unwrap());
+        assert_eq!(std::fs::read(&newer).unwrap()[1100..], pack[..]);
+        assert_eq!(ArtPack::open_attached(&newer).unwrap().unwrap().summary().icons, 1);
+        assert!(!ArtPack::carry_over(&whole, &newer).unwrap(), "it has one already");
 
         // Inside another file it works the same.
         let shifted = dir.join("program.exe");

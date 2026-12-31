@@ -196,7 +196,7 @@ pub fn init_error_text(code: i32) -> Option<&'static str> {
         215 => "its wireless headset isn't connected",
         216 => "its wireless headset isn't connected, and Steam isn't running",
         1000 => "the Oculus runtime can't be reached",
-        1001 => "Windows isn't in developer mode",
+        1001 if cfg!(windows) => "Windows isn't in developer mode",
         1002 => "Oculus Link isn't turned on in the headset",
         1101 => "the headset was found but can't be opened",
         1102 => "the headset was found but doesn't send its configuration",

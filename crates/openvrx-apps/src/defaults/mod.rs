@@ -3,13 +3,19 @@
 //!
 //! An application that isn't started by OpenVRX uses the default runtime.
 //! OpenVR's is the first entry of a list in a file of the user's, OpenXR's a
-//! value in the part of the registry that only administrators may change.
+//! value in the part of the registry that only administrators may change.  On
+//! Linux OpenXR's is a file of the user's too.
 //!
 //! **Changing a default affects every VR program on the PC.**  Nothing in
 //! OpenVRX does that on its own: [`make_default`] is only called after the
 //! user has asked for exactly that.
 
 mod openvr;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "openxr_linux.rs"]
+mod openxr;
+#[cfg(windows)]
+#[path = "openxr_windows.rs"]
 mod openxr;
 #[cfg(test)]
 mod tests;
@@ -23,8 +29,7 @@ use serde::{Deserialize, Serialize};
 use crate::files::replace_file;
 use crate::json;
 use crate::launch::RuntimeFiles;
-use crate::win::local_app_data;
-use crate::win::registry::Root;
+use crate::system::usual_openvr_path_file;
 
 /// Name of the file in OpenVRX's data folder with what was there before.
 const FILE: &str = "default-runtimes.json";
@@ -46,7 +51,8 @@ pub struct DefaultRuntimes {
 pub enum DefaultOf {
     /// OpenVR's.  Any program of the user may change it, SteamVR among them.
     OpenVr,
-    /// OpenXR's, for 64-bit programs.  Changing it takes administrator rights.
+    /// OpenXR's, for 64-bit programs.  Changing it takes administrator
+    /// rights on Windows.
     OpenXr,
 }
 
@@ -136,8 +142,8 @@ struct Saved {
 struct Defaults {
     /// OpenVR's file.
     path_file: PathBuf,
-    /// The registry's part for the whole PC.
-    machine: Root,
+    /// Where OpenXR's is.
+    machine: openxr::Place,
     /// OpenVRX's data folder.
     data: PathBuf,
 }
@@ -148,7 +154,8 @@ struct Defaults {
 pub const PATH_FILE_VARIABLE: &str = "VR_PATHREG_OVERRIDE";
 
 /// The file in which `openvr_api.dll` looks up the runtime:
-/// `%LOCALAPPDATA%\openvr\openvrpaths.vrpath`, or the one that
+/// `%LOCALAPPDATA%\openvr\openvrpaths.vrpath`, on Linux
+/// `~/.config/openvr/openvrpaths.vrpath`, or the one that
 /// [`PATH_FILE_VARIABLE`] names.  Everything here that reads or writes the
 /// default OpenVR runtime goes through this, so that a process with the
 /// variable set (a test, for example) works on the same file as the programs
@@ -157,13 +164,15 @@ pub fn openvr_path_file() -> Option<PathBuf> {
     if let Some(file) = std::env::var_os(PATH_FILE_VARIABLE).filter(|file| !file.is_empty()) {
         return Some(PathBuf::from(file));
     }
-    Some(local_app_data()?.join("openvr").join("openvrpaths.vrpath"))
+    usual_openvr_path_file()
 }
 
 impl Defaults {
     fn of_this_pc(data: PathBuf) -> Result<Self, DefaultError> {
-        let path_file = openvr_path_file().ok_or_else(|| io_error("The user's folder for data is unknown")(ErrorKind::NotFound.into()))?;
-        Ok(Self { path_file, machine: Root::LocalMachine, data })
+        let unknown = || io_error("The user's folder for data is unknown")(ErrorKind::NotFound.into());
+        let path_file = openvr_path_file().ok_or_else(unknown)?;
+        let machine = openxr::of_this_pc().ok_or_else(unknown)?;
+        Ok(Self { path_file, machine, data })
     }
 
     fn present(&self) -> DefaultRuntimes {
@@ -193,8 +202,8 @@ impl Defaults {
                 let Some(saved) = openxr::plan(&self.machine, &runtime.openxr_manifest, before.openxr.as_ref())? else {
                     return Ok(());
                 };
-                self.save(&Saved { openxr: Some(saved), ..before.clone() })?;
-                openxr::write(&self.machine, &runtime.openxr_manifest)
+                self.save(&Saved { openxr: Some(saved.clone()), ..before.clone() })?;
+                openxr::write(&self.machine, &saved)
             }
         };
         match done {

@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use glam::Vec3;
+use openvrx_config::Dome;
 use openvrx_core::camera::Lens;
 use openvrx_core::display::Fov;
 use openvrx_ipc::shared::Placement;
@@ -236,6 +237,8 @@ pub enum Backdrop {
     Plain([f32; 3]),
     /// A picture of all directions for each eye, by longitude and latitude.
     Panorama([Sampled; 2]),
+    /// One for both eyes that has a size, around the origin and on its floor.
+    Dome(Sampled, Dome),
     /// Six squares: front, back, left, right, top, bottom.
     Cube([Sampled; 6]),
 }
@@ -473,6 +476,28 @@ pub struct Picture {
 }
 
 impl Picture {
+    /// Leave out the boundary, and the line of somebody who draws a new one.
+    /// Returns whether any of it was to be seen.
+    pub fn without_boundary(&mut self) -> bool {
+        let line = self.new_line.take().is_some();
+        self.boundary.take().is_some_and(|(_, look)| look.shows()) || line
+    }
+
+    /// Leave out the dashboard, and what comes and goes with it.  Returns
+    /// whether any of it was to be seen.
+    pub fn without_dashboard(&mut self) -> bool {
+        if self.dashboard.is_empty() && self.dim <= 0.0 {
+            return false;
+        }
+        self.dashboard.clear();
+        self.dim = 0.0;
+        if self.world_weight >= 0.5 {
+            // A program that is seen draws the controllers itself.
+            self.models.clear();
+        }
+        true
+    }
+
     /// Begin a new one, with the memory of the last.
     pub fn clear(&mut self) {
         self.eyes = None;

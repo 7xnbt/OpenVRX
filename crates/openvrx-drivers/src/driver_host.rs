@@ -84,7 +84,7 @@ pub enum DriverError {
         /// What went wrong.
         problem: String,
     },
-    /// Windows didn't give the drivers a thread.
+    /// The system didn't give the drivers a thread.
     #[error("the thread for drivers can't be started: {0}")]
     Thread(String),
     /// No running driver has this device.
@@ -330,15 +330,15 @@ impl DriverHost {
     }
 
     /// Run the poses of drivers' headsets, controllers and trackers through
-    /// OpenVRX's tracking filters with these settings, or, with
-    /// `driver_devices` off, use them exactly as the drivers report them.
-    /// Works from the next pose on.
+    /// the tracking filters the user chose for each of them.  Those without
+    /// one are used exactly as their drivers report them.  Works from the next
+    /// pose on, for devices that come later too.
     pub fn set_tracking_filters(&self, config: &openvrx_tracking::TrackingConfig) {
         self.shared.filters.set(config);
     }
 
-    /// What the tracking filters measured for a device of a driver, while
-    /// they are on.
+    /// What the tracking filter of a driver's device measured, while it has
+    /// one.
     pub(crate) fn tracking_quality(&self, id: DeviceId) -> Option<openvrx_core::device::TrackingQualityInfo> {
         self.shared.filters.quality(id)
     }

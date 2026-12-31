@@ -1,5 +1,7 @@
 //! A headset's display, and the three ways pictures get to it.
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "linux"))]
+// Two of the three ways exist only on Windows yet, and so do their tests.
+#![cfg_attr(not(windows), allow(dead_code, unused_imports))]
 
 mod common;
 
@@ -278,6 +280,38 @@ fn layer(texture: u64) -> DriverLayerEye {
     }
 }
 
+/// No textures can be handed to a driver on Linux yet, and the user is told.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_driver_that_shows_the_pictures_itself_gets_none_on_linux_and_that_is_said() {
+    let place = Place::new("a_driver_that_shows_the_pictures_itself_gets_none_on_linux_and_that_is_said");
+    for way in ["direct", "virtual"] {
+        place.install(way, "");
+        let started = place.start();
+        started.set(way, "devices", "headset left");
+        started.set(way, "display", way);
+        started.run(way);
+        let headset = started.device(&format!("{way}-headset"));
+        wait_until("it's reported", || started.status(way).message.contains("the driver wants to show the pictures itself, which isn't available on Linux yet"));
+        assert!(headset.display().is_none());
+        assert_eq!(started.status(way).state, DriverState::Running, "its devices are there all the same");
+        let left = started.device(&format!("{way}-left"));
+        wait_until("poses come", || left.pose_updates() > 0);
+    }
+
+    // The same when another device takes the headset's picture over.
+    place.install("mine", "");
+    let started = place.start();
+    started.set("mine", "devices", "headset redirect");
+    started.set("mine", "display", "panel");
+    started.run("mine");
+    started.device("mine-redirect");
+    wait_until("it's reported", || started.status("mine").message.contains("isn't available on Linux yet"));
+    let headset = started.device("mine-headset");
+    wait_until("there is no display", || headset.display().is_none());
+}
+
+#[cfg(windows)]
 #[test]
 fn a_driver_can_show_both_eyes_itself() {
     let place = Place::new("a_driver_can_show_both_eyes_itself");
@@ -318,6 +352,7 @@ fn a_driver_can_show_both_eyes_itself() {
     wait_until("there is another output", || matches!(display.output(), HeadsetOutput::DriverDirect(new) if !Arc::ptr_eq(&new, &direct)));
 }
 
+#[cfg(windows)]
 #[test]
 fn a_driver_can_show_the_finished_picture() {
     let place = Place::new("a_driver_can_show_the_finished_picture");
@@ -338,6 +373,7 @@ fn a_driver_can_show_the_finished_picture() {
     wait_until("everybody is told", || matches!(events.try_recv(), Ok(RuntimeEvent::DisplayChanged { device }) if device == headset.id()));
 }
 
+#[cfg(windows)]
 #[test]
 fn another_device_can_take_over_the_picture() {
     let place = Place::new("another_device_can_take_over_the_picture");
@@ -351,6 +387,7 @@ fn another_device_can_take_over_the_picture() {
 
 /// Wireless adapters say on their own device which graphics card the picture
 /// has to be on.
+#[cfg(windows)]
 #[test]
 fn the_device_that_takes_over_the_picture_names_the_graphics_card() {
     let place = Place::new("the_device_that_takes_over_the_picture_names_the_graphics_card");
@@ -412,6 +449,7 @@ fn a_headset_without_a_display_is_reported() {
     assert_eq!(started.status("mine").state, DriverState::Running);
 }
 
+#[cfg(windows)]
 #[test]
 fn a_display_is_taken_away_before_its_driver_ends() {
     let place = Place::new("a_display_is_taken_away_before_its_driver_ends");

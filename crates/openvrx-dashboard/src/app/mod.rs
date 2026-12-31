@@ -2,7 +2,9 @@
 //! and does what the user wants.
 
 mod actions;
+mod beams;
 mod devices;
+mod direct;
 mod first_room;
 mod floor;
 mod room;
@@ -10,6 +12,7 @@ mod frame;
 mod news;
 mod pc;
 mod programs;
+mod screens;
 mod typing;
 mod wanted;
 
@@ -20,6 +23,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use egui::Pos2;
+use glam::Vec3;
 use openvrx_client::{ClientError, RuntimeLink};
 use openvrx_config::OpensOn;
 use openvrx_core::runtime::RuntimeState;
@@ -40,6 +44,8 @@ use crate::stage::{Stage, Trouble};
 use crate::state::{Edit, Page, Picture, Popover, State};
 use crate::ui::Marks;
 use crate::worker::{Order, Watch, Worker};
+use crate::aim::Eye;
+use crate::snap::Snap;
 use crate::{geometry::Surface, DashboardOptions};
 
 /// How often the dashboard looks whether it was opened.
@@ -108,10 +114,15 @@ struct View {
     appearing: f32,
     /// Where the head is, or was when that was known last.
     head: Option<Placement>,
+    /// The eye without the noise of the tracking.
+    eyes: Option<Eye>,
+    eye: Vec3,
     /// When the map of the room was drawn last.
     map: Option<Instant>,
     /// Where it is; unknown until the head's place is known.
     stand: Option<Stand>,
+    /// Where the keyboard stands while it is open and not in the bar's place.
+    keys: Option<Stand>,
     /// How long nobody has known where the head is.
     lost: f32,
     /// How far the user has dragged it, kept for the next time.
@@ -123,6 +134,8 @@ struct View {
     follower: Option<Follower>,
     /// The panel the pointer is on, and where.
     over: Option<(Panel, Pos2)>,
+    /// The button that catches it.
+    snap: Snap,
     /// What the pointer was on when it was drawn last.
     hovered: Option<(Panel, String)>,
     /// Which panels are shown, and when they have to be drawn again.
@@ -139,14 +152,18 @@ impl View {
             open: false,
             appearing: 0.0,
             head: None,
+            eyes: None,
+            eye: Vec3::new(0.0, 1.6, 0.0),
             map: None,
             stand: None,
+            keys: None,
             lost: 0.0,
             moved: (0.0, 0.0),
             drag: None,
             popover_at: Pos2::ZERO,
             follower: None,
             over: None,
+            snap: Snap::default(),
             hovered: None,
             shown: Default::default(),
             dirty: true,
@@ -176,7 +193,11 @@ pub(crate) struct App {
     look: news::Look,
     hands: Hands,
     pointer: Pointer,
+    /// What is seen of the hands: it comes and goes softly.
+    lights: beams::Lights,
     pc: pc::Pc,
+    /// The desktop in the room, used while the dashboard is closed.
+    direct: direct::DirectUse,
     programs: programs::Programs,
     typing: typing::For,
     notices: Notices,
@@ -209,6 +230,8 @@ pub(crate) struct App {
     clock: Option<Instant>,
     start: Instant,
     last: Instant,
+    /// When the frame before is seen, on the runtime's clock.
+    last_shown: u64,
     ended: bool,
 }
 
@@ -237,7 +260,9 @@ impl App {
             view: View::new(),
             hands: Hands::default(),
             pointer: Pointer::default(),
+            lights: beams::Lights::default(),
             pc: pc::Pc::default(),
+            direct: direct::DirectUse::default(),
             programs: programs::Programs::default(),
             typing: typing::For::Nobody,
             notices: Notices::default(),
@@ -259,6 +284,7 @@ impl App {
             clock: None,
             start: now,
             last: now,
+            last_shown: 0,
             ended: false,
             link,
         };
@@ -344,13 +370,17 @@ impl App {
         self.programs.forget();
         let moved = self.view.moved;
         self.view = View { moved, ..View::new() };
+        self.lights = beams::Lights::default();
         self.end_visit();
         self.state.keyboard = None;
         self.typing = typing::For::Nobody;
     }
 
-    /// Let go of the PC's mouse and stop looking at its screen.
+    /// Let go of the PC's mouse and of what games don't get, and stop looking
+    /// at the PC's screen.
     fn let_go(&mut self) {
+        self.end_direct_use();
+        self.let_go_of_screen();
         self.release_mouse();
         self.source.stop();
         self.state.desktop.shown = false;
@@ -369,9 +399,9 @@ impl App {
         // After closing, which tells the user about a setup they left.
         self.ask_for_room();
         self.claim_room();
-        if !open && self.state.keyboard.is_none() {
+        if self.state.keyboard.is_none() {
             // The next keyboard appears where the user is by then.
-            self.view.stand = None;
+            self.view.keys = None;
         }
         self.load_pictures(stage);
         self.load_device_icons(stage.easel.context());
@@ -379,9 +409,9 @@ impl App {
         self.choose_notice();
         self.tell_worker();
         // The desktop away from the panel stays in view.
-        let desktop_out = self.state.desktop.view.is_out();
+        let desktop_out = self.desktop_is_out();
         let shown = self.state.notice.is_some() || self.state.ipd.is_some();
-        let active = open || desktop_out || self.state.keyboard.is_some() || shown || self.programs.wants_pointer(open);
+        let active = open || desktop_out || self.state.keyboard.is_some() || shown || self.programs.wants_pointer(open) || self.lights.are_on() || self.holds_inputs();
         if !active {
             if !self.view.quiet {
                 stage.hide()?;
@@ -410,16 +440,21 @@ impl App {
     }
 
     fn opened(&mut self, stage: &mut Stage) {
+        self.end_direct_use();
+        self.pc.front = false;
         if self.look.refresh(&self.state.config.dashboard) {
             stage.easel.restyle(self.look.appearance());
         }
         let still = self.look.appearance().reduce_motion;
-        self.view = View { open: true, appearing: if still { 1.0 } else { 0.0 }, moved: self.view.moved, quiet: false, ..View::new() };
+        // What was shown without the dashboard goes unless it is needed still.
+        let shown = self.view.shown;
+        self.view = View { open: true, appearing: if still { 1.0 } else { 0.0 }, moved: self.view.moved, shown, quiet: false, ..View::new() };
         self.pointer.reset();
         self.programs.leave(&self.link);
         self.state.popover = None;
         self.state.desktop.monitors = self.source.monitors();
-        self.state.desktop.problem = None;
+        // It is tried again at once.
+        (self.state.desktop.problem, self.pc.again) = (None, None);
         if !std::mem::take(&mut self.page_asked) {
             self.choose_first_page();
         }
@@ -430,7 +465,6 @@ impl App {
         }
         self.read_headset();
         self.clock = None;
-        self.reshape_desktop();
     }
 
     /// The page the user wants the dashboard to open on.
@@ -460,13 +494,16 @@ impl App {
     }
 
     fn closed(&mut self, stage: &mut Stage) -> Result<(), Trouble> {
-        stage.hide()?;
+        self.let_go_of_screen();
+        self.pc.front = false;
+        // The light of the hands goes out in the frames that follow, and the
+        // desktop away from the panel may stay, without a break.
+        stage.hide_panels()?;
         self.programs.leave(&self.link);
         self.programs.keep_only(&self.link, &[]);
         self.let_go();
-        // Large pictures that nobody sees.  The desktop away from the panel
-        // is still seen.
-        if !self.state.desktop.view.is_out() {
+        if !(self.state.desktop.view.is_out() && self.state.config.dashboard.desktop.stays) {
+            // Large pictures that nobody sees.
             stage.desktop = None;
         }
         self.end_visit();
@@ -474,7 +511,7 @@ impl App {
             self.state.keyboard = None;
             self.typing = typing::For::Nobody;
         }
-        self.view = View { moved: self.view.moved, ..View::new() };
+        self.view = View { moved: self.view.moved, eye: self.view.eye, ..View::new() };
         self.view.quiet = false;
         self.pointer.reset();
         Ok(())
@@ -484,6 +521,7 @@ impl App {
     fn tell_worker(&mut self) {
         let watch = Watch {
             open: self.view.open,
+            desktop: self.desktop_is_out(),
             timing: self.state.page == Page::Settings(crate::state::Section::Status),
             room: self.state.page == Page::Room,
             drivers: self.state.page == Page::Settings(crate::state::Section::SteamVr),

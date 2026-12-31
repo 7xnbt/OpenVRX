@@ -63,7 +63,7 @@ fn windows_beside_a_game() {
     assert!(!openvrx_ipc::protocol::instance_suffix().is_empty(), "set OPENVRX_INSTANCE first: this must not talk to the real runtime");
     let what = std::env::var("OPENVRX_COST_WINDOWS").unwrap_or_default();
     let stays = Duration::from_secs(std::env::var("OPENVRX_COST_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(10));
-    let mut prefs = Prefs { vr_view: VrViewPrefs { open: what == "view", eyes: EyeMode::Right }, guide_seen: true, ..Prefs::default() };
+    let mut prefs = Prefs { vr_view: VrViewPrefs { open: what == "view", eyes: EyeMode::Right, ..VrViewPrefs::default() }, guide_seen: true, ..Prefs::default() };
     prefs.windows.insert(WindowKind::VrView.key().to_owned(), WindowPlace { pos: [0.0, 0.0], size: [1920.0, 1000.0] });
     let frames = Rc::new(Cell::new(0));
     let counter = Rc::clone(&frames);

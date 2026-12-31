@@ -10,6 +10,7 @@ pub mod console;
 pub mod device_tools;
 pub mod firmware;
 pub mod guide;
+mod herald;
 pub mod pairing;
 pub mod perf;
 pub mod report;
@@ -144,7 +145,8 @@ pub fn place_of(ctx: &egui::Context) -> Option<WindowPlace> {
     ctx.input(|i| {
         let v = i.viewport();
         match (v.outer_rect, v.inner_rect) {
-            (Some(o), Some(inner)) if v.minimized != Some(true) && inner.width() > 50.0 => {
+            // One that fills the screen goes back to its own place later.
+            (Some(o), Some(inner)) if v.minimized != Some(true) && v.fullscreen != Some(true) && inner.width() > 50.0 => {
                 Some(WindowPlace { pos: [o.min.x.round(), o.min.y.round()], size: [inner.width().round(), inner.height().round()] })
             }
             _ => None,

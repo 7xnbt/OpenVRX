@@ -76,7 +76,7 @@ fn a_program_gets_a_ticket_for_every_refresh_and_none_beyond_its_limit() {
     assert!(tickets.iter().all(|t| t.period_ns.abs_diff(11_111_111) < 100_000), "{:?}", tickets[0]);
 
     let mut config = RuntimeConfig { output: OutputChoice::Nothing, ..RuntimeConfig::default() };
-    config.environment.steamvr_background = String::new();
+    config.environment.background = String::new();
     config.compositor.frame_rate_cap = 45.0;
     room.test.manager.set_config(&config);
     wait_until("the limit is in force", || program.session.limits().frame_rate_cap == 45.0);

@@ -50,7 +50,6 @@ fn pictures(folder: &Path) -> std::io::Result<()> {
 }
 
 /// Stand in for the compositor's mirror: a pattern that tells the eyes apart.
-#[cfg(windows)]
 fn mirror() -> std::io::Result<()> {
     use openvrx_core::time::shared_now_ns;
     use openvrx_ipc::shared::{mirror_block_name, MirrorBlock, SharedBlock, MIRROR_BOTH, MIRROR_RIGHT};
@@ -89,11 +88,6 @@ fn mirror() -> std::io::Result<()> {
         std::thread::sleep(std::time::Duration::from_millis(16));
     };
     std::thread::Builder::new().name("sample-mirror".into()).spawn(draw).map(|_| ())
-}
-
-#[cfg(not(windows))]
-fn mirror() -> std::io::Result<()> {
-    Ok(())
 }
 
 #[tokio::main(flavor = "current_thread")]

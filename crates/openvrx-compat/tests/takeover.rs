@@ -1,7 +1,7 @@
 //! OpenVRX in front of the OpenVR runtimes while it runs, in files of the
 //! tests.  The PC's own registration is never touched: every test points
 //! `VR_PATHREG_OVERRIDE` at a file of its own.
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "linux"))]
 
 mod common;
 
@@ -79,7 +79,8 @@ fn the_last_part_that_lets_go_puts_the_runtime_back() {
     let mut takeover = takeover();
     takeover.update(true, false);
     // Another part of OpenVRX, in a process of its own, holds it too.
-    let mut other = Command::new("cmd.exe").args(["/c", "ping -n 30 127.0.0.1 >nul"]).stdout(Stdio::null()).spawn().unwrap();
+    let (program, arguments) = if cfg!(windows) { ("cmd.exe", &["/c", "ping -n 30 127.0.0.1 >nul"][..]) } else { ("sleep", &["30"][..]) };
+    let mut other = Command::new(program).args(arguments).stdout(Stdio::null()).spawn().unwrap();
     let process = openvrx_compat::process::Process::open(other.id(), false).unwrap();
     let identity = openvrx_compat::process::Identity { pid: other.id(), started: process.started().unwrap() };
     let file = data_folder().join("holders.json");

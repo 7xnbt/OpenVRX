@@ -261,6 +261,11 @@ impl Layout {
         self.keys.get(&code).map_or(NOTHING, |glyphs| &glyphs[usize::from(shift) + 2 * usize::from(alt_gr)])
     }
 
+    /// The key that writes this letter by itself.
+    pub fn code_of(&self, letter: &str) -> Option<u16> {
+        self.keys.iter().find(|(_, glyphs)| glyphs[0].text == letter && !glyphs[0].dead).map(|(code, _)| *code)
+    }
+
     /// Whether there is anything behind the AltGr key.
     pub fn has_alt_gr(&self) -> bool {
         self.keys.values().any(|glyphs| !glyphs[2].text.is_empty() || !glyphs[3].text.is_empty())

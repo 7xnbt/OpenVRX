@@ -322,6 +322,7 @@ pub fn bar(ctx: &egui::Context, state: &State, act: &mut Vec<Action>) {
         let square = Rect::from_min_size(pos2(x, BAR_TOP), vec2(HOME, BAR_HEIGHT));
         home(ui, state, square, act);
         let main = Rect::from_min_size(pos2(square.right() + APART, BAR_TOP), vec2(long, BAR_HEIGHT));
+        super::mark(ctx, super::BAR_PLACE, Rect::from_min_max(square.min, pos2(main.right(), HANDLE.top())), false);
         let corner = plate(ui, main);
         // The right part is a little darker.
         let darker = Rect::from_min_max(pos2(main.right() - right, main.top()), main.max);

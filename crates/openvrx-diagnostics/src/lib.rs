@@ -282,6 +282,7 @@ mod tests {
                     residual_mm: 0.1,
                     observation_rate_hz: 250.0,
                     confidence: 0.95,
+                    filter: None,
                 },
             }],
             vec!["device lost once".into()],

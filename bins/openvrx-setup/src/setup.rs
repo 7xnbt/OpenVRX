@@ -13,6 +13,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use openvrx_update::PARKED;
+
 /// Version being installed.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -20,13 +22,10 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const PROGRAM: &str = "openvrx.exe";
 
 /// What else earlier versions installed, when OpenVRX was several files.
-const FORMER: &[&str] = &["openvrxd.exe", "openvrxctl.exe", "openvrx-setup.exe", "openvrx_openvr.dll", "openvrx_openxr.dll"];
+pub const FORMER: &[&str] = &["openvrxd.exe", "openvrxctl.exe", "openvrx-setup.exe", "openvrx_openvr.dll", "openvrx_openxr.dll"];
 
 /// Shortcut file name (Start menu and desktop).
 pub const SHORTCUT: &str = "OpenVRX.lnk";
-
-/// Marker in the name of a file set aside because it was running.
-const PARKED: &str = ".replaced-";
 
 /// How long the runtime gets to say goodbye to VR programs and end.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -58,8 +57,11 @@ pub trait System {
     fn app_running(&self) -> bool;
     /// Whether a runtime exists, from whatever folder.
     fn runtime_running(&self) -> bool;
-    /// Ask the runtime to end, with the program in `dir` if there is one.
-    fn stop_runtime(&self, dir: &Path);
+    /// Ask the runtime to end, with `program` if there is one.
+    fn stop_runtime(&self, program: &Path);
+    /// Whether the process with this number still runs, which is older than
+    /// this one.
+    fn still_runs(&self, process: u32) -> bool;
 }
 
 /// An existing install.
@@ -131,7 +133,7 @@ fn wait_until(patience: Duration, done: impl Fn() -> bool) -> bool {
 /// Take `path` away: delete it or, as Windows doesn't delete a program that
 /// is running but does rename it, set it aside under a name that the next
 /// install or uninstall sweeps.  Says whether it had to be set aside.
-fn clear(path: &Path) -> io::Result<bool> {
+pub fn clear(path: &Path) -> io::Result<bool> {
     match fs::remove_file(path) {
         Ok(()) => Ok(false),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -139,7 +141,8 @@ fn clear(path: &Path) -> io::Result<bool> {
     }
 }
 
-fn parked_name(path: &Path) -> PathBuf {
+/// A free name beside `path` for a file that nobody needs any more.
+pub fn parked_name(path: &Path) -> PathBuf {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     (0u32..).map(|i| path.with_file_name(format!("{name}{PARKED}{i}"))).find(|p| !p.exists()).expect("a free name exists")
 }
@@ -165,7 +168,7 @@ pub fn install(options: &Options, me: &Path, system: &dyn System, step: &mut dyn
     let runtime = || system.runtime_running() || in_use(&dir.join("openvrxd.exe"));
     if !system.app_running() && runtime() {
         step("Stopping the runtime");
-        system.stop_runtime(dir);
+        system.stop_runtime(&program);
         if !wait_until(PATIENCE, || !runtime()) {
             return Err("the OpenVRX runtime doesn't end. Close the VR programs that are running, then try again; nothing was changed.".into());
         }
@@ -233,7 +236,7 @@ pub fn uninstall(dir: &Path, me: &Path, data: &Path, purge: bool, system: &dyn S
     let files: Vec<PathBuf> = [&PROGRAM].into_iter().chain(FORMER).map(|name| dir.join(name)).collect();
     let busy = || files.iter().filter(|f| !same(f, me) && in_use(f)).filter_map(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).collect::<Vec<_>>();
     if system.runtime_running() || !busy().is_empty() {
-        system.stop_runtime(dir);
+        system.stop_runtime(&dir.join(PROGRAM));
         wait_until(PATIENCE, || !system.runtime_running() && busy().is_empty());
     }
     if let Some(name) = busy().first() {
@@ -275,10 +278,13 @@ pub fn uninstall(dir: &Path, me: &Path, data: &Path, purge: bool, system: &dyn S
         // Only an empty folder goes: anything the user put there stays.
         let _ = fs::remove_dir(dir);
     }
-    // The libraries that games load; the runtime puts them there.
-    let client = data.join(openvrx_core::logging::CLIENT_FOLDER);
-    if client.exists() && fs::remove_dir_all(&client).is_err() {
-        report.leftovers.push(client);
+    // The libraries that games load, which the runtime puts there, and
+    // downloaded installers.
+    for name in [openvrx_core::logging::CLIENT_FOLDER, openvrx_update::FOLDER] {
+        let folder = data.join(name);
+        if folder.exists() && fs::remove_dir_all(&folder).is_err() {
+            report.leftovers.push(folder);
+        }
     }
 
     if purge {
@@ -326,14 +332,14 @@ pub fn remove_after_exit(exe: &Path) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::cell::{Cell, RefCell};
 
     /// A temporary folder removed on drop.
-    struct Temp(PathBuf);
+    pub(crate) struct Temp(pub PathBuf);
     impl Temp {
-        fn new(name: &str) -> Temp {
+        pub fn new(name: &str) -> Temp {
             let dir = std::env::temp_dir().join(format!("openvrx-setup-test-{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).unwrap();
@@ -341,7 +347,7 @@ mod tests {
         }
 
         /// A file in this folder.
-        fn file(&self, path: &str, text: &str) -> PathBuf {
+        pub fn file(&self, path: &str, text: &str) -> PathBuf {
             let path = self.0.join(path);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, text).unwrap();
@@ -356,13 +362,17 @@ mod tests {
 
     /// Records what the installer asked of Windows.
     #[derive(Default)]
-    struct FakeSystem {
-        root: PathBuf,
-        registered: RefCell<Option<(PathBuf, u64)>>,
-        autostart: RefCell<Option<String>>,
-        window: bool,
-        runtime: Cell<bool>,
-        asked_to_stop: Cell<u32>,
+    pub(crate) struct FakeSystem {
+        pub root: PathBuf,
+        pub registered: RefCell<Option<(PathBuf, u64)>>,
+        pub autostart: RefCell<Option<String>>,
+        pub window: bool,
+        pub runtime: Cell<bool>,
+        /// It doesn't end when it is asked to.
+        pub stubborn: bool,
+        pub asked_to_stop: Cell<u32>,
+        /// How many looks it takes until OpenVRX has closed.
+        pub closes_after: Cell<u32>,
     }
     impl System for FakeSystem {
         fn shortcut_dir(&self, place: Place) -> Result<PathBuf, String> {
@@ -396,9 +406,14 @@ mod tests {
         fn runtime_running(&self) -> bool {
             self.runtime.get()
         }
-        fn stop_runtime(&self, _dir: &Path) {
+        fn stop_runtime(&self, _program: &Path) {
             self.asked_to_stop.set(self.asked_to_stop.get() + 1);
-            self.runtime.set(false);
+            self.runtime.set(self.stubborn);
+        }
+        fn still_runs(&self, _process: u32) -> bool {
+            let left = self.closes_after.get();
+            self.closes_after.set(left.saturating_sub(1));
+            left > 0
         }
     }
 
@@ -415,6 +430,7 @@ mod tests {
         let data = t.0.join("data");
         t.file("data/ui.toml", "mode = \"light\"");
         t.file("data/client/bin/vrclient_x64.dll", "library");
+        t.file("data/updates/openvrx-9.9.9-setup.exe", "an update that didn't work");
         let system = FakeSystem { root: t.0.join("shell"), ..Default::default() };
 
         let mut steps = Vec::new();
@@ -442,6 +458,7 @@ mod tests {
         assert!(system.autostart().is_some());
         assert!(data.join("ui.toml").exists(), "settings stay unless purged");
         assert!(!data.join("client").exists(), "the libraries for games go with the program");
+        assert!(!data.join("updates").exists(), "and so do the downloads");
     }
 
     #[test]

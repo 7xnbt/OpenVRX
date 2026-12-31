@@ -101,7 +101,8 @@ impl App {
         // The tour may show a runtime that somebody uses: only its own ends.
         let tour = self.tour.is_some();
         let stopping = matches!(self.action, Action::Stopping(_));
-        let stops = self.prefs.stop_runtime_on_exit || tour || stopping;
+        // The runtime is the same program, which an update replaces.
+        let stops = self.prefs.stop_runtime_on_exit || tour || stopping || self.makes_way();
         let change = self.unsaved_settings();
         if !stops && change.is_none() {
             return None;
@@ -348,5 +349,5 @@ fn end_after(time: Duration) {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests;

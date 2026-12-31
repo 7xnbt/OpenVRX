@@ -18,28 +18,36 @@ pub struct Heard {
 #[cfg(windows)]
 pub use self::windows_ble::{problem, read, scan, write};
 
+/// What the user is told where base stations can't be reached.
+#[cfg(not(windows))]
+const NOT_HERE: &str = if cfg!(target_os = "macos") {
+    "OpenVRX can't turn base stations on and off on macOS"
+} else {
+    "OpenVRX can't turn base stations on and off on Linux yet"
+};
+
 #[cfg(not(windows))]
 /// Why base stations can't be reached, if they can't.
 pub fn problem() -> Option<String> {
-    Some("base stations are only turned on and off on Windows".into())
+    Some(NOT_HERE.into())
 }
 
 #[cfg(not(windows))]
 /// Listen for base stations.
 pub fn scan(_: Duration, _: &dyn Fn(&[Heard]) -> bool) -> Result<Vec<Heard>, String> {
-    Err("base stations are only turned on and off on Windows".into())
+    Err(NOT_HERE.into())
 }
 
 #[cfg(not(windows))]
 /// Write to a base station.
 pub fn write(_: u64, _: u128, _: &[Vec<u8>]) -> Result<(), String> {
-    Err("base stations are only turned on and off on Windows".into())
+    Err(NOT_HERE.into())
 }
 
 #[cfg(not(windows))]
 /// Read from a base station.
 pub fn read(_: u64, _: u128) -> Result<Vec<u8>, String> {
-    Err("base stations are only reached on Windows".into())
+    Err(if cfg!(target_os = "macos") { "OpenVRX can't reach base stations on macOS" } else { "OpenVRX can't reach base stations on Linux yet" }.into())
 }
 
 #[cfg(windows)]

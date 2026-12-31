@@ -18,6 +18,10 @@ use openvrx_ipc::session::{AppErrorCode, AppKind, AppLimits, OverlayState, Sky, 
 use openvrx_ipc::shared::{MirrorBlock, NamedEvent, RuntimeBlock, SessionBlock, SharedBlock};
 use openvrx_ipc::status::{CompositorStatus, RefreshTiming};
 
+/// Where a handle belongs, that there is none.  On Linux programs don't get a
+/// fence yet; the handles there will be numbers of file descriptors.
+pub const NO_HANDLE: u64 = 0;
+
 /// Why the compositor couldn't do something, with the code an application
 /// gets to see.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -213,7 +217,7 @@ pub struct SessionActivity {
 /// A compositor.
 pub trait CompositorApi: Send + Sync {
     /// LUID of the graphics adapter the textures are on, `None` while there
-    /// is no working graphics device.
+    /// is no working graphics device, and on Linux.
     fn adapter_luid(&self) -> Option<u64>;
 
     /// The formats of [`openvrx_ipc::formats::FORMATS`] that the adapter
@@ -236,7 +240,8 @@ pub trait CompositorApi: Send + Sync {
     fn set_boundary(&self, boundary: BoundaryShape);
 
     /// Admit a program.  Returns the NT handle (in this process) of the
-    /// shared fence it signals; it is closed with the session.
+    /// shared fence it signals; it is closed with the session.  [`NO_HANDLE`]
+    /// when there is none for it.
     ///
     /// Tickets are issued from then on, whether or not there is a display,
     /// so that programs never hang; without one, or while the program isn't

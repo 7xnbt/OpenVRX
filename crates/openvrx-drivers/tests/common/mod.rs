@@ -32,9 +32,19 @@ pub fn wait_until(what: &str, mut is_so: impl FnMut() -> bool) {
 /// The library of the test driver, next to this program.
 fn test_driver() -> PathBuf {
     let this = std::env::current_exe().unwrap();
-    let file = this.parent().and_then(Path::parent).unwrap().join("examples").join("test_driver.dll");
+    let name = if cfg!(windows) { "test_driver.dll" } else { "libtest_driver.so" };
+    let file = this.parent().and_then(Path::parent).unwrap().join("examples").join(name);
     assert!(file.is_file(), "{} is missing; `cargo build --example test_driver` makes it", file.display());
     file
+}
+
+/// Where a driver's library is in its folder.
+pub fn library(name: &str) -> String {
+    if cfg!(windows) {
+        format!("bin/win64/driver_{name}.dll")
+    } else {
+        format!("bin/linux64/driver_{name}.so")
+    }
 }
 
 /// A folder for one test, with drivers in it.
@@ -66,7 +76,7 @@ impl Place {
     /// besides its name.
     pub fn install(&self, name: &str, manifest: &str) -> PathBuf {
         let root = self.install_without_library(name, manifest);
-        let library = root.join("bin/win64").join(format!("driver_{name}.dll"));
+        let library = root.join(library(name));
         std::fs::create_dir_all(library.parent().unwrap()).unwrap();
         std::fs::copy(test_driver(), library).unwrap();
         root
@@ -173,6 +183,12 @@ impl Started {
     /// Everything the driver checked was right, and it checked something.
     #[track_caller]
     pub fn assert_checked(&self, driver: &str, at_least: usize) {
+        // The driver may still be writing its last lines.
+        let checked = || self.log(driver).iter().filter(|line| line.starts_with("ok:")).count();
+        let patience = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while checked() < at_least && std::time::Instant::now() < patience {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         let log = self.log(driver);
         let wrong: Vec<&String> = log.iter().filter(|line| line.starts_with("wrong:")).collect();
         assert!(wrong.is_empty(), "{wrong:#?}");

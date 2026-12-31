@@ -66,7 +66,7 @@ impl Topic {
     fn interval(self, watch: Watch) -> Option<Duration> {
         let seconds = match self {
             Topic::Status => 2.0,
-            Topic::Config if watch.open => 1.0,
+            Topic::Config if watch.open || watch.desktop => 1.0,
             Topic::Config => 4.0,
             Topic::Sessions if watch.open || watch.starting => 0.5,
             Topic::Devices if watch.open => 1.0,
@@ -94,6 +94,9 @@ impl Topic {
 pub struct Watch {
     /// The dashboard is open.
     pub open: bool,
+    /// The desktop is in the room, open or not.  The settings say whether it
+    /// may take a hand's buttons from a game.
+    pub desktop: bool,
     /// The page with the timing is shown.
     pub timing: bool,
     /// The page of the room is shown.
@@ -135,8 +138,9 @@ pub enum Order {
     /// just measured or on the room's, and whether something is wrong with
     /// it; without points it is over.
     RoomLine(Vec<[f32; 2]>, Option<f32>, bool),
-    /// Whether the room is being set up here.
-    RoomSetup(Told),
+    /// Whether the room is being set up here, and whether the user has only
+    /// left that and can go on.
+    RoomSetup(Told, bool),
     /// Change the loudness.
     Sound(SoundChange),
     /// Show the headset's camera, or stop.
@@ -403,11 +407,11 @@ impl Work {
                 }
                 Ok(())
             }
-            Order::RoomSetup(Told { under_way, take_over }) => {
+            Order::RoomSetup(Told { under_way, take_over }, left) => {
                 if take_over {
                     self.refresh(Topic::Room);
                 }
-                if let Err(problem) = self.request(Request::SetUpRoom { by: SetupPlace::Headset, under_way, take_over }) {
+                if let Err(problem) = self.request(Request::SetUpRoom { by: SetupPlace::Headset, under_way, take_over, left }) {
                     tracing::warn!(problem, "the PC doesn't know that the room is set up here");
                 }
                 Ok(())
@@ -581,6 +585,9 @@ mod tests {
         let asked: Vec<Topic> = Topic::ALL.into_iter().filter(|t| t.interval(closed).is_some()).collect();
         assert_eq!(asked, [Topic::Status, Topic::Config, Topic::Devices, Topic::Room]);
         assert!(asked.iter().all(|t| t.interval(closed) >= Some(Duration::from_secs(2))));
+        let desktop = Watch { desktop: true, ..closed };
+        assert!(Topic::Config.interval(desktop) <= Some(Duration::from_secs(1)), "switching off its use counts soon");
+        assert!(Topic::ALL.into_iter().filter(|t| *t != Topic::Config).all(|t| t.interval(desktop) == t.interval(closed)));
         let open = Watch { open: true, ..closed };
         assert!(Topic::Refreshes.interval(open).is_none());
         assert!(Topic::Room.interval(Watch { room: true, ..open }) < Topic::Room.interval(open), "more often on its page");

@@ -1,4 +1,4 @@
-//! Startup / Shutdown: what happens when Windows and OpenVRX start and stop,
+//! Startup / Shutdown: what happens when the PC and OpenVRX start and stop,
 //! and how OpenVRX stands in for SteamVR (openvrx-compat).
 
 use egui::Ui;
@@ -13,16 +13,36 @@ use crate::platform;
 #[derive(Default)]
 pub struct State {
     pub autostart: bool,
-    autostart_loaded: bool,
-    #[cfg(windows)]
+    /// When that was read last.
+    autostart_read: Option<f64>,
     compat: compat::View,
 }
 
-pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
-    if !ctx.state.startup.autostart_loaded {
-        ctx.state.startup.autostart = platform::autostart_enabled();
-        ctx.state.startup.autostart_loaded = true;
+/// What starts with the PC and with OpenVRX, and how.
+pub(super) fn starting(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
+    if platform::AUTOSTART_SUPPORTED {
+        // The system's own list of startup apps changes it too.
+        let state = &mut ctx.state.startup;
+        if state.autostart_read.is_none_or(|at| ctx.now - at >= 1.0) {
+            state.autostart = platform::autostart_enabled();
+            state.autostart_read = Some(ctx.now);
+        }
+        let when = if cfg!(windows) { "Open OpenVRX minimized when you sign in to Windows" } else { "Open OpenVRX minimized when you sign in" };
+        widgets::setting_row(ui, "Launch at login", when, |ui| {
+            let mut on = ctx.state.startup.autostart;
+            if widgets::toggle(ui, &mut on).changed() {
+                ctx.actions.push(AppAction::SetAutostart(on));
+            }
+        });
     }
+    widgets::setting_row(ui, "Start the runtime with OpenVRX", "Launch it when the status window opens", |ui| {
+        widgets::toggle(ui, &mut ctx.prefs.start_runtime_on_launch)
+    });
+    let instead = if cfg!(windows) { "Start in the taskbar instead of showing the status window" } else { "Start without showing the status window" };
+    widgets::setting_row(ui, "Open minimized", instead, |ui| widgets::toggle(ui, &mut ctx.prefs.start_minimized));
+}
+
+pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     let before = ctx.prefs.clone();
     two_columns(
         ui,
@@ -32,20 +52,7 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
             widgets::card(ui, |ui| {
                 widgets::card_header(ui, icons::POWER, "Startup", None, |_| {});
                 ui.add_space(8.0);
-                if platform::AUTOSTART_SUPPORTED {
-                    widgets::setting_row(ui, "Launch at login", "Open OpenVRX minimized when you sign in to Windows", |ui| {
-                        let mut on = ctx.state.startup.autostart;
-                        if widgets::toggle(ui, &mut on).changed() {
-                            ctx.actions.push(AppAction::SetAutostart(on));
-                        }
-                    });
-                }
-                widgets::setting_row(ui, "Start the runtime with OpenVRX", "Launch it when the status window opens", |ui| {
-                    widgets::toggle(ui, &mut ctx.prefs.start_runtime_on_launch)
-                });
-                widgets::setting_row(ui, "Open minimized", "Start in the taskbar instead of showing the status window", |ui| {
-                    widgets::toggle(ui, &mut ctx.prefs.start_minimized)
-                });
+                starting(ui, ctx);
                 widgets::setting_row(ui, "Start-up animation", "Play the logo animation when the status window opens", |ui| {
                     widgets::toggle(ui, &mut ctx.prefs.show_splash)
                 });
@@ -61,16 +68,20 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
             widgets::card(ui, |ui| {
                 widgets::card_header(ui, icons::SIGN_OUT, "Shutdown", None, |_| {});
                 ui.add_space(8.0);
+                let off = if platform::PREVIEW {
+                    "Off: it keeps running when OpenVRX closes."
+                } else {
+                    "Off: it keeps running for games, and ends when SteamVR starts while nothing uses it."
+                };
                 widgets::setting_row(
                     ui,
                     "Stop the runtime on exit",
-                    "The windows close at once, and the runtime ends a few seconds later. Off: it keeps running for games, and ends if SteamVR \
-                     starts while no game and no overlay you opened uses it.",
+                    off,
                     |ui| widgets::toggle(ui, &mut ctx.prefs.stop_runtime_on_exit),
                 );
             });
-            #[cfg(windows)]
-            {
+            // There are no games for it on macOS.
+            if !platform::PREVIEW {
                 ui.add_space(12.0);
                 compat::show(ui, ctx);
             }
@@ -83,7 +94,6 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
 
 /// SteamVR's place: the OpenVR registration, programs that start the
 /// runtime, SteamVR running at the same time, and the OpenXR runtime.
-#[cfg(windows)]
 mod compat {
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex, PoisonError};
@@ -254,7 +264,10 @@ mod compat {
             |ui| widgets::toggle(ui, &mut wanted.start_runtime_for_programs),
         );
         // Without the first setting, nothing is left that Steam's games could use.
-        let text = if wanted.act_as_steamvr {
+        let text = if cfg!(target_os = "linux") {
+            "While OpenVRX is open, or a game or an overlay you opened uses it, SteamVR is closed again within a few seconds when it starts. \
+             Linux has no way to keep it from starting."
+        } else if wanted.act_as_steamvr {
             "While OpenVRX is open, or a game or an overlay you opened uses it, Windows refuses to run SteamVR. Steam can't update SteamVR meanwhile."
         } else {
             "While OpenVRX is open, or a game or an overlay you opened uses it, Windows refuses to run SteamVR, so games started from Steam \
@@ -270,11 +283,15 @@ mod compat {
         *wanted != before
     }
 
+    fn has_steamvr(folder: &Path) -> bool {
+        folder.join("bin").join(if cfg!(windows) { "win64/vrserver.exe" } else { "linux64/vrserver" }).is_file()
+    }
+
     fn registration(ui: &mut Ui, view: &View) {
         let Some(registration) = &view.registration else { return };
         let text = match (&registration.first, registration.is_openvrx) {
             (_, true) => "OpenVRX".to_owned(),
-            (Some(first), false) if first.join("bin").join("win64").join("vrserver.exe").is_file() => "SteamVR".to_owned(),
+            (Some(first), false) if has_steamvr(first) => "SteamVR".to_owned(),
             (Some(first), false) => first.display().to_string(),
             (None, false) => "none".to_owned(),
         };
@@ -324,20 +341,25 @@ mod compat {
             (None, false) => "none".to_owned(),
         };
         widgets::kv(ui, "OpenXR runtime", text);
+        // On Linux it is a file of the user's, which this program changes.
+        let asks = cfg!(windows);
         // Only OpenVRX's own program knows the command; the app on its own
         // starts the runtime from another file.
-        let program = std::env::current_exe().ok().filter(|me| ctx.daemon_exe.is_some_and(|runtime| same_file(me, runtime)));
+        let program = std::env::current_exe().ok().filter(|me| !asks || ctx.daemon_exe.is_some_and(|runtime| same_file(me, runtime)));
         let label = if ours { "Put back the previous OpenXR runtime" } else { "Make OpenVRX the OpenXR runtime" };
-        let button = Btn::secondary(label).icon(icons::SHIELD_WARNING).small();
+        let button = Btn::secondary(label).icon(if asks { icons::SHIELD_WARNING } else { icons::SWAP }).small();
         let hint = match &program {
+            Some(_) if !asks => "Changes the runtime for your programs. It can be put back here.",
             Some(_) => "Needs administrator rights: Windows asks first. Changes the runtime for all users of this PC.",
             None => "Only OpenVRX's installed program can do this.",
         };
         let clicked = ui.add_enabled(program.is_some() && !view.busy(), button).on_hover_text(hint).on_disabled_hover_text(hint).clicked();
-        ui.label(RichText::new("Needs administrator rights.").small().color(palette().text_dim));
+        if asks {
+            ui.label(RichText::new("Needs administrator rights.").small().color(palette().text_dim));
+        }
         if let (true, Some(program)) = (clicked, program) {
             let on = !ours;
-            view.start("Waiting for Windows…", move || {
+            view.start(if asks { "Waiting for Windows…" } else { "Changing the OpenXR runtime…" }, move || {
                 let files = openvrx_compat::runtime_files();
                 match openxr::change_as_administrator(&program, on, &files, &openvrx_compat::openxr_data_folder()) {
                     Ok(()) if on => (Tone::Ok, "OpenVRX is the OpenXR runtime now.".to_owned()),

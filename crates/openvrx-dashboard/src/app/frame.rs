@@ -3,77 +3,61 @@
 
 use std::time::{Duration, Instant};
 
-use egui::{Color32, Event, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect};
-use openvrx_brand::color::Swatches;
-use openvrx_brand::elements::Element;
-use openvrx_brand::look::Look;
-use openvrx_brand::styled;
-use openvrx_brand::theme::palette_of;
+use egui::{Event, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect};
 use glam::{Quat, Vec2, Vec3};
 use openvrx_client::space::{Space, TrackingSpace};
 use openvrx_core::components::HapticEvent;
 use openvrx_ipc::session::{AppRequest, OverlayState};
 use openvrx_ipc::shared::{Placement, RoomOrigins, DEVICE_POSE_VALID};
 
+use super::screens::Away;
 use super::{typing, App, APPEARING};
+use crate::aim::Eye;
 use crate::easel::Panel;
-use crate::geometry::Surface;
-use crate::placement::{Arrangement, Drag, Follower, Stand, BAR, BAR_TOP, KEYBOARD, METRES_PER_POINT, POPOVER};
+use crate::geometry::{Ray, Surface};
+use crate::hands::HandState;
+use crate::placement::{Arrangement, Drag, Follower, Stand, BAR, KEYBOARD, METRES_PER_POINT, POPOVER};
 use crate::places::Places;
-use crate::pointer::{Change, Part, Pointing};
+use crate::pointer::{Change, Part, Pointing, Touch};
+use crate::screen::{STRIP, STRIP_USED};
 use crate::remote::surface_of;
-use crate::stage::{beam, hang_on, lay_on, order, Stage, Trouble};
-use crate::state::{Action, DesktopView, Page, Popover};
-use crate::ui::{has_controls, CONTROLS_PLACE, HANDLE, KEYBOARD_PLACE, PAGE_AREA, POPOVER_PLACE, RAIL_PLACE};
+use crate::stage::{hang_on, lay_on, order, Stage, Trouble};
+use crate::state::{Action, Page, Popover};
+use crate::ui::{has_controls, BAR_PLACE, CONTROLS_PLACE, HANDLE, KEYBOARD_PLACE, PAGE_AREA, POPOVER_PLACE, RAIL_PLACE, STRIP_HANDLE, STRIP_PLACE};
 
 /// The whole of a picture.
-const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+pub(super) const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 /// Without tracking the dashboard appears in the middle of the room after
 /// this time.
 const LOST: f32 = 0.5;
-/// The cursor's size for every metre it is away from the eye.
-const CURSOR: f32 = 0.013;
+/// A pointer that moves by less than this, in points, is at rest, and
+/// nothing has to be drawn again.
+const STILL: f32 = 0.25;
 /// How far a stick moves the dashboard while it is held, per second.
 const PUSH: f32 = 1.1;
-/// Colour of the beams with the stock colours.
-const LIGHT: [f32; 3] = [0.72, 0.9, 0.96];
-/// Opacity of the beam that isn't the mouse.
-const ASIDE: f32 = 0.3;
-
-/// Colour of the beams: light with some of the accent in it, the theme's or
-/// the one the user picked.
-fn light(look: &Look) -> [f32; 3] {
-    if look.swatches == Swatches::default() && look.accent.is_none() {
-        LIGHT
-    } else {
-        linear(palette_of(look).accent).map(|c| 0.5 + 0.5 * c)
-    }
-}
-
-/// A color of the interface as the compositor multiplies with it: linear,
-/// with its alpha taken into the channels.
-fn linear(color: Color32) -> [f32; 3] {
-    let [red, green, blue, alpha] = color.to_srgba_unmultiplied();
-    let alpha = f32::from(alpha) / 255.0;
-    openvrx_brand::color::Rgb(red, green, blue).to_linear().map(|c| c * alpha)
-}
-
+/// What is left of the light of a desktop whose picture stands still.
+const FROZEN: f32 = 0.2;
 /// Felt when the pointer comes to a button, and when it clicks.
-const TICK: HapticEvent = HapticEvent { duration_secs: 0.006, frequency_hz: 0.0, amplitude: 0.18 };
-const CLICK: HapticEvent = HapticEvent { duration_secs: 0.018, frequency_hz: 0.0, amplitude: 0.45 };
+pub(super) const TICK: HapticEvent = HapticEvent { duration_secs: 0.006, frequency_hz: 0.0, amplitude: 0.18 };
+pub(super) const CLICK: HapticEvent = HapticEvent { duration_secs: 0.018, frequency_hz: 0.0, amplitude: 0.45 };
 
 /// Where everything is in a frame.
 #[derive(Default)]
-struct Scene {
+pub(super) struct Scene {
     /// The panels that are shown.
     panels: Vec<(Panel, Surface)>,
     /// The desktop or the page of another program.
     page: Option<Surface>,
-    places: Places,
+    /// The desktop away from the panel, whether that is in front of the
+    /// dashboard, and the corner to pull it by.
+    away: Option<Away>,
+    pub(super) near: bool,
+    pub(super) corner: Option<Surface>,
+    pub(super) places: Places,
     arrangement: Option<Arrangement>,
 }
 
-fn part_of(panel: Panel) -> Part {
+pub(super) fn part_of(panel: Panel) -> Part {
     match panel {
         Panel::Main => Part::Panel,
         Panel::Bar => Part::Bar,
@@ -82,6 +66,7 @@ fn part_of(panel: Panel) -> Part {
         Panel::Notice => Part::Notice,
         Panel::Rail => Part::Rail,
         Panel::Controls => Part::Controls,
+        Panel::Strip => Part::Strip,
     }
 }
 
@@ -89,15 +74,24 @@ fn panel_of(part: Part) -> Option<Panel> {
     Panel::ALL.into_iter().find(|panel| part_of(*panel) == part)
 }
 
-fn order_of(panel: Panel) -> u32 {
-    match panel {
-        Panel::Main => order::PANEL,
-        Panel::Bar => order::BAR,
-        Panel::Popover => order::POPOVER,
-        Panel::Keyboard => order::KEYBOARD,
-        Panel::Notice => order::NOTICE,
-        Panel::Rail => order::RAIL,
-        Panel::Controls => order::CONTROLS,
+/// What is drawn over what, and so what a ray meets first too.  `near`: the
+/// desktop away from the panel is in front of the dashboard.
+fn order_of(part: Part, near: bool) -> u32 {
+    match part {
+        Part::Panel => order::PANEL,
+        Part::Page => order::PAGE,
+        Part::Rail => order::RAIL,
+        Part::Controls => order::CONTROLS,
+        Part::Bar => order::BAR,
+        Part::Popover => order::POPOVER,
+        Part::Keyboard => order::KEYBOARD,
+        Part::Notice => order::NOTICE,
+        Part::Desktop if near => order::NEAR_SCREEN,
+        Part::Desktop => order::SCREEN,
+        Part::Strip | Part::Corner if near => order::NEAR_STRIP,
+        Part::Strip | Part::Corner => order::STRIP,
+        // They have an order of their own, behind all of these.
+        Part::World(_) => 0,
     }
 }
 
@@ -105,11 +99,18 @@ impl App {
     /// Draw and show a frame that is seen at `time`.
     pub(super) fn frame(&mut self, stage: &mut Stage, time: u64) -> Result<(), Trouble> {
         let now = Instant::now();
-        let seconds = now.duration_since(self.last).as_secs_f32().clamp(5e-4, 0.1);
-        self.last = now;
+        // The time between two pictures, not between two times this thread
+        // woke up, which is never the same.
+        let shown = time.checked_sub(self.last_shown).map(|passed| passed as f32 * 1e-9).filter(|passed| (1e-4..0.1).contains(passed));
+        let seconds = shown.unwrap_or_else(|| now.duration_since(self.last).as_secs_f32()).clamp(5e-4, 0.1);
+        (self.last, self.last_shown) = (now, time);
         let room = self.link.block().room.load();
         let pose = self.link.device_pose(0);
         self.view.head = pose.has(DEVICE_POSE_VALID).then(|| pose.predict(time)).filter(Placement::is_finite).or(self.view.head);
+        if let Some(head) = &self.view.head {
+            let eye = head.translation();
+            self.view.eye = self.view.eyes.get_or_insert_with(|| Eye::at(eye)).next(eye, seconds);
+        }
         self.settle(&room, pose.has(DEVICE_POSE_VALID), seconds);
         // The IPD stands in for the message meanwhile, which waits.
         let reading = self.state.notice.is_some() && self.state.ipd.is_none();
@@ -129,14 +130,22 @@ impl App {
             self.view.dirty = true;
         }
 
-        let scene = self.arrange(stage, &room, seconds);
-        let states = if scene.places.is_empty() { Vec::new() } else { self.hands.read(&self.link, time) };
-        let pointing = self.pointer.update(&states, seconds, &|ray, only| scene.places.find(ray, only));
+        self.settle_screen(seconds);
+        self.hold_desktop(time, seconds);
+        let scene = self.arrange(stage, &room, time, seconds);
+        let needed = !scene.places.is_empty() || self.holds_inputs();
+        let mut states = if needed { self.hands.read(&self.link, time) } else { Vec::new() };
+        self.use_directly(&scene, &mut states, seconds);
+        let mut pointing = self.point(&scene, &states, seconds);
+        pointing.scroll *= self.scrolling();
         self.point_at_desktop(&pointing, seconds);
         self.point_at_programs(&pointing);
-        let mut events = self.point_at_panels(&pointing);
+        let mut events = self.point_at_panels(stage, &pointing);
         self.drag(&scene, &pointing, seconds);
-        self.follow_room(&states, &pointing, now);
+        self.bring_forward(&pointing);
+        self.drag_screen(&pointing, seconds);
+        // The room is only worked on with the dashboard.
+        self.follow_room(if self.view.open { &states } else { &[] }, &pointing, now);
 
         self.draw_desktop(stage)?;
         let mut wanted = Vec::new();
@@ -146,13 +155,45 @@ impl App {
         self.show_hands(stage, &scene, &pointing, &room)?;
         if self.probe.is_some() {
             let parts = scene.panels.iter().map(|(panel, surface)| (part_of(*panel), *surface));
-            self.publish_probe(Some(parts.chain(scene.page.map(|s| (Part::Page, s))).collect()), stage);
+            let desktop = scene.away.map(|away| (Part::Desktop, away.desktop));
+            let others = [scene.page.map(|s| (Part::Page, s)), desktop, scene.corner.map(|s| (Part::Corner, s))];
+            self.publish_probe(Some(parts.chain(others.into_iter().flatten()).collect()), stage);
         }
         self.click_away(&pointing);
         for action in wanted {
             self.act(action);
         }
         Ok(())
+    }
+
+    /// What the ray of a hand meets: what is drawn in front, unless that isn't
+    /// there for this hand.
+    pub(super) fn touch(&self, scene: &Scene, device: u32, ray: &Ray, only: Option<Part>) -> Option<Touch> {
+        scene.places.find(ray, self.view.eye, only, &|part| !self.carries(device, part))
+    }
+
+    /// Turn the hands into the pointer.
+    fn point(&mut self, scene: &Scene, states: &[HandState], seconds: f32) -> Pointing {
+        let mut pointer = std::mem::take(&mut self.pointer);
+        let find = |device: u32, ray: &Ray, only: Option<Part>| self.touch(scene, device, ray, only).filter(|touch| self.may_use(device, touch.part));
+        let mut pointing = pointer.update(states, seconds, self.state.config.dashboard.desktop.steadiness, &find);
+        self.pointer = pointer;
+        if !self.view.open && self.typing == typing::For::Desktop {
+            // Whoever plays on isn't seen to point past the keyboard.
+            pointing.beams.retain(|beam| beam.touch.is_some() || self.direct.who.takes_part(beam.device));
+        }
+        pointing
+    }
+
+    /// How much a stick scrolls, compared to what is usual.  While it moves
+    /// something it doesn't.
+    fn scrolling(&self) -> f32 {
+        let desktop = &self.state.config.dashboard.desktop;
+        match self.pc.grip.is_some() || self.view.drag.is_some() {
+            true => 0.0,
+            false if desktop.scroll_reversed => -desktop.scroll_speed,
+            false => desktop.scroll_speed,
+        }
     }
 
     /// Place the dashboard in front of the user once it is known where that
@@ -178,24 +219,37 @@ impl App {
     }
 
     /// Work out where everything is.
-    fn arrange(&mut self, stage: &Stage, room: &RoomOrigins, seconds: f32) -> Scene {
-        let mut scene = Scene::default();
+    fn arrange(&mut self, stage: &Stage, room: &RoomOrigins, time: u64, seconds: f32) -> Scene {
+        // Like windows on a desk: what was used last is in front.  What is on
+        // a hand always is, and without the dashboard there is nothing else.
+        let near = !self.view.open || self.pc.front || self.pc.on_hand.is_some();
+        let mut scene = Scene { near, away: self.desktop_away(), ..Scene::default() };
         let marks = |panel: Panel, name: &str| stage.easel.marks(panel).places.get(name).copied();
         let solid = |scene: &mut Scene, panel: Panel, surface: Surface, areas: &[Rect]| {
-            scene.places.add_areas(part_of(panel), surface, panel.size(), areas);
+            let part = part_of(panel);
+            scene.places.add_areas(order_of(part, near), part, surface, panel.size(), areas);
             scene.panels.push((panel, surface));
         };
+        let add = |scene: &mut Scene, part: Part, surface: Surface| scene.places.add(order_of(part, near), part, surface);
         let config = &self.state.config.dashboard;
         let eased = 1.0 - (1.0 - self.view.appearing).powi(3);
         let arrangement = self.view.stand.filter(|_| self.view.open).map(|stand| Arrangement::new(&stand, config, eased));
         scene.arrangement = arrangement;
+        // A hand is never still, and what is on it always looks the same.
+        let around = if self.state.desktop.covers { 0.1 } else { 0.0 };
+        let covers = arrangement.zip(scene.away).is_some_and(|(dashboard, away)| {
+            near && (away.corner.is_none() || dashboard.is_in_line_with(&away.strip, self.view.eye, around))
+        });
+        let (desktop, alone) = (&mut self.state.desktop, !self.view.open);
+        self.view.dirty |= (std::mem::replace(&mut desktop.covers, covers), std::mem::replace(&mut desktop.alone, alone)) != (covers, alone);
 
         if self.state.notice.is_some() || self.state.ipd.is_some() {
             if let Some(arrangement) = &arrangement {
                 let surface = arrangement.above();
                 solid(&mut scene, Panel::Notice, surface, &[Rect::from_min_size(Pos2::ZERO, Panel::Notice.size())]);
             } else if let Some(head) = self.view.head.filter(|_| !self.view.open) {
-                let surface = self.view.follower.get_or_insert_with(|| Follower::new(&head)).follow(&head, seconds);
+                let steady = Placement::new(self.view.eye, head.rotation());
+                let surface = self.view.follower.get_or_insert_with(|| Follower::new(&head)).follow(&steady, seconds);
                 // Only to be read: the hands belong to the game.
                 scene.panels.push((Panel::Notice, surface));
             }
@@ -209,28 +263,43 @@ impl App {
             debug_assert!(areas.iter().all(|a| a.width() <= POPOVER.x + 1.0));
             solid(&mut scene, Panel::Popover, surface, &areas);
         }
+        if let Some(away) = scene.away {
+            // While the dashboard is closed it can be pointed at if the user
+            // wants that, and what belongs to it comes once it is selected.
+            let (open, who) = (self.view.open, &self.direct.who);
+            let usable = open || config.desktop.usable_in_games && stage.desktop.is_some();
+            if usable {
+                add(&mut scene, Part::Desktop, away.desktop);
+            }
+            if usable && (open || who.is_selected()) {
+                let handle = self.state.desktop.view.is_screen().then_some(STRIP_HANDLE);
+                let areas: Vec<Rect> = marks(Panel::Strip, STRIP_PLACE).into_iter().chain(handle).collect();
+                solid(&mut scene, Panel::Strip, away.strip, &areas);
+                if let Some(corner) = away.corner {
+                    add(&mut scene, Part::Corner, corner);
+                }
+            } else if who.buttons() > 0.0 {
+                scene.panels.push((Panel::Strip, away.strip));
+            }
+            scene.corner = away.corner.filter(|_| open || usable && who.is_near());
+        }
+        let typed_on = self.screen_to_type_on(arrangement.as_ref());
         if self.state.keyboard.is_some() {
-            if let Some(surface) = self.keyboard_place(room, arrangement.as_ref()) {
+            if let Some(surface) = self.keyboard_place(room, arrangement.as_ref(), typed_on.as_ref()) {
                 let areas: Vec<Rect> = marks(Panel::Keyboard, KEYBOARD_PLACE).into_iter().collect();
                 solid(&mut scene, Panel::Keyboard, surface, &areas);
             }
-        } else if let Some(arrangement) = &arrangement {
+        }
+        if let Some(arrangement) = arrangement.as_ref().filter(|_| self.state.keyboard.is_none() || typed_on.is_some()) {
             // Above it only names of buttons appear, and below it is nothing
             // but the handle.
-            let row = Rect::from_min_max(egui::pos2(0.0, BAR_TOP), egui::pos2(BAR.x, HANDLE.top()));
-            solid(&mut scene, Panel::Bar, arrangement.bar, &[row, HANDLE]);
+            let areas: Vec<Rect> = marks(Panel::Bar, BAR_PLACE).into_iter().chain([HANDLE]).collect();
+            solid(&mut scene, Panel::Bar, arrangement.bar, &areas);
         }
         let device = |index: u32| {
             let pose = self.link.device_pose(index);
-            pose.has(DEVICE_POSE_VALID).then_some(pose.placement)
+            pose.has(DEVICE_POSE_VALID).then(|| pose.predict(time)).filter(Placement::is_finite)
         };
-        // The desktop away from the panel can be used while the dashboard
-        // is open; while it is closed the hands belong to the game.
-        let on_hand = self.desktop_on_hand().filter(|_| self.view.open).and_then(|(index, surface)| {
-            let placement = device(index)?.then(&surface.placement);
-            Some(Surface { placement, ..surface })
-        });
-        let out = self.pc.out.filter(|_| self.view.open && self.state.desktop.view.is_out());
         if let Some(arrangement) = &arrangement {
             let areas: Vec<Rect> = [RAIL_PLACE, "menu"].iter().filter_map(|name| marks(Panel::Rail, name)).collect();
             solid(&mut scene, Panel::Rail, arrangement.rail, &areas);
@@ -238,21 +307,13 @@ impl App {
                 let areas: Vec<Rect> = marks(Panel::Controls, CONTROLS_PLACE).into_iter().collect();
                 solid(&mut scene, Panel::Controls, arrangement.controls, &areas);
             }
-            // Like it is drawn: on a hand it is over the main panel.
-            if let Some(surface) = on_hand {
-                scene.places.add(Part::Desktop, surface);
-            }
             scene.page = self.page_aspect().map(|aspect| arrangement.page(PAGE_AREA, aspect));
             // What went wrong lies over the page, and has to be reachable.
             if let Some(page) = scene.page.filter(|_| self.state.problem.is_none()) {
-                scene.places.add(Part::Page, page);
+                add(&mut scene, Part::Page, page);
             }
-            scene.places.add(Part::Panel, arrangement.panel);
-            scene.panels.insert(0, (Panel::Main, arrangement.panel));
-        }
-        // Anywhere else it is behind the dashboard.
-        if let Some(surface) = out.filter(|_| on_hand.is_none()) {
-            scene.places.add(Part::Desktop, surface);
+            add(&mut scene, Part::Panel, arrangement.panel);
+            scene.panels.push((Panel::Main, arrangement.panel));
         }
         for target in self.programs.targets.iter().filter(|t| self.view.open || t.input.always) {
             if let Some(surface) = surface_of(target, room, &device) {
@@ -262,22 +323,41 @@ impl App {
         scene
     }
 
-    /// Where the keyboard is: where the program wants it, in the bar's place,
-    /// or in front of the user.
-    fn keyboard_place(&mut self, room: &RoomOrigins, arrangement: Option<&Arrangement>) -> Option<Surface> {
+    /// The desktop in the room, while the keyboard types there and belongs
+    /// before it: beside the dashboard nobody would see the keyboard and what
+    /// it writes.  Before and behind that the bar's place is as good.
+    fn screen_to_type_on(&self, arrangement: Option<&Arrangement>) -> Option<Away> {
+        let types = self.state.keyboard.is_some() && self.typing == typing::For::Desktop && self.state.desktop.view.is_screen();
+        let screen = self.desktop_away().filter(|_| types)?;
+        // While somebody moves it nobody knows where it will be.
+        let is_beside = || self.pc.grip.is_none() && arrangement.is_none_or(|all| all.is_beside(&screen.desktop, self.view.eye));
+        (self.view.keys.is_some() || is_beside()).then_some(screen)
+    }
+
+    /// Where the keyboard is: where the program wants it, before the `screen`
+    /// it types on, in the bar's place, or in front of the user.
+    fn keyboard_place(&mut self, room: &RoomOrigins, arrangement: Option<&Arrangement>, screen: Option<&Away>) -> Option<Surface> {
         if let typing::For::Program(request) = &self.typing {
             if let Some(rows) = &request.transform {
                 let placement = TrackingSpace::new(room, 1.0).from_app(Space::Standing, &Placement::from_rows(rows));
                 return Some(Surface { placement, size: Vec2::new(KEYBOARD.x, KEYBOARD.y) * METRES_PER_POINT, curvature: 0.0 });
             }
         }
-        if self.view.open {
+        if self.view.open && screen.is_none() {
             return arrangement.map(|a| a.keyboard);
         }
         // It stays where it was when it opened.
         let head = self.view.head?;
-        let stand = *self.view.stand.get_or_insert_with(|| Stand::in_front_of(&head));
-        Some(Arrangement::new(&stand, &self.state.config.dashboard, 1.0).keyboard)
+        let config = &self.state.config.dashboard;
+        let stand = self.view.keys.unwrap_or_else(|| match screen {
+            Some(screen) => {
+                let end = screen.strip.point(Vec2::new(0.5, STRIP_USED / STRIP.y));
+                Stand::to_type_on(screen.desktop.placement.translation(), end, &head, config)
+            }
+            None => Stand::in_front_of(&head),
+        });
+        self.view.keys = Some(stand);
+        Some(Arrangement::new(&stand, config, 1.0).keyboard)
     }
 
     /// Width relative to height of what lies over the main panel.
@@ -293,24 +373,29 @@ impl App {
     }
 
     /// The pointer as egui's mouse.
-    fn point_at_panels(&mut self, pointing: &Pointing) -> [Vec<Event>; Panel::ALL.len()] {
+    fn point_at_panels(&mut self, stage: &Stage, pointing: &Pointing) -> [Vec<Event>; Panel::ALL.len()] {
         let mut events: [Vec<Event>; Panel::ALL.len()] = Default::default();
         let on = pointing.touch.and_then(|touch| {
             let panel = panel_of(touch.part)?;
             let (uv, size) = (touch.hit.uv, panel.size());
-            Some((panel, egui::pos2(uv.x * size.x, uv.y * size.y)))
+            let at = egui::pos2(uv.x * size.x, uv.y * size.y);
+            Some((panel, at, stage.easel.marks(panel).buttons))
         });
-        if let Some((old, _)) = self.view.over.filter(|(old, _)| on.map(|(panel, _)| panel) != Some(*old)) {
+        if let Some((old, _)) = self.view.over.filter(|(old, _)| on.as_ref().map(|(panel, ..)| panel) != Some(old)) {
             events[old as usize].push(Event::PointerGone);
+            self.view.snap.leave();
         }
-        let Some((panel, at)) = on else {
+        let Some((panel, at, buttons)) = on else {
             self.view.over = None;
             return events;
         };
         let events_here = &mut events[panel as usize];
-        if !self.view.over.is_some_and(|(old, before)| old == panel && before.distance(at) < 0.05) {
+        let at = self.view.snap.place(at, &buttons, pointing.held);
+        let rests = self.view.over.filter(|(old, before)| *old == panel && before.distance(at) < STILL);
+        if rests.is_none() {
             events_here.push(Event::PointerMoved(at));
         }
+        let at = rests.map_or(at, |(_, before)| before);
         self.view.over = Some((panel, at));
         if let Some(change) = pointing.primary {
             let pressed = change == Change::Pressed;
@@ -337,7 +422,7 @@ impl App {
             self.view.drag = None;
         }
         if let (Some(drag), Some(ray)) = (&mut self.view.drag, pointing.ray) {
-            drag.push(pointing.stick.y * PUSH * seconds);
+            drag.push((pointing.stick.y * PUSH * seconds).exp_m1());
             let stand = drag.follow(&ray);
             self.view.moved = (stand.reach, stand.lift);
             self.view.stand = Some(stand);
@@ -355,7 +440,12 @@ impl App {
         act: &mut Vec<Action>,
     ) -> Result<(), Trouble> {
         let Stage { tools, easel, panels, .. } = stage;
-        let opacity = if self.view.open { self.state.config.dashboard.opacity * self.view.appearing } else { 1.0 };
+        let opacity = |panel: Panel| match panel {
+            _ if self.view.open => self.state.config.dashboard.opacity * self.view.appearing,
+            Panel::Strip => self.direct.who.buttons(),
+            _ => 1.0,
+        };
+        let opacity = Panel::ALL.map(opacity);
         let dirty = std::mem::take(&mut self.view.dirty);
         let time = now.duration_since(self.start).as_secs_f64();
         for panel in Panel::ALL {
@@ -379,14 +469,21 @@ impl App {
             if sheet.is_waiting() {
                 sheet.publish(tools, canvas)?;
             }
-            sheet.show(lay_on(surface, room, sheet.size(), WHOLE, opacity, order_of(panel)))?;
+            let (opacity, order) = (opacity[index], order_of(part_of(panel), scene.near));
+            // What is below the desktop on a hand moves with that.
+            let hung = scene.away.and_then(|away| away.hung).filter(|_| panel == Panel::Strip);
+            sheet.show(match hung {
+                Some((device, _, strip)) => hang_on(device, &strip, sheet.size(), WHOLE, opacity, order),
+                None => lay_on(surface, room, sheet.size(), WHOLE, opacity, order),
+            })?;
         }
         Ok(())
     }
 
     /// Let the hand feel buttons.
     fn feel(&mut self, stage: &Stage, pointing: &Pointing) {
-        let hovered = self.view.over.and_then(|(panel, _)| Some((panel, stage.easel.marks(panel).hovered?)));
+        let on_corner = pointing.touch.is_some_and(|touch| touch.part == Part::Corner).then(|| (Panel::Strip, "corner".to_owned()));
+        let hovered = self.view.over.and_then(|(panel, _)| Some((panel, stage.easel.marks(panel).hovered?))).or(on_corner);
         let is_new = hovered.is_some() && hovered != self.view.hovered;
         // Pages and overlays of others are felt only when they are clicked.
         let on_other = matches!(pointing.touch.map(|t| t.part), Some(Part::Page | Part::Desktop | Part::World(_)));
@@ -406,24 +503,22 @@ impl App {
     fn place_page(&mut self, stage: &mut Stage, scene: &Scene, room: &RoomOrigins) -> Result<(), Trouble> {
         let opacity = self.state.config.dashboard.opacity * self.view.appearing;
         let page = scene.page.filter(|_| self.state.problem.is_none());
-        let on_hand = self.desktop_on_hand();
         if let Some((sheet, _)) = &mut stage.desktop {
             let bounds = self.pc.bounds(self.state.desktop.zoom);
-            // Away from the panel it is as clear as the dashboard is, also
-            // while the dashboard is closed or still appearing.
-            let out_opacity = self.state.config.dashboard.opacity;
-            let state = match self.state.desktop.view {
-                DesktopView::Panel => {
-                    page.filter(|_| self.state.page == Page::Desktop).map(|surface| lay_on(&surface, room, sheet.size(), bounds, opacity, order::PAGE))
+            let state = match scene.away {
+                // Away from the panel it is there also while the dashboard is
+                // closed or still appearing.
+                Some(away) => {
+                    let (opacity, order) = (self.state.config.dashboard.desktop.opacity, order_of(Part::Desktop, scene.near));
+                    let state = match away.hung {
+                        Some((device, desktop, _)) => hang_on(device, &desktop, sheet.size(), bounds, opacity, order),
+                        None => lay_on(&away.desktop, room, sheet.size(), bounds, opacity, order),
+                    };
+                    // Nobody is to take its last picture for the desktop.
+                    let light = if self.state.desktop.problem.is_some() { FROZEN } else { 1.0 };
+                    Some(OverlayState { color: [light, light, light, state.color[3]], ..state })
                 }
-                // Behind the dashboard, which would be covered otherwise:
-                // a detached one is where the main panel was.
-                DesktopView::Theater | DesktopView::Detached => {
-                    self.pc.out.map(|surface| lay_on(&surface, room, sheet.size(), bounds, out_opacity, order::SCREEN))
-                }
-                DesktopView::LeftHand | DesktopView::RightHand => {
-                    on_hand.map(|(device, surface)| hang_on(device, &surface, sheet.size(), bounds, out_opacity, order::PAGE))
-                }
+                None => page.filter(|_| self.state.page == Page::Desktop).map(|surface| lay_on(&surface, room, sheet.size(), bounds, opacity, order::PAGE)),
             };
             match state {
                 Some(state) => sheet.show(state)?,
@@ -457,48 +552,6 @@ impl App {
         Ok(())
     }
 
-    /// Show the beams and the cursor.
-    fn show_hands(&mut self, stage: &mut Stage, scene: &Scene, pointing: &Pointing, room: &RoomOrigins) -> Result<(), Trouble> {
-        let own = self.view.open || self.state.keyboard.is_some();
-        let eye = self.view.head.map_or(Vec3::new(0.0, 1.6, 0.0), |head| head.translation());
-        let reach = self.state.config.dashboard.laser_length;
-        let opacity = if self.view.open { self.view.appearing } else { 1.0 };
-        let (beam_style, cursor_style) = (styled::of(Element::DashBeam), styled::of(Element::DashCursor));
-        let light = if beam_style.has_accent() { linear(beam_style.accent(Color32::WHITE)) } else { light(&self.look.appearance().look) };
-        for (index, sheet) in stage.beams.iter_mut().enumerate() {
-            // In a game a beam is only seen when it points at something.
-            match pointing.beams.get(index).filter(|b| own || b.touch.is_some()) {
-                Some(hand) => {
-                    let length = hand.touch.map_or(reach, |t| t.hit.distance);
-                    let strength = opacity * beam_style.opacity() * if hand.leads { 1.0 } else { ASIDE };
-                    let color = [light[0], light[1], light[2], strength];
-                    let mut state = beam(hand.device, &hand.pose, &hand.ray, length, eye, color);
-                    // A wider beam keeps its picture's proportions across.
-                    state.width_m *= beam_style.scale();
-                    state.texel_aspect *= beam_style.scale();
-                    sheet.show(state)?;
-                }
-                None => sheet.hide()?,
-            }
-        }
-        let touch = pointing.touch.filter(|t| !self.has_own_cursor(t.part));
-        let place = touch.and_then(|t| Some(scene.places.surface(t.part)?.pose_at(t.hit.uv)));
-        match place {
-            Some(place) => {
-                let placement = place.then(&Placement::new(Vec3::Z * 0.003, Quat::IDENTITY));
-                let size = (eye.distance(placement.translation()) * CURSOR).clamp(0.006, 0.08) * cursor_style.scale();
-                let surface = Surface { placement, size: Vec2::splat(size), curvature: 0.0 };
-                let mut state = lay_on(&surface, room, stage.cursor.size(), WHOLE, opacity, order::CURSOR);
-                if cursor_style.has_accent() {
-                    let [red, green, blue] = linear(cursor_style.accent(Color32::WHITE));
-                    state.color = [red, green, blue, opacity];
-                }
-                stage.cursor.show(state)
-            }
-            None => stage.cursor.hide(),
-        }
-    }
-
     /// Clicking somewhere else closes menus, and a keyboard that wants it.
     fn click_away(&mut self, pointing: &Pointing) {
         let part = pointing.touch.map(|t| t.part);
@@ -508,29 +561,6 @@ impl App {
         let modal = matches!(&self.typing, typing::For::Program(request) if request.modal);
         if modal && pointing.pulled && part != Some(Part::Keyboard) {
             self.close_keyboard(false);
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use openvrx_brand::color::Rgb;
-    use openvrx_brand::look::DashboardColors;
-
-    use super::*;
-
-    #[test]
-    fn the_beams_have_the_accent_the_user_sees() {
-        let of = |look: Look, colors| light(&look.in_headset(colors));
-        for colors in DashboardColors::ALL {
-            assert_eq!(of(Look::default(), colors), LIGHT, "as ever with the stock colours, {colors:?}");
-            // Only the accent is another one, or only the swatches are.
-            let picked = of(Look { accent: Some(Rgb(220, 40, 40)), ..Look::default() }, colors);
-            let sun = Rgb(0xEF, 0xA3, 0x7A);
-            let themed = of(Look { swatches: Swatches { sky: sun, slate: sun, ..Swatches::COASTAL }, ..Look::default() }, colors);
-            for [red, _, blue] in [picked, themed] {
-                assert!(red > blue + 0.05, "{colors:?}: {red} {blue}");
-            }
         }
     }
 }

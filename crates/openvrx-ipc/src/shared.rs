@@ -32,7 +32,7 @@ use openvrx_core::pose::{Pose, TrackingResult};
 /// First word of a block that is completely set up ("OVRX").
 pub const MAGIC: u32 = u32::from_le_bytes(*b"OVRX");
 /// Changes whenever anything in this file changes shape.
-pub const LAYOUT_VERSION: u32 = 2;
+pub const LAYOUT_VERSION: u32 = 4;
 /// Devices in the runtime block, OpenVR's `k_unMaxTrackedDeviceCount`.
 pub const MAX_DEVICES: usize = 64;
 /// Components per device whose values are shared.
@@ -340,6 +340,11 @@ pub struct DeviceBlock {
     pub battery: AtomicU32,
     /// When the user last moved it, wore it or pressed something on it.
     pub used_ns: AtomicU64,
+    /// The components the scene application doesn't get, a bit for each
+    /// ([`component_bit`]): the dashboard uses them for a screen that stays
+    /// in the room.  To the scene application they are at rest, which its
+    /// API library sees to; everybody else reads them as they are.
+    pub taken: AtomicU64,
     /// Latest pose.
     pub pose: Seq<DevicePose>,
     /// Component values, in the order of the device's component list.
@@ -358,6 +363,15 @@ pub const IN_USE_NS: u64 = 500_000_000;
 pub const IDLE_NS: u64 = 10_000_000_000;
 /// A device is in standby once it was left alone this long.
 pub const STANDBY_NS: u64 = 15_000_000_000;
+
+/// A component's bit in [`DeviceBlock::taken`]; none for one that isn't shared.
+pub const fn component_bit(component: usize) -> u64 {
+    if component < MAX_COMPONENTS {
+        1 << component
+    } else {
+        0
+    }
+}
 
 impl DeviceBlock {
     /// OpenVR's `EDeviceActivityLevel`.
@@ -834,9 +848,9 @@ impl SessionBlock {
 }
 
 /// Largest mirror image.
-pub const MIRROR_MAX_WIDTH: usize = 1920;
+pub const MIRROR_MAX_WIDTH: usize = 2560;
 /// Largest mirror image.
-pub const MIRROR_MAX_HEIGHT: usize = 1200;
+pub const MIRROR_MAX_HEIGHT: usize = 1600;
 const MIRROR_BYTES: usize = MIRROR_MAX_WIDTH * MIRROR_MAX_HEIGHT * 4;
 const MIRROR_SLOTS: usize = 3;
 /// How long a viewer's interest lasts.
@@ -849,9 +863,30 @@ pub const MIRROR_LEFT: u32 = 1;
 /// [`MirrorRequest::view`]: the right eye.
 pub const MIRROR_RIGHT: u32 = 2;
 
-/// What the viewer of the mirror wants to see.
+/// [`MirrorRequest::flags`]: all an eye sees, in its own shape, instead of the
+/// middle of it in the viewer's.
+pub const MIRROR_WHOLE: u32 = 1;
+/// [`MirrorRequest::flags`]: straight ahead is in the middle, with as much on
+/// one side of it as on the other.
+pub const MIRROR_SYMMETRIC: u32 = 1 << 1;
+/// [`MirrorRequest::flags`]: the picture doesn't take part in every small
+/// movement of the head.
+pub const MIRROR_STEADY: u32 = 1 << 2;
+/// [`MirrorRequest::flags`]: the horizon stays level.  Only with
+/// [`MIRROR_STEADY`].
+pub const MIRROR_UPRIGHT: u32 = 1 << 3;
+/// [`MirrorRequest::flags`]: without the boundary, whatever the headset shows.
+pub const MIRROR_WITHOUT_BOUNDARY: u32 = 1 << 4;
+/// [`MirrorRequest::flags`]: without the dashboard.
+pub const MIRROR_WITHOUT_DASHBOARD: u32 = 1 << 5;
+/// [`MirrorRequest::flags`]: with [`MIRROR_BOTH`], one picture as a single eye
+/// would see it that sees as far to each side as both do together.
+pub const MIRROR_COMBINED: u32 = 1 << 6;
+
+/// What the viewer of the mirror wants to see.  All zero but for the size, it
+/// is the middle of what the headset shows, as it is.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct MirrorRequest {
     /// `MIRROR_*` view.
     pub view: u32,
@@ -861,6 +896,24 @@ pub struct MirrorRequest {
     pub height: u32,
     /// Images per second that are enough.
     pub fps: u32,
+    /// `MIRROR_*` switches.
+    pub flags: u32,
+    /// How many times as large everything is; 0 counts as 1.
+    pub zoom: f32,
+    /// The part of the picture (0 to 1) that is cut off around it, so that
+    /// there is something to steady it with.
+    pub margin: f32,
+    /// Angle in degrees by which the head can turn away before the picture
+    /// follows quickly.
+    pub dead_zone: f32,
+    /// How fast the picture follows the head within that angle: the part of the
+    /// way it makes up for, per second.
+    pub speed_inside: f32,
+    /// The same outside of it.
+    pub speed_outside: f32,
+    /// The picture is shown this much later, in milliseconds, and knows by then
+    /// where the head goes.
+    pub latency_ms: u32,
 }
 
 #[repr(C)]
@@ -975,6 +1028,15 @@ impl MirrorBlock {
 
     /// Viewer: copy the newest image unless it is number `seen`.
     pub fn read(&self, seen: u64, now_ns: u64, pixels: &mut Vec<u8>) -> Option<MirrorInfo> {
+        self.look(seen, now_ns, |_, rgba| {
+            pixels.clear();
+            pixels.extend_from_slice(rgba);
+        })
+    }
+
+    /// Viewer: look at the newest image unless it is number `seen`.  `take` gets
+    /// its rows, top row first, and has to be done within a tenth of a second.
+    pub fn look(&self, seen: u64, now_ns: u64, take: impl FnOnce(&MirrorInfo, &[u8])) -> Option<MirrorInfo> {
         for _ in 0..MIRROR_SLOTS {
             let index = self.newest.load(Ordering::Acquire) as usize % MIRROR_SLOTS;
             let slot = &self.slots[index];
@@ -994,14 +1056,10 @@ impl MirrorBlock {
             let new = info.number != 0 && info.number != seen && info.width != 0;
             if new {
                 let bytes = info.width as usize * info.height as usize * 4;
-                pixels.clear();
-                pixels.reserve(bytes);
                 // SAFETY: `bytes` is within the slot (sizes were limited
-                // above) and within the vector's reserved space.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(slot.pixels.get().cast::<u8>(), pixels.as_mut_ptr(), bytes);
-                    pixels.set_len(bytes);
-                }
+                // above), and the compositor stays away from it until
+                // `read_until_ns`.
+                take(&info, unsafe { std::slice::from_raw_parts(slot.pixels.get().cast::<u8>(), bytes) });
             }
             slot.read_until_ns.store(0, Ordering::Release);
             return new.then_some(info);
@@ -1052,15 +1110,70 @@ plain! {
     FrameTicket = 40,
     SharedLimits = 28,
     FrameStats = 40,
-    MirrorRequest = 16,
+    MirrorRequest = 44,
     ImageRef = 16,
     LayerView = 16 + 16 + 16 + 16 + 28 + 12,
     Layer = 16 + 2 * 104 + 28 + 8 + 16 + 16 + 16 + 4,
     FrameSubmission = 32 + 8 + 16 * 312,
 }
 
+/// Blocks that may live in shared memory: only atomics and [`Seq`]
+/// cells, all zero to begin with.
+///
+/// # Safety
+/// The type must be `repr(C)`, valid when all bytes are zero, and safe to
+/// access from several processes at once.
+pub unsafe trait Shareable {
+    /// The magic, layout and size words at the start.
+    fn header(&self) -> [&AtomicU32; 3];
+}
+
+// SAFETY: atomics and `Seq` cells only.
+unsafe impl Shareable for RuntimeBlock {
+    fn header(&self) -> [&AtomicU32; 3] {
+        [&self.magic, &self.layout, &self.size]
+    }
+}
+
+// SAFETY: atomics and `Seq` cells only.
+unsafe impl Shareable for SessionBlock {
+    fn header(&self) -> [&AtomicU32; 3] {
+        [&self.magic, &self.layout, &self.size]
+    }
+}
+
+// SAFETY: atomics, `Seq` cells and pixels guarded by their slot.
+unsafe impl Shareable for MirrorBlock {
+    fn header(&self) -> [&AtomicU32; 3] {
+        [&self.magic, &self.layout, &self.size]
+    }
+}
+
+/// Say in a block's header that it is set up.
+fn announce([magic, layout, size]: [&AtomicU32; 3], bytes: usize) {
+    layout.store(LAYOUT_VERSION, Ordering::Relaxed);
+    size.store(bytes as u32, Ordering::Relaxed);
+    magic.store(MAGIC, Ordering::Release);
+}
+
+/// What is under this name isn't what this program expects there.
+fn other_layout(name: &str, layout: u32, size: u32, expected: usize) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        format!(
+            "shared memory {name} has layout {layout} ({size} bytes), this program expects layout {LAYOUT_VERSION} ({expected} bytes); \
+             both must come from the same OpenVRX version"
+        ),
+    )
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod linux;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use linux::{folder, remove_left_behind, NamedEvent, SharedBlock};
 #[cfg(windows)]
-pub use mapping::{NamedEvent, SharedBlock, Shareable};
+pub use mapping::{NamedEvent, SharedBlock};
 
 #[cfg(windows)]
 mod mapping {
@@ -1079,42 +1192,10 @@ mod mapping {
         CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, EVENT_MODIFY_STATE, SYNCHRONIZATION_SYNCHRONIZE, TIMER_ALL_ACCESS,
     };
 
-    use super::{AtomicU32, MirrorBlock, RuntimeBlock, SessionBlock, LAYOUT_VERSION, MAGIC};
+    use super::{AtomicU32, Shareable, LAYOUT_VERSION, MAGIC};
 
     fn wide(text: &str) -> Vec<u16> {
         text.encode_utf16().chain([0]).collect()
-    }
-
-    /// Blocks that may live in shared memory: only atomics and [`super::Seq`]
-    /// cells, all zero to begin with.
-    ///
-    /// # Safety
-    /// The type must be `repr(C)`, valid when all bytes are zero, and safe to
-    /// access from several processes at once.
-    pub unsafe trait Shareable {
-        /// The magic, layout and size words at the start.
-        fn header(&self) -> [&AtomicU32; 3];
-    }
-
-    // SAFETY: atomics and `Seq` cells only.
-    unsafe impl Shareable for RuntimeBlock {
-        fn header(&self) -> [&AtomicU32; 3] {
-            [&self.magic, &self.layout, &self.size]
-        }
-    }
-
-    // SAFETY: atomics and `Seq` cells only.
-    unsafe impl Shareable for SessionBlock {
-        fn header(&self) -> [&AtomicU32; 3] {
-            [&self.magic, &self.layout, &self.size]
-        }
-    }
-
-    // SAFETY: atomics, `Seq` cells and pixels guarded by their slot.
-    unsafe impl Shareable for MirrorBlock {
-        fn header(&self) -> [&AtomicU32; 3] {
-            [&self.magic, &self.layout, &self.size]
-        }
     }
 
     /// A block in named shared memory.
@@ -1199,14 +1280,7 @@ mod mapping {
             };
             let [magic, layout, size] = block.header().map(|w| w.load(Ordering::Acquire));
             if magic != MAGIC || layout != LAYOUT_VERSION || size as usize != std::mem::size_of::<T>() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!(
-                        "shared memory {name} has layout {layout} ({size} bytes), this program expects layout {LAYOUT_VERSION} ({} bytes); \
-                         both must come from the same OpenVRX version",
-                        std::mem::size_of::<T>()
-                    ),
-                ));
+                return Err(super::other_layout(name, layout, size, std::mem::size_of::<T>()));
             }
             Ok(block)
         }
@@ -1231,10 +1305,7 @@ mod mapping {
 
         /// Announce that the block is set up.
         pub fn publish(&self) {
-            let [magic, layout, size] = self.header();
-            layout.store(LAYOUT_VERSION, Ordering::Relaxed);
-            size.store(std::mem::size_of::<T>() as u32, Ordering::Relaxed);
-            magic.store(MAGIC, Ordering::Release);
+            super::announce(self.header(), std::mem::size_of::<T>());
         }
 
         /// Its name.
@@ -1507,7 +1578,7 @@ mod tests {
     fn mirror_images_arrive_only_while_watched() {
         let mirror: Box<MirrorBlock> = zeroed();
         assert!(mirror.wanted(1_000).is_none());
-        let request = MirrorRequest { view: MIRROR_LEFT, width: 2, height: 1, fps: 60 };
+        let request = MirrorRequest { view: MIRROR_LEFT, width: 2, height: 1, fps: 60, ..MirrorRequest::default() };
         mirror.watch(request, 1_000_000_000);
         assert_eq!(mirror.wanted(1_100_000_000), Some(request));
         assert!(mirror.wanted(1_600_000_000).is_none(), "nobody looked for 600 ms");
@@ -1557,7 +1628,7 @@ mod tests {
         assert!(DisplayClock::default().since_vsync(5).is_none());
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[test]
     fn blocks_can_be_shared_by_name() {
         let name = format!("Local\\OpenVRX.test.{}", std::process::id());
@@ -1585,7 +1656,7 @@ mod tests {
         assert!(SharedBlock::<RuntimeBlock>::open(&name, false).is_err(), "outlived its users");
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[test]
     fn events_wake_once() {
         use std::time::Duration;

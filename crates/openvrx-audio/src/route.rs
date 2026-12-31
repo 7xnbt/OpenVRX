@@ -196,7 +196,8 @@ impl Router {
                 Ok(Some(change)) => changes.push(change),
                 Ok(None) => {}
                 Err(error) => {
-                    tracing::warn!(?flow, %error, "cannot change Windows' sound device");
+                    let which = if cfg!(windows) { "Windows'" } else { "the default" };
+                    tracing::warn!(?flow, %error, "cannot change {which} sound device");
                     first_error.get_or_insert(error);
                 }
             }

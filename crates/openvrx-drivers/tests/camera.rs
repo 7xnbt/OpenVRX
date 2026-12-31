@@ -1,5 +1,5 @@
 //! The camera of a headset whose driver has one.
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "linux"))]
 
 mod common;
 
@@ -193,14 +193,15 @@ fn the_stream_ends_before_the_driver_stops() {
     assert!(feed.latest().is_none());
 }
 
-/// Turn the camera on and wait for a picture.
+/// Turn the camera on and wait for a picture.  That is there a moment before
+/// the camera says that it runs.
 #[track_caller]
 fn picture(started: &Started, headset: &DeviceEntry, feed: &CameraFeed) -> Arc<CameraFrame> {
     feed.set_allowed(true, StreamRequest::default());
     assert!(feed.toggle());
     wait_until("a picture comes", || {
         assert!(!matches!(feed.state(), CameraState::Failed(_)), "{:?}: {}", feed.state(), started.ask(headset, "camera"));
-        feed.latest().is_some()
+        feed.latest().is_some() && matches!(feed.state(), CameraState::Streaming { .. })
     });
     feed.latest().unwrap()
 }

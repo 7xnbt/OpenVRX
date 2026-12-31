@@ -11,6 +11,7 @@ doesn't take the others with it.
 - [Tracking](#tracking)
 - [Games](#games)
 - [The dashboard](#the-dashboard)
+- [Updates](#updates)
 - [The crates](#the-crates)
 - [Tests](#tests)
 - [Files and settings](#files-and-settings)
@@ -72,6 +73,16 @@ again. Refreshes that showed an old picture, and pictures that were shown at
 another refresh than the one they were drawn for, are counted separately in the
 log, by `openvrxctl` and on the performance page.
 
+VR View on the monitor gets its picture from the compositor too, drawn from the
+same images. With **Combine eyes** both make one wide picture: an eye sees
+farther to its own side than towards the nose, so the left eye's image is shown
+whole and the right one's goes on beyond its edge. The eyes are apart, so what
+is close is in another place for each of them. How close things are along that
+edge is measured from the two images, in 32 rows and smoothed over time, and
+the right one is shifted to match. Where something close and something far meet
+in the same row, only one of them can fit exactly
+(`openvrx-compositor/src/renderer/paint/joined.rs`).
+
 ## Drivers
 
 `openvrx-drivers` loads SteamVR drivers unmodified and gives them the
@@ -96,9 +107,16 @@ games see, in four steps:
    a limit on acceleration and a brake for changes of direction.
 4. **Publication**, with the history that reprojection needs.
 
-Smoothing (a 1€ filter) exists and is off by default. It can't replace good
-measurements, and too much of it is the usual way to make good tracking feel
-late.
+Those steps are for tracking that OpenVRX works out itself. The poses of a
+driver are used exactly as it reports them, without a lock, unless the user
+chooses a filter: for all devices, for a kind of them or for one. It smooths
+only what a pose is away from where the driver's own velocity puts it, so
+a fast hand isn't late. It can also hold a resting device still, take the
+tremor out of slow moves, bridge short losses and leave out jumps
+(`openvrx-tracking::reported`). The runtime compares every pose before and
+after, and the Tracking page shows the jitter and the delay it measured. From
+the settings for all devices the headset gets the lightest filter at most: a
+delay on it moves everything one sees.
 
 A headset that tracks itself and base stations each have a room of their own.
 With a lighthouse device fixed to the headset, the runtime lines the two up
@@ -184,11 +202,54 @@ any other. Its panels are functions from a state to a picture and a list of
 wishes, so tests can click on them without a headset. Themes are shared with
 the desktop app.
 
+**The desktop without the dashboard.** A desktop away from the dashboard can be used
+while the dashboard is closed, also in a game. A ray that rests on it for a fifth of a second
+makes it ready, and the trigger selects it; the buttons under it show up then.
+The game must not notice, so the dashboard tells the runtime which buttons of
+which controller it takes (`AppRequest::TakeInputs`), and the libraries in the
+game report those as released (`openvrx-client/src/inputs.rs`). The poses go on.
+A button is taken and given back only while nobody holds it, so no press is cut
+in two. When the dashboard ends, everything goes back to the game
+(`openvrx-dashboard/src/direct.rs`, `taking.rs`,
+`openvrx-sessions/src/manager/taken.rs`).
+
 To see every page without VR:
 
 ```console
 cargo run -p openvrx-dashboard --example pictures -- <folder>
 ```
+
+## Updates
+
+Shortly after its start, and then twice a day, the app asks GitHub for the
+newest release (`openvrx-update`). The question says no more than that OpenVRX
+asks, and it can be switched off. Only a newer version that is finished and has
+an installer counts.
+
+Nothing is downloaded before the user clicks on Update. The installer goes into
+the folder `updates` and has to match the size and the SHA-256 that the release
+states; without them it isn't installed. A firmware update, a room setup and a
+pairing come to their end first; a room setup that the user has left counts for
+the ten minutes in which they can go on with it. Then the installer starts in
+its update mode. OpenVRX closes as soon as the installer has written the first
+line into its log; if that doesn't come, or the installer ends, OpenVRX stays
+open and says so.
+
+The installer is the same program. It gives the old file a second name and puts
+a copy of itself in its place in one step, so there is a whole program at that
+place all the time. The old file stays beside it until the new version has drawn
+its first pictures and said so. If it doesn't, the old one is put back and
+started, and the user reads why. If the runtime was running, it runs again with
+the new version, whatever the settings say about starting it.
+
+An installer lies among downloads, so libraries with the names of Windows' own
+may lie beside it. The program looks for the libraries it needs at its start
+only in System32 (a linker flag, see `bins/openvrx/build.rs`), and as an
+installer for all others, too. The runtime still loads drivers from their
+folders.
+
+`OPENVRX_UPDATE_ADDRESS` names another address to ask, for trying this out. Only
+addresses on the same PC are used.
 
 ## The crates
 
@@ -205,6 +266,7 @@ Only `openvrx-core` is used by all others, and it depends on none of them.
 | `openvrx-tracking` | gate, fusion, prediction, lining up two rooms, benchmarks |
 | `openvrx-lighthouse` | poses from the sweeps of base stations |
 | `openvrx-room-setup` | play area, floor, drawing and checking the boundary |
+| `openvrx-steamvr-import` | reads the play areas and controller bindings of SteamVR; never writes its files |
 | `openvrx-input` | action manifests and bindings |
 | `openvrx-audio` | the headset as Windows' sound device, mirrored sound |
 | `openvrx-compositor` | the picture in the headset |
@@ -214,6 +276,7 @@ Only `openvrx-core` is used by all others, and it depends on none of them.
 | `openvrx-openxr` | the library that OpenXR games load |
 | `openvrx-apps` | finds VR applications and starts them |
 | `openvrx-compat` | standing in for SteamVR, and stepping back |
+| `openvrx-update` | looks for a newer version, downloads it and hands over to it |
 | `openvrx-dashboard` | the dashboard in the headset |
 | `openvrx-ui` | the desktop app |
 | `openvrx-brand` | logo, themes, colors and shared widgets |
@@ -221,8 +284,12 @@ Only `openvrx-core` is used by all others, and it depends on none of them.
 | `openvrx-diagnostics` | frame timing and support reports |
 | `openvrx-sim` | headsets, controllers and base stations that aren't there |
 
-`bins/` has the programs, and `xtask/` the build of the single file
-(`cargo dist`).
+`bins/` has the programs, and `xtask/` the build of what people download
+(`cargo dist`): the single file for Windows, and packages for Linux and macOS.
+On GitHub `.github/workflows/release.yml` builds all three into a draft of a
+release. The Linux and macOS ones have the app, the runtime and simulated
+devices. The compositor's renderer, the libraries that games load and the
+dashboard are there for Windows only so far.
 
 ## Tests
 
@@ -243,7 +310,8 @@ name lists them all.
 
 ## Files and settings
 
-Everything of yours is in `%LOCALAPPDATA%\OpenVRX`:
+Everything of yours is in `%LOCALAPPDATA%\OpenVRX`, on Linux in
+`~/.local/state/openvrx` and on macOS in `~/Library/Application Support/OpenVRX`:
 
 | file | what is in it |
 |---|---|
@@ -251,6 +319,7 @@ Everything of yours is in `%LOCALAPPDATA%\OpenVRX`:
 | `ui.toml` | looks, windows |
 | `room-setup.toml` | play areas, one per tracking space, with a backup |
 | `themes\` | your themes |
+| `updates\` | when GitHub was asked last, and the installer of a newer version |
 | `logs\` | logs; they contain your PC's name and your devices' serial numbers |
 
 ### Device icons and models

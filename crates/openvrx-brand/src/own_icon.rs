@@ -150,6 +150,7 @@ places! {
     PageCamera = "page_camera", Settings, "Camera";
     PageDashboard = "page_dashboard", Settings, "Dashboard";
     PageApps = "page_apps", Settings, "Apps";
+    PageSteamVr = "page_steamvr", Settings, "SteamVR";
     PageStartup = "page_startup", Settings, "Startup / Shutdown";
     PagePersonalize = "page_personalize", Settings, "Personalize";
     PageDrivers = "page_drivers", Settings, "Drivers";

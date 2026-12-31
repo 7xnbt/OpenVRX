@@ -6,6 +6,9 @@
 //! image changes hands, and how a texture the program made itself is copied.
 //! That is what [`GraphicsDevice`] and [`SwapchainImages`] cover.
 //!
+//! On Linux the runtime shares no textures yet, so there is no
+//! [`GraphicsDevice`] for any graphics API.
+//!
 //! # A program that draws into the images (OpenXR)
 //!
 //! | OpenXR                        | here                                                       |
@@ -35,22 +38,27 @@
 //! documentation of [`d3d11::Direct3D11`], [`d3d12::Direct3D12`],
 //! [`vulkan::Vulkan`] and [`opengl::OpenGl`] says which functions touch what.
 
+#[cfg(windows)]
 mod copying;
+#[cfg(windows)]
 pub mod d3d11;
+#[cfg(windows)]
 pub mod d3d12;
+#[cfg(windows)]
 pub mod opengl;
+#[cfg(windows)]
 pub mod vulkan;
 
 use std::ffi::c_void;
-use std::os::windows::io::OwnedHandle;
 use std::sync::Arc;
 use std::time::Duration;
 
 use openvrx_core::display::PixelRect;
 use openvrx_ipc::formats::{self, FORMATS};
-use openvrx_ipc::session::{SwapchainRequest, USAGE_ALL_MIPS};
+use openvrx_ipc::session::SwapchainRequest;
 
 use crate::foveation::{EyeArea, Foveated, Zones};
+use crate::handles::Handle;
 use crate::session::Session;
 use crate::swapchain::Swapchain;
 use crate::ClientError;
@@ -121,7 +129,7 @@ pub trait GraphicsDevice: Send + Sync {
 
     /// Open the session's fence.  Needed once, before
     /// [`GraphicsDevice::signal`].
-    fn import_fence(&self, fence: OwnedHandle) -> Result<(), ClientError>;
+    fn import_fence(&self, fence: Handle) -> Result<(), ClientError>;
 
     /// Have the GPU set the fence to `value` after everything the program
     /// asked of it so far.
@@ -162,7 +170,7 @@ pub trait GraphicsDevice: Send + Sync {
     /// after [`GraphicsDevice::adapt_request`].  They are there for the
     /// program to draw into.  Whether OpenGL sees what the compositor draws
     /// into them depends on [`opengl::Sharing`].
-    fn import_images(&self, images: Vec<OwnedHandle>, request: &SwapchainRequest) -> Result<Box<dyn SwapchainImages>, ClientError>;
+    fn import_images(&self, images: Vec<Handle>, request: &SwapchainRequest) -> Result<Box<dyn SwapchainImages>, ClientError>;
 
     /// Look at a texture of the program.
     ///
@@ -251,10 +259,11 @@ impl OpenSwapchain {
 }
 
 /// What Vulkan and OpenGL have to ask for: textures whose slices they look
-/// for in the same places as Direct3D 11.  See [`USAGE_ALL_MIPS`].
+/// for in the same places as Direct3D 11.  See [`USAGE_ALL_MIPS`](openvrx_ipc::session::USAGE_ALL_MIPS).
+#[cfg(windows)]
 fn with_matching_slices(mut request: SwapchainRequest) -> SwapchainRequest {
     if request.array_size > 1 && request.mip_count > 1 {
-        request.usage |= USAGE_ALL_MIPS;
+        request.usage |= openvrx_ipc::session::USAGE_ALL_MIPS;
     }
     request
 }

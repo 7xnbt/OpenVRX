@@ -8,6 +8,7 @@
 use openvrx_ipc::session::AppKind;
 
 use crate::keyvalues::Node;
+use crate::system::NAME;
 
 /// One way to start an app.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,16 +49,17 @@ fn purpose(option: &Node) -> Purpose {
     }
 }
 
-/// True when Steam would offer this entry on a 64-bit Windows PC that has
-/// `branch` of the app installed (empty for the public one).
-fn is_offered(option: &Node, branch: &str) -> bool {
+/// True when Steam would offer this entry on a 64-bit PC with `system`
+/// (`windows` or `linux`) that has `branch` of the app installed (empty for
+/// the public one).
+fn is_offered(option: &Node, branch: &str, system: &str) -> bool {
     let Some(config) = option.get("config") else {
         return true;
     };
     // A condition that isn't there is met.
     let met = |name: &str, fits: &dyn Fn(&str) -> bool| config.text(name).is_none_or(|list| list.split([',', ' ']).any(fits));
     let ordinary = branch.is_empty() || branch.eq_ignore_ascii_case("public");
-    met("oslist", &|system| system.eq_ignore_ascii_case("windows"))
+    met("oslist", &|name| name.eq_ignore_ascii_case(system))
         && met("realm", &|realm| !realm.eq_ignore_ascii_case("steamchina"))
         && met("betakey", &|key| !key.is_empty() && if ordinary { key.eq_ignore_ascii_case("default") } else { key.eq_ignore_ascii_case(branch) })
 }
@@ -75,13 +77,13 @@ fn options(info: &Node) -> &[Node] {
     info.at(&["config", "launch"]).map_or(&[], Node::nodes)
 }
 
-/// Choose how to start an app, or say why there is no way.
+/// Choose how to start an app on `system`, or say why there is no way.
 ///
 /// The first entry for VR counts, as in Steam's own question, where it is the
 /// one that is preselected.
-pub(crate) fn choose(info: &Node, branch: &str) -> Result<LaunchOption, String> {
+pub(crate) fn choose(info: &Node, branch: &str, system: &str) -> Result<LaunchOption, String> {
     let offered: Vec<(&Node, Purpose)> =
-        options(info).iter().filter(|option| option.text("executable").is_some() && is_offered(option, branch)).map(|o| (o, purpose(o))).collect();
+        options(info).iter().filter(|o| o.text("executable").is_some() && is_offered(o, branch, system)).map(|o| (o, purpose(o))).collect();
     let of = |wanted: &[Purpose]| best(&offered, wanted);
     let common = info.get("common");
     let supports = |names: &[&str]| common.is_some_and(|common| names.iter().any(|name| common.flag(name)));
@@ -101,7 +103,7 @@ pub(crate) fn choose(info: &Node, branch: &str) -> Result<LaunchOption, String> 
         return Err(if of(&[Purpose::OtherVr]).is_some() {
             "It only works with the software of Meta's headsets, and has no mode for OpenVR or OpenXR.".into()
         } else {
-            "Steam knows no way to start it in VR on Windows.".into()
+            format!("Steam knows no way to start it in VR on {NAME}.")
         });
     };
     let overlay = match purpose {
@@ -142,7 +144,7 @@ mod tests {
     }
 
     fn start(common: &str, launch: &str) -> (String, String, AppKind) {
-        let option = choose(&info(common, launch), "").unwrap();
+        let option = choose(&info(common, launch), "", "windows").unwrap();
         (option.executable, option.arguments, option.kind)
     }
 
@@ -157,6 +159,7 @@ mod tests {
             5 { executable game.exe arguments "-vrmode openxr" type openxr config { oslist "macos,windows" } }
         "#;
         assert_eq!(start("openvrsupport 1 openxrsupport 1", launch), ("game.exe".into(), "-vrmode openvr".into(), AppKind::Scene));
+        assert_eq!(choose(&info("openvrsupport 1", launch), "", "linux").unwrap().executable, "game.sh");
     }
 
     #[test]
@@ -178,11 +181,11 @@ mod tests {
         "#;
         let app = info("openvrsupport 1", launch);
         for branch in ["", "public"] {
-            let ordinary = choose(&app, branch).unwrap();
+            let ordinary = choose(&app, branch, "windows").unwrap();
             assert_eq!((ordinary.executable.as_str(), ordinary.working_folder.as_deref()), ("new.exe", Some(r"bin\game")));
         }
-        assert_eq!(choose(&app, "preview").unwrap().executable, "beta.exe");
-        assert_eq!(choose(&app, "rc").unwrap().executable, "new.exe");
+        assert_eq!(choose(&app, "preview", "windows").unwrap().executable, "beta.exe");
+        assert_eq!(choose(&app, "rc", "windows").unwrap().executable, "new.exe");
         // Better a 32-bit one than none: the reason it doesn't run is shown then.
         assert_eq!(start("openvrsupport 1", "0 { executable old.exe type vr config { osarch 32 } }").0, "old.exe");
     }
@@ -195,7 +198,7 @@ mod tests {
 
     #[test]
     fn what_openvrx_cannot_do_is_said() {
-        let error = |common: &str, launch: &str| choose(&info(common, launch), "").unwrap_err();
+        let error = |common: &str, launch: &str| choose(&info(common, launch), "", "windows").unwrap_err();
         assert!(error("othervrsupport 1 onlyvrsupport 1", "0 { executable a.exe type othervr } 1 { executable a.exe }").contains("Meta"));
         assert!(error("openvrsupport 1", "0 { executable a.sh type vr config { oslist linux } }").contains("no way"));
         assert!(error("openvrsupport 1", "0 { type vr }").contains("no way"));

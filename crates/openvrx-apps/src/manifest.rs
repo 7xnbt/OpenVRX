@@ -15,10 +15,16 @@ use serde_json::{Map, Value};
 use crate::files::relative_to;
 use crate::json;
 use crate::steam::Registration;
+use crate::system::NAME;
 use crate::ScanProblem;
 
 /// Longest key, in bytes.  The buffers of programs have room for one more.
 pub(crate) const MAX_KEY: usize = 127;
+
+/// The property with the program for this system.
+const BINARY_PATH: &str = if cfg!(windows) { "binary_path_windows" } else { "binary_path_linux" };
+/// The property with arguments that are only for this system.
+const ARGUMENTS: &str = if cfg!(windows) { "arguments_windows" } else { "arguments_linux" };
 
 /// What a manifest says.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -119,11 +125,11 @@ impl Entry {
         let start = match property("launch_type") {
             Some("url") => Start::Url(property("url").ok_or("it has no URL")?.to_owned()),
             Some("binary") => {
-                let program = match property("binary_path_windows") {
+                let program = match property(BINARY_PATH) {
                     Some(program) => relative_to(folder, program),
                     // Whoever makes an application from it says which.
                     None if template => PathBuf::new(),
-                    None => return Err("it has no program for Windows".into()),
+                    None => return Err(format!("it has no program for {NAME}")),
                 };
                 if !template && !program.is_file() {
                     return Err(format!("its program {} is missing", program.display()));
@@ -135,10 +141,10 @@ impl Entry {
                 if !template && !working.is_dir() {
                     return Err(format!("the folder {} that it is to be started in is missing", working.display()));
                 }
-                let arguments = property("arguments_windows").or_else(|| property("arguments")).unwrap_or_default().trim().to_owned();
+                let arguments = property(ARGUMENTS).or_else(|| property("arguments")).unwrap_or_default().trim().to_owned();
                 Start::Program { program, arguments, folder: working }
             }
-            Some(other) => return Err(format!("\"{other}\" is no way to start something on Windows")),
+            Some(other) => return Err(format!("\"{other}\" is no way to start something on {NAME}")),
             None => return Err("it doesn't say how it is started".into()),
         };
         let file = |name: &str| match property(name) {
@@ -250,7 +256,10 @@ mod tests {
     use super::*;
     use crate::testing::TempFolder;
 
+    /// The manifests here are written for Windows; for Linux the two change
+    /// places.
     fn read(folder: &TempFolder, text: &str) -> Manifest {
+        let text = if cfg!(windows) { text.to_owned() } else { text.replace("_linux\"", "_other\"").replace("_windows\"", "_linux\"") };
         Manifest::read(&folder.write("app.vrmanifest", text), "de_de").unwrap()
     }
 
@@ -279,7 +288,7 @@ mod tests {
         let start = Start::Program { program: program.clone(), arguments: "--vr \"a b\"".into(), folder: folder.path().join("bin") };
         assert_eq!((&panel.start, panel.source.as_str()), (&start, "builtin"));
         assert_eq!(panel.image, folder.path().join("icon.png").to_string_lossy());
-        assert_eq!(panel.action_manifest, folder.path().join(r"input\actions.json").to_string_lossy());
+        assert_eq!(panel.action_manifest, folder.at(r"input\actions.json").to_string_lossy());
         assert_eq!((panel.overlay, panel.hidden, panel.template), (true, false, false));
         assert_eq!((&link.start, link.hidden, link.overlay), (&Start::Url("maker://run/1".into()), true, false));
         assert_eq!((link.name.as_str(), link.image.as_str()), ("Lien", "https://maker.example/icon.png"));
@@ -298,7 +307,7 @@ mod tests {
             (r#"{ "app_key": "a b", "launch_type": "binary", "binary_path_windows": "a.exe" }"#.to_owned(), "only letters"),
             (format!(r#"{{ "app_key": "{long}", "launch_type": "binary", "binary_path_windows": "a.exe" }}"#), "between 1 and 127"),
             (r#"{ "app_key": "a", "binary_path_windows": "a.exe" }"#.to_owned(), "how it is started"),
-            (r#"{ "app_key": "a", "launch_type": "binary", "binary_path_linux": "a" }"#.to_owned(), "no program for Windows"),
+            (r#"{ "app_key": "a", "launch_type": "binary", "binary_path_linux": "a" }"#.to_owned(), "no program for"),
             (r#"{ "app_key": "a", "launch_type": "binary", "binary_path_windows": "b.exe" }"#.to_owned(), "b.exe is missing"),
             (r#"{ "app_key": "a", "launch_type": "binary", "binary_path_windows": "a.exe", "working_directory": "none" }"#.to_owned(), "none"),
             (r#"{ "app_key": "a", "launch_type": "url" }"#.to_owned(), "no URL"),
@@ -355,7 +364,7 @@ mod tests {
         );
         let template = &manifest.entries[0];
         assert!(template.template);
-        let overrides = [("binary_path_windows", "player.exe"), ("arguments", "\"film 1\""), ("name", "Film 1"), ("description", "A film")];
+        let overrides = [(BINARY_PATH, "player.exe"), ("arguments", "\"film 1\""), ("name", "Film 1"), ("description", "A film")];
         let overrides = overrides.map(|(name, value)| (name.to_owned(), value.to_owned()));
         let film = template.instance(&manifest.path, "player.film1", &overrides, "de_de").unwrap();
         assert_eq!((film.key.as_str(), film.name.as_str(), film.description.as_str(), film.template), ("player.film1", "Film 1", "A film", false));

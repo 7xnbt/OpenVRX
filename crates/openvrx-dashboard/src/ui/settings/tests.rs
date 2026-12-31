@@ -9,7 +9,7 @@ use openvrx_ipc::headset_tracker::sample::{headset_tracker, headset_trackers};
 use openvrx_ipc::protocol::{NativeDriverSummary, ProviderSummary, RuntimeInfo};
 
 use super::*;
-use crate::state::{Endpoint, Sound};
+use crate::state::{DesktopView, Endpoint, Sound};
 
 /// The main panel in an egui of its own.
 struct Panel {
@@ -101,22 +101,17 @@ fn the_stock_surroundings_are_one_of_the_choices() {
 
 #[test]
 fn colors_are_offered_only_where_they_can_be_seen() {
-    let backgrounds = ["aurorasky.png", "beach.png"].map(|name| Background {
-        name: name.into(),
-        title: name.into(),
-        picture: name.into(),
-        thumbnail: None,
-    });
     let stock = EnvironmentConfig::default();
-    assert_eq!((colors_seen(&stock, &backgrounds), colors_seen(&stock, &[])), (0, 3));
-    let own = EnvironmentConfig { panorama: Some("hall.jpg".into()), ..stock.clone() };
-    assert_eq!(colors_seen(&own, &[]), 0);
-    assert_eq!(colors_seen(&EnvironmentConfig { enabled: false, ..own }, &backgrounds), 1);
+    let plain = EnvironmentConfig { background: String::new(), ..stock.clone() };
+    assert_eq!((colors_seen(&stock), colors_seen(&plain)), (0, 3));
+    let own = EnvironmentConfig { panorama: Some("hall.jpg".into()), ..plain };
+    assert_eq!(colors_seen(&own), 0);
+    assert_eq!(colors_seen(&EnvironmentConfig { enabled: false, ..own }), 1);
 
     // The same on the panel; without a name there is no background.
     let mut panel = Panel::new();
     let mut state = at(Section::Surroundings);
-    state.config.environment.steamvr_background = String::new();
+    state.config.environment.background = String::new();
     let config = changed(&state, panel.click(&state, "grid"));
     assert!(!config.environment.floor_grid);
     let config = changed(&state, panel.click(&state, "time:1"));
@@ -126,6 +121,43 @@ fn colors_are_offered_only_where_they_can_be_seen() {
     assert!(actions.is_empty());
     let places = crate::ui::marks(&panel.ctx, ViewportId::ROOT).places;
     assert!(!places.contains_key("grid") && !places.contains_key("background:0"));
+}
+
+#[test]
+fn every_background_can_be_chosen_in_the_headset() {
+    let mut panel = Panel::new();
+    let mut state = at(Section::Surroundings);
+    state.config.environment.panorama = Some("hall.jpg".into());
+    for (index, name) in openvrx_config::headset::BACKGROUNDS.into_iter().chain([""]).enumerate() {
+        let config = changed(&state, panel.click(&state, &format!("background:{index}")));
+        assert_eq!((config.environment.background.as_str(), config.environment.panorama), (name, None));
+    }
+}
+
+#[test]
+fn the_picture_around_gets_a_size_in_the_headset() {
+    let mut panel = Panel::new();
+    let mut state = at(Section::Surroundings);
+    let shown = |panel: &mut Panel, state: &State, name: &str| {
+        panel.find(state, "brightness");
+        crate::ui::marks(&panel.ctx, ViewportId::ROOT).places.contains_key(name)
+    };
+    assert!(!shown(&mut panel, &state, "scaled-size"), "it is endlessly far away until somebody wants a size");
+    state.config = changed(&state, panel.click(&state, "scaled"));
+    assert!(state.config.environment.dome.enabled);
+    assert!(panel.click(&state, "scaled-reset").is_empty(), "there is nothing to take back");
+    let stock = state.config.environment.dome;
+    state.config = changed(&state, panel.click(&state, "scaled-size+"));
+    state.config = changed(&state, panel.click(&state, "scaled-camera-"));
+    let dome = state.config.environment.dome;
+    assert_eq!((dome.size, dome.camera_height), (stock.size + 1.0, 1.55));
+    state.config = changed(&state, panel.click(&state, "scaled-reset"));
+    assert_eq!(state.config.environment.dome, stock, "which stays on");
+    // Plain colours have no size.
+    state.config.environment.background = String::new();
+    assert!(!shown(&mut panel, &state, "scaled"));
+    state.config.environment.panorama = Some("hall.jpg".into());
+    assert!(!changed(&state, panel.click(&state, "scaled")).environment.dome.enabled);
 }
 
 #[test]
@@ -216,7 +248,7 @@ fn tracking_is_there_only_with_the_advanced_settings() {
     assert!(places.contains_key("section:8"), "the section after it is gone too");
     // Asked for anyway, another section is shown.
     panel.frame(&at(Section::Tracking), Vec::new());
-    assert!(!crate::ui::marks(&panel.ctx, ViewportId::ROOT).places.contains_key("tracking-drivers"));
+    assert!(!crate::ui::marks(&panel.ctx, ViewportId::ROOT).places.contains_key("tracking-filter:0"));
     let shown = State { advanced: true, ..at(Section::Video) };
     panel.frame(&shown, Vec::new());
     assert!(crate::ui::marks(&panel.ctx, ViewportId::ROOT).places.contains_key("section:7"));
@@ -238,14 +270,26 @@ fn camera_and_tracking_change() {
     assert!(changed(&chosen, panel.click(&chosen, "camera-walls-")).camera.room_distance < distance);
     assert_eq!(changed(&chosen, panel.click(&chosen, "camera-room:0")).camera.room_distance, 0.0);
     let state = State { advanced: true, ..at(Section::Tracking) };
-    let config = changed(&state, panel.click(&state, "tracking-drivers"));
-    assert!(config.tracking.driver_devices);
-    // The filters' own settings are there once they are on.
+    let config = changed(&state, panel.click(&state, "tracking-filter:2"));
+    assert_eq!(config.tracking.filters.all.preset, openvrx_tracking::filters::FilterPreset::Balanced);
+}
+
+#[test]
+fn a_single_device_gets_a_filter_and_gives_it_back() {
+    use openvrx_tracking::filters::{FilterKind, FilterPreset};
+    let mut panel = Panel::new();
+    let device = |id: u32, role, serial: &str| crate::state::Device { id, role, model: "Tracker".into(), serial: serial.into(), ..crate::sample::devices()[0].clone() };
+    let devices = vec![device(0, crate::state::Role::Headset, "LHR-00000000"), device(3, crate::state::Role::Tracker, "LHR-00000003")];
+    let state = State { advanced: true, devices, ..at(Section::Tracking) };
+    // After all devices and the three kinds of them.
+    assert!(panel.click(&state, "tracking-of:5").is_empty(), "choosing it changes nothing yet");
+    let config = changed(&state, panel.click(&state, "tracking-filter:3"));
+    let filters = &config.tracking.filters;
+    assert_eq!(filters.effective(FilterKind::Trackers, "LHR-00000003").settings.preset, FilterPreset::Strong);
+    assert_eq!((filters.devices["LHR-00000003"].name.as_str(), filters.all.preset), ("Tracker", FilterPreset::Off));
     let state = State { config, ..state };
-    let config = changed(&state, panel.click(&state, "tracking-prediction+"));
-    assert!(config.tracking.driver_lookahead_secs > 0.0);
-    let config = changed(&state, panel.click(&state, "tracking-measurement+"));
-    assert!(config.tracking.measurement_variance > state.config.tracking.measurement_variance);
+    let config = changed(&state, panel.click(&state, "tracking-common"));
+    assert_eq!(config, RuntimeConfig::default());
 }
 
 /// The tracking section with one of the sample's headset trackers.
@@ -306,9 +350,9 @@ fn every_state_of_the_headset_tracker_is_told_in_words_that_fit() {
         }
     }
     let mut state = tracker("no-device");
-    assert!(texts(&state, "tracking-drivers").iter().any(|text| text == openvrx_ipc::headset_tracker::WHAT_TO_CONNECT));
+    assert!(texts(&state, "tracking-filter:0").iter().any(|text| text == openvrx_ipc::headset_tracker::WHAT_TO_CONNECT));
     state.headset_tracker = Some(Err("This runtime is too old.".into()));
-    assert!(texts(&state, "tracking-drivers").iter().any(|text| text == "This runtime is too old."));
+    assert!(texts(&state, "tracking-filter:0").iter().any(|text| text == "This runtime is too old."));
 }
 
 #[test]
@@ -316,7 +360,7 @@ fn only_what_can_be_done_with_the_headset_tracker_is_offered() {
     let offered = |name: &str| {
         let state = tracker(name);
         let mut panel = Panel::new();
-        panel.find(&state, "tracking-drivers");
+        panel.find(&state, "tracking-filter:0");
         let mut names: Vec<String> = Vec::new();
         for _ in 0..12 {
             let wheel = Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(0.0, 80.0), modifiers: Modifiers::NONE };
@@ -618,5 +662,83 @@ fn controllers_are_turned_off_only_where_their_drivers_can() {
     let marks = crate::ui::marks(&panel.ctx, ViewportId::ROOT);
     for absent in ["turn-off:0", "turn-off:4", "turn-off:5"] {
         assert!(!marks.places.contains_key(absent), "no {absent}: a headset, a device that is off, a base station");
+    }
+}
+
+#[test]
+fn the_pointer_and_the_desktop_away_from_the_dashboard_can_be_set() {
+    let mut panel = Panel::new();
+    let state = at(Section::Dashboard);
+    let mut click = |name: &str| {
+        let config = changed(&state, panel.click(&state, name));
+        assert!(config.validate().is_ok(), "{name}");
+        // What is saved is what is read again.
+        let again: openvrx_config::RuntimeConfig = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
+        assert_eq!(again.dashboard, config.dashboard, "{name}");
+        config.dashboard.desktop
+    };
+    let stock = openvrx_config::DesktopConfig::default();
+    assert_eq!(click("steadiness:3").steadiness, openvrx_config::Steadiness::High);
+    assert_eq!(click("steadiness:0").steadiness, openvrx_config::Steadiness::Off);
+    assert!(click("scroll-speed+").scroll_speed > stock.scroll_speed);
+    assert!(click("scroll-reversed").scroll_reversed);
+    assert!(click("screen-opacity-").opacity < stock.opacity);
+    assert!(!click("screen-stays").stays);
+    assert!(!click("screen-usable").usable_in_games);
+    assert!(click("detached-width+").detached.width > stock.detached.width);
+    assert!(click("detached-curvature-").detached.curvature < stock.detached.curvature);
+    assert!(click("detached-follow").detached.follow);
+    assert!(click("theater-distance+").theater.distance > stock.theater.distance);
+    assert!(click("theater-width+").theater.width > stock.theater.width);
+    assert!(click("theater-curvature+").theater.curvature > stock.theater.curvature);
+    assert!(click("hand-width+").hand.width > stock.hand.width);
+    assert!(click("hand-lean-").hand.lean < stock.hand.lean);
+}
+
+#[test]
+fn a_detached_desktop_is_brought_back_from_the_dashboard_too() {
+    let asked = |state: &State| Panel::new().click(state, "detached-bring");
+    let mut state = at(Section::Dashboard);
+    state.desktop.monitors = vec![crate::state::Monitor { device: "1".into(), area: [0, 0, 1920, 1080], primary: true }];
+    let mut panel = Panel::new();
+    let there = |panel: &mut Panel, state: &State| {
+        (0..3).for_each(|_| _ = panel.frame(state, Vec::new()));
+        crate::ui::marks(&panel.ctx, ViewportId::ROOT).places.contains_key("detached-bring")
+    };
+    // In the settings, and on the page that is there while it is out.
+    state.desktop.view = DesktopView::Detached;
+    assert!(matches!(asked(&state)[..], [Action::BringDesktop]));
+    state.page = Page::Desktop;
+    assert!(matches!(asked(&state)[..], [Action::BringDesktop]));
+    assert!(there(&mut panel, &state));
+    state.desktop.view = DesktopView::Theater;
+    assert!(!there(&mut panel, &state), "the theater is brought by its own button");
+}
+
+#[test]
+fn the_dashboard_says_where_things_are_imported_from_steamvr() {
+    let on_room = "boundary is imported on the PC";
+    // The room page has other words while there is no play area yet.
+    for (page, words, wizard) in [
+        (Page::Settings(Section::SteamVr), "boundary and bindings are imported on the PC", None),
+        (Page::Room, on_room, None),
+        (Page::Room, on_room, Some(openvrx_room_setup::Wizard::new(&openvrx_room_setup::RoomSetup::default()))),
+    ] {
+        let panel = Panel::new();
+        let mut state = State { page, ..crate::sample::state(&panel.ctx) };
+        state.room.wizard = wizard;
+        let (mut told, over) = (false, pos2(PANEL.x - 200.0, PANEL.y / 2.0));
+        for time in 0..60 {
+            let wheel = Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(0.0, -120.0), modifiers: Modifiers::NONE };
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_max(Pos2::ZERO, PANEL.to_pos2())),
+                time: Some(2.0 + f64::from(time) * 0.1),
+                events: vec![Event::PointerMoved(over), wheel],
+                ..Default::default()
+            };
+            let output = panel.ctx.run(input, |ctx| crate::ui::panel(ctx, &state, &mut Vec::new()));
+            told |= output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains(words) && !t.galley.elided));
+        }
+        assert!(told, "{page:?}");
     }
 }

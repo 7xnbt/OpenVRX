@@ -13,6 +13,7 @@ use openvrx_core::Pose;
 use crate::camera::{self, Camera, Learned};
 use crate::display::{dirty, Screen};
 use crate::driver::{Driver, Run, Shared};
+use crate::filters::DeviceFilter;
 use crate::gaps;
 use crate::openvr::driver_side::{call, CameraVtable, CAMERA};
 use crate::openvr::numbers::{class, container, init_error_text};
@@ -48,6 +49,8 @@ pub(crate) struct DriverDevice {
     pub class: DeviceClass,
     /// What it shows pictures with, if it does.
     pub screen: Screen,
+    /// What the user's tracking filter does to its poses, if it has one.
+    filter: Arc<DeviceFilter>,
     /// Its camera, while it is active and has one.
     camera: Mutex<Option<Camera>>,
     /// Only changed while `early` is locked.
@@ -70,8 +73,8 @@ impl DriverDevice {
     }
 
     /// A pose from the driver, on whatever thread it likes.  It's used as the
-    /// driver reported it, unless the user turned on OpenVRX's tracking
-    /// filters for drivers' devices (see [`crate::filters`]).
+    /// driver reported it, unless the user chose one of OpenVRX's tracking
+    /// filters for the device (see [`crate::filters`]).
     pub fn pose(&self, shared: &Shared, driver: &Driver, run: &Run, pose: &DriverPose) {
         let (now, bus) = (run.context.now(), run.context.events());
         let connected = pose.device_is_connected != 0;
@@ -92,8 +95,8 @@ impl DriverDevice {
             return;
         }
         let pose = shared.bridge.apply(shared, self.id, pose, now);
-        // Dropped as an outlier: the device stays where it was.
-        let Some(pose) = shared.filters.apply(self.id, self.class, pose, now) else { return };
+        // Dropped as a jump: the device stays where it was.
+        let Some(pose) = self.filter.apply(pose, now) else { return };
         if state == ACTIVE {
             if self.class == DeviceClass::HeadMountedDisplay {
                 // The pictures of its camera belong where the head was.
@@ -210,6 +213,7 @@ pub(crate) fn add(shared: &Shared, driver: &Driver, serial: &str, number: i32, o
             index,
             class,
             screen: Screen::default(),
+            filter: shared.filters.add(id, class, serial),
             camera: Mutex::new(None),
             state: AtomicU8::new(WAITING),
             early: Mutex::new(None),

@@ -13,6 +13,9 @@ use super::{runtime_required, two_columns, PageCtx};
 
 type Scan = Arc<Mutex<Option<Result<Vec<AudioDevice>, String>>>>;
 
+/// The setting that is about the devices of before OpenVRX.
+pub(super) const GIVE_BACK: &str = if cfg!(windows) { "Give Windows its devices back" } else { "Give the desktop its devices back" };
+
 /// Audio page state.
 #[derive(Default)]
 pub struct State {
@@ -60,8 +63,15 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
         ui,
         icons::INFO,
         Tone::Info,
-        "While a headset is connected, OpenVRX makes the chosen devices Windows' default speakers and microphone, so that games \
-            use them. Automatic uses the devices the headset's driver names. A default you pick in Windows meanwhile is left alone.",
+        if cfg!(windows) {
+            "While a headset is connected, OpenVRX makes the chosen devices Windows' default speakers and microphone, so that games \
+            use them. Automatic uses the devices the headset's driver names. A default you pick in Windows meanwhile is left alone."
+        } else if crate::platform::PREVIEW {
+            "OpenVRX doesn't switch the default speakers and microphone on macOS. The settings here are kept, but nothing uses them."
+        } else {
+            "While a headset is connected, OpenVRX makes the chosen devices the default speakers and microphone, so that games \
+            use them. Automatic uses the devices the headset's driver names. A default you pick in the desktop's settings meanwhile is left alone."
+        },
     );
     ui.add_space(14.0);
 
@@ -91,7 +101,7 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
                 );
                 widgets::setting_row(
                     ui,
-                    "Give Windows its devices back",
+                    GIVE_BACK,
                     "When OpenVRX ends or the headset goes, unless you changed them meanwhile.",
                     |ui| {
                         widgets::toggle(ui, &mut config.audio.restore_on_exit);

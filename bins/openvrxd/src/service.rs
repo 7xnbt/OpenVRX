@@ -75,8 +75,8 @@ impl Service for Daemon {
         self.room.draw(line, floor, wrong, by, Instant::now())
     }
 
-    async fn set_up_room(&self, by: SetupPlace, under_way: bool, take_over: bool) -> Result<(), String> {
-        self.room.set_up(by, under_way, take_over, Instant::now());
+    async fn set_up_room(&self, by: SetupPlace, under_way: bool, take_over: bool, left: bool) -> Result<(), String> {
+        self.room.set_up(by, under_way, take_over, left, Instant::now());
         Ok(())
     }
 

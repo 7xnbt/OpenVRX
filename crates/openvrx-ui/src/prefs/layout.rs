@@ -119,15 +119,24 @@ impl StatusLayout {
 }
 
 /// What else is painted with the status window's background.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Surfaces {
-    /// The menus.
+    /// The status window's menus and hints.  It was off by default once, under
+    /// the name `menus`.  Files and themes from then say so although nobody
+    /// chose it, so that name isn't read any more.
+    #[serde(rename = "menus_like_window")]
     pub menus: bool,
     /// Notifications.
     pub notifications: bool,
     /// The list of categories in Settings.
     pub sidebar: bool,
+}
+
+impl Default for Surfaces {
+    fn default() -> Self {
+        Surfaces { menus: true, notifications: false, sidebar: false }
+    }
 }
 
 #[cfg(test)]

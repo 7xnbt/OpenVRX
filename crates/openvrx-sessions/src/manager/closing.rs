@@ -29,6 +29,11 @@
 //! ([`SessionManager::closing_by_user`]), and may have its process ended when
 //! it has had its time ([`SessionManager::end_by_user`]).
 //!
+//! On Linux nobody knows the windows of other programs, so their process is
+//! asked to end instead (`SIGTERM`), which most do at once and without a
+//! question to the user.  One that has left VR may have something to ask, so it
+//! isn't even asked to end unless it is known to be a game.
+//!
 //! Only programs that draw the world are closed, never overlays and tools.
 //! The new game's own family is left alone, since a launcher may be a VR
 //! program too.  That a game started the runtime, and the runtime the next
@@ -49,8 +54,7 @@ use openvrx_ipc::switching::{self, ClosingStep};
 use super::sessions::{go_on, stop, Session};
 use super::{Answer, Inner, SessionManager};
 use crate::lock;
-use crate::process::{program_of, Families, RunningProcess, WindowNumber};
-
+use crate::process::{program_of, Families, RunningProcess, WindowNumber, STEAM, SYSTEM, WINDOWS_ARE_UNKNOWN};
 
 /// How long a game may take to close.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,7 +156,7 @@ pub(super) struct Leaving {
     /// When it was asked to quit, or was to go before it could be asked.
     asked: Instant,
     /// The windows it had then, and later those that were asked to close:
-    /// any other one is a question.  `None` if Windows doesn't tell.
+    /// any other one is a question.  `None` if the system doesn't tell.
     windows: Option<BTreeSet<WindowNumber>>,
     /// Since when it has no session.
     out_of_vr: Option<Instant>,
@@ -189,8 +193,11 @@ fn questions(before: &BTreeSet<WindowNumber>, now: &BTreeSet<WindowNumber>) -> B
     now.difference(before).filter(|window| !others || window.belongs_to_another()).copied().collect()
 }
 
-/// The windows of a program; `None` if Windows doesn't tell.
+/// The windows of a program; `None` if the system doesn't tell.
 fn windows_of(process: &RunningProcess, name: &str) -> Option<BTreeSet<WindowNumber>> {
+    if WINDOWS_ARE_UNKNOWN {
+        return None;
+    }
     process.windows().inspect_err(|error| tracing::warn!(app = name, %error, "its windows can't be looked at")).ok()
 }
 
@@ -258,7 +265,7 @@ fn judge(old: &Candidate, new: &Newcomer, families: Option<&Families>, own: &[u3
         return Verdict::Spare;
     }
     let program = process.program();
-    if program.as_deref().and_then(Path::file_name).is_some_and(|name| name.eq_ignore_ascii_case("steam.exe")) {
+    if program.as_deref().and_then(Path::file_name).is_some_and(|name| name.eq_ignore_ascii_case(STEAM)) {
         return Verdict::Spare;
     }
     if same_application((&old.key, program.as_deref()), (&new.key, new.program.as_deref())) {
@@ -397,7 +404,7 @@ impl SessionManager {
                 tracing::warn!(
                     app = candidate.name,
                     pid = candidate.pid,
-                    "Windows doesn't let OpenVRX look at this program, so it is only asked to quit when the next one uses VR"
+                    "{SYSTEM} doesn't let OpenVRX look at this program, so it is only asked to quit when the next one uses VR"
                 );
                 continue;
             };
@@ -443,7 +450,7 @@ impl SessionManager {
         };
         process.end().map_err(|error| {
             tracing::warn!(app = name, pid, %error, "the user wants it ended, but its process can't be");
-            format!("Windows doesn't let OpenVRX end {name} ({error}). Close it on the PC.")
+            format!("{SYSTEM} doesn't let OpenVRX end {name} ({error}). Close it on the PC.")
         })?;
         tracing::warn!(app = name, pid, "it didn't quit, so the user had its process ended");
         Ok(())
@@ -617,6 +624,9 @@ impl SessionManager {
     /// those with which it asks the user something.  The first time it asks,
     /// all of them have time.
     fn close_windows(&self, process: &RunningProcess, name: &str, room_for: &str) {
+        if WINDOWS_ARE_UNKNOWN {
+            return self.ask_to_end(process, name);
+        }
         let windows = windows_of(process, name);
         let asked = self.with_closing(process.pid(), |leaving, closing| {
             let questions = leaving.windows.as_ref().zip(windows.as_ref()).map(|(before, now)| questions(before, now)).unwrap_or_default();
@@ -637,6 +647,22 @@ impl SessionManager {
                 tracing::info!(app = name, pid = process.pid(), windows, "it hasn't closed, so its windows are asked to");
             }
             Err(error) => tracing::warn!(app = name, pid = process.pid(), %error, "its windows can't be asked to close"),
+        }
+    }
+
+    /// The same where a program has no windows that anybody knows of: its
+    /// process is asked to end, unless the user may lose something with it.
+    fn ask_to_end(&self, process: &RunningProcess, name: &str) {
+        let left_vr = self.with_closing(process.pid(), |leaving, _| (leaving.key.clone(), leaving.out_of_vr.is_some() && !leaving.starting));
+        // Somebody may have taken it back meanwhile.
+        let Some((key, left_vr)) = left_vr else { return };
+        if left_vr && !self.host.is_game(&key) {
+            tracing::info!(app = name, pid = process.pid(), "it has left VR and may have something to ask, so it isn't asked to end");
+            return;
+        }
+        match process.close_windows(&BTreeSet::new()) {
+            Ok(_) => tracing::info!(app = name, pid = process.pid(), "it hasn't closed, so it is asked to end"),
+            Err(error) => tracing::warn!(app = name, pid = process.pid(), %error, "it can't be asked to end"),
         }
     }
 
@@ -661,7 +687,7 @@ impl SessionManager {
         let windows = windows_of(process, name).unwrap_or_default();
         let Some(key) = self.with_closing(process.pid(), |leaving, _| leaving.key.clone()) else { return false };
         // It may ask in the window it always had.
-        let may_ask = !self.host.is_game(&key) && windows.iter().any(WindowNumber::reacts);
+        let may_ask = !self.host.is_game(&key) && (WINDOWS_ARE_UNKNOWN || windows.iter().any(WindowNumber::reacts));
         let next = self.with_closing(process.pid(), |leaving, closing| {
             let asks = leaving.windows.as_ref().is_some_and(|known| !windows.is_subset(known));
             if asks && !std::mem::replace(&mut closing.has_asked, true) {
@@ -697,7 +723,7 @@ impl SessionManager {
             Err(error) => {
                 tracing::warn!(app = name, pid = process.pid(), %error, "its process can't be ended");
                 self.give_up(process.pid());
-                (format!("{name} didn't close, and Windows doesn't let OpenVRX end it ({error}). Close it on the PC."), true)
+                (format!("{name} didn't close, and {SYSTEM} doesn't let OpenVRX end it ({error}). Close it on the PC."), true)
             }
         };
         self.tell_user(NotificationLevel::Warning, text, needs_the_user);
@@ -759,12 +785,12 @@ mod tests {
         fn same(old: (&str, &str), new: (&str, &str)) -> bool {
             same_application((old.0, Some(Path::new(old.1))), (new.0, Some(Path::new(new.1))))
         }
-        assert!(same(("steam.app.1", r"C:\Games\One\one.exe"), ("one.exe", r"c:\games\ONE\One.exe")));
+        assert!(same(("steam.app.1", "C:/Games/One/one.exe"), ("one.exe", "c:/games/ONE/One.exe")));
         // A launcher passes the key it was given on to the game.
-        assert!(same(("steam.app.1", r"C:\Games\One\launcher.exe"), ("steam.app.1", r"C:\Games\One\bin\one.exe")));
+        assert!(same(("steam.app.1", "C:/Games/One/launcher.exe"), ("steam.app.1", "C:/Games/One/bin/one.exe")));
         // Two copies of a game in different folders, which nobody gave a key.
-        assert!(!same(("one.exe", r"C:\Games\One\one.exe"), ("one.exe", r"D:\Old One\One.exe")));
-        assert!(!same(("steam.app.1", r"C:\Games\One\one.exe"), ("steam.app.2", r"C:\Games\Two\two.exe")));
+        assert!(!same(("one.exe", "C:/Games/One/one.exe"), ("one.exe", "D:/Old One/One.exe")));
+        assert!(!same(("steam.app.1", "C:/Games/One/one.exe"), ("steam.app.2", "C:/Games/Two/two.exe")));
     }
 
     #[test]

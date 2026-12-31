@@ -1,8 +1,6 @@
 //! The user's distance between the eyes in place of the headset's.
 //!
-//! This works like the IPD Override driver for SteamVR, which patches
-//! vrserver so that the headset driver's calls pass through it.  OpenVRX is
-//! the host itself, so it needs no patches:
+//! The headset's driver doesn't have to know about it:
 //!
 //! * `Prop_UserIpdMeters_Float` of the headset: what its driver writes is
 //!   kept here, and while the override is on, the override goes into the

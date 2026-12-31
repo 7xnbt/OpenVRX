@@ -11,6 +11,8 @@ mod colors;
 mod env;
 mod gpu;
 mod panorama;
+#[cfg(all(test, windows))]
+mod pictures;
 mod shaders;
 
 use std::collections::{HashMap, VecDeque};
@@ -18,8 +20,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use eframe::glow::{self, HasContext};
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 use openvrx_assets::{AssetLibrary, Slot};
+use openvrx_room_setup::RoomSetup;
 
 pub use self::colors::SceneColors;
 use self::gpu::{as_bytes, GpuModel, Program, ATTR_COLOR, ATTR_NORMAL, ATTR_POS, ATTR_UV};
@@ -49,8 +52,12 @@ pub struct Scene {
     pub time: f32,
     pub env: EnvironmentPrefs,
     pub colors: SceneColors,
-    /// Play area outline on the floor (world XZ), clockwise or not.
+    /// Play area outline on the floor (world XZ), clockwise or not.  Only the
+    /// first [`MOST_CORNERS`] are drawn.
     pub area: Vec<[f32; 2]>,
+    /// Where the surroundings stand and what they face, on the floor: the
+    /// middle of the play area and its front, as in the headset.
+    pub origin: Mat4,
     pub objects: Vec<SceneObject>,
     /// How strongly the devices reflect the light that falls on them, as in
     /// the headset.
@@ -110,6 +117,8 @@ impl MissingModels {
 }
 
 const STATS_LEN: usize = 240;
+/// As many corners of the play area as the floor's shader takes.
+const MOST_CORNERS: usize = 32;
 
 enum ModelEntry {
     Ready(GpuModel),
@@ -219,6 +228,8 @@ impl Renderer {
                 "u_ground_haze",
                 "u_panorama",
                 "u_use_panorama",
+                "u_dome",
+                "u_dome_eye",
                 "u_brightness",
             ],
         )?;
@@ -244,6 +255,7 @@ impl Renderer {
                 "u_grid_spacing",
                 "u_area",
                 "u_plain",
+                "u_picture",
                 "u_poly",
                 "u_poly_n",
                 "u_blobs",
@@ -390,21 +402,24 @@ impl Renderer {
 
         let vp = scene.proj * scene.view;
         let plain = !scene.env.enabled;
-        self.panorama.update(gl, scene.env.picture().as_deref().filter(|_| !plain));
+        self.panorama.update(gl, scene.env.picture().as_ref().filter(|_| !plain));
         let panorama = self.panorama.shown();
         let c = &scene.colors;
         {
             let gpu = self.gpu.as_ref().expect("initialized above");
-            // Sky.
+            // Sky, as it is seen in the space of its origin.
             gl.depth_mask(false);
             gl.use_program(Some(gpu.sky.program));
-            gl.uniform_matrix_4_f32_slice(gpu.sky.u("u_inv_vp"), false, &vp.inverse().to_cols_array());
+            gl.uniform_matrix_4_f32_slice(gpu.sky.u("u_inv_vp"), false, &(vp * scene.origin).inverse().to_cols_array());
             gl.uniform_3_f32_slice(gpu.sky.u("u_zenith"), &c.zenith);
             gl.uniform_3_f32_slice(gpu.sky.u("u_horizon"), &c.horizon);
             gl.uniform_3_f32_slice(gpu.sky.u("u_ground_haze"), &c.ground_haze);
             gl.uniform_1_f32(gpu.sky.u("u_brightness"), c.brightness);
             gl.uniform_1_i32(gpu.sky.u("u_use_panorama"), panorama.is_some() as i32);
             gl.uniform_1_i32(gpu.sky.u("u_panorama"), 0);
+            let dome = scene.env.dome.dome().map_or([0.0; 2], |dome| [dome.radius, dome.camera_height]);
+            gl.uniform_2_f32_slice(gpu.sky.u("u_dome"), &dome);
+            gl.uniform_3_f32_slice(gpu.sky.u("u_dome_eye"), &scene.origin.inverse().transform_point3(scene.eye).to_array());
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, panorama);
             gl.bind_vertex_array(Some(gpu.sky_vao));
@@ -433,9 +448,10 @@ impl Renderer {
             gl.uniform_1_f32(g.u("u_grid_spacing"), if plain { 1.0 } else { scene.env.grid_spacing });
             gl.uniform_1_i32(g.u("u_area"), scene.env.play_area as i32);
             gl.uniform_1_i32(g.u("u_plain"), plain as i32);
-            let mut poly: Vec<f32> = scene.area.iter().take(32).flat_map(|p| [p[0], p[1]]).collect();
+            gl.uniform_1_i32(g.u("u_picture"), panorama.is_some() as i32);
+            let mut poly: Vec<f32> = scene.area.iter().take(MOST_CORNERS).flat_map(|p| [p[0], p[1]]).collect();
             let poly_n = (poly.len() / 2) as i32;
-            poly.resize(64, 0.0);
+            poly.resize(2 * MOST_CORNERS, 0.0);
             gl.uniform_2_f32_slice(g.u("u_poly"), &poly);
             gl.uniform_1_i32(g.u("u_poly_n"), poly_n);
             let mut blobs: Vec<f32> = Vec::new();
@@ -453,7 +469,12 @@ impl Renderer {
             gl.uniform_3_f32_slice(g.u("u_blobs"), &blobs);
             gl.uniform_1_i32(g.u("u_blob_n"), blob_n);
             gl.bind_vertex_array(Some(gpu.floor_vao));
+            if panorama.is_some() {
+                gl.enable(glow::BLEND);
+                gl.blend_func_separate(glow::ONE, glow::ONE_MINUS_SRC_ALPHA, glow::ZERO, glow::ONE);
+            }
             gl.draw_elements(glow::TRIANGLES, gpu.floor_count, glow::UNSIGNED_INT, 0);
+            gl.disable(glow::BLEND);
             draw_calls += 1;
         }
 
@@ -602,20 +623,90 @@ pub fn fallback_for(dev: &openvrx_core::DeviceSnapshot) -> &'static str {
     openvrx_assets::generic::generic_model(crate::devicon::kind_of(dev)).unwrap_or("")
 }
 
-/// The play-area outline of a room setup in world XZ.
-pub fn play_area(room: &openvrx_room_setup::RoomSetup) -> Vec<[f32; 2]> {
-    if room.chaperone.len() >= 3 {
-        return room.chaperone.iter().map(|p| [p.x, p.y]).collect();
+/// The play-area outline of a room setup in world XZ, for [`Scene::area`].
+pub fn play_area(room: &RoomSetup) -> Vec<[f32; 2]> {
+    let corners = if room.chaperone.len() >= 3 { thinned(room.chaperone.clone()) } else { room.play_area_corners().to_vec() };
+    corners.iter().map(Vec2::to_array).collect()
+}
+
+/// An outline without the corners that matter least, so that all of it can be
+/// drawn: again and again the one goes that makes the smallest triangle with
+/// its neighbors.
+fn thinned(mut corners: Vec<Vec2>) -> Vec<Vec2> {
+    let matters = |corners: &[Vec2], at: usize| {
+        let [before, after] = [at + corners.len() - 1, at + 1].map(|at| corners[at % corners.len()]);
+        (corners[at] - before).perp_dot(after - before).abs()
+    };
+    let mut sizes: Vec<f32> = (0..corners.len()).map(|at| matters(&corners, at)).collect();
+    while corners.len() > MOST_CORNERS {
+        let least = (1..sizes.len()).fold(0, |least, at| if sizes[at] < sizes[least] { at } else { least });
+        corners.remove(least);
+        sizes.remove(least);
+        for beside in [least + corners.len() - 1, least].map(|at| at % corners.len()) {
+            sizes[beside] = matters(&corners, beside);
+        }
     }
-    let (hx, hz) = (room.play_area_size.x * 0.5, room.play_area_size.y * 0.5);
-    let (s, c) = room.play_area_yaw.sin_cos();
-    let center = room.play_area_center;
-    [[-hx, -hz], [hx, -hz], [hx, hz], [-hx, hz]].iter().map(|p| [center.x + p[0] * c - p[1] * s, center.z + p[0] * s + p[1] * c]).collect()
+    corners
+}
+
+/// Where the surroundings stand in a room, for [`Scene::origin`].  The floor of
+/// the 3D view is at 0, wherever the room's is.
+pub fn origin(room: &RoomSetup) -> Mat4 {
+    let (middle, turned) = room.standing_origin();
+    Mat4::from_rotation_translation(turned, Vec3::new(middle.x, 0.0, middle.z))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::MissingModels;
+    use super::*;
+
+    #[test]
+    fn a_play_area_without_walls_is_turned_as_the_room_is() {
+        let room = RoomSetup {
+            play_area_center: Vec3::new(1.0, 0.0, -2.0),
+            play_area_size: Vec2::new(2.0, 3.0),
+            play_area_yaw: 0.5,
+            floor_height: Some(0.0),
+            ..RoomSetup::default()
+        };
+        assert_eq!(play_area(&room), room.play_area_corners().map(|corner| corner.to_array()));
+        // The front is the middle of the side between its first two corners.
+        let front = origin(&room).transform_point3(Vec3::new(0.0, 0.0, -1.5));
+        let side = room.play_area_corners();
+        assert!(Vec2::new(front.x, front.z).distance((side[0] + side[1]) / 2.0) < 1e-5, "{front}");
+    }
+
+    #[test]
+    fn the_surroundings_go_along_with_the_standing_origin_and_not_with_the_walls() {
+        let walls = [(-2.0, -2.0), (2.0, -2.0), (2.0, 2.0), (-2.0, 2.0)].map(Vec2::from).to_vec();
+        let mut room = RoomSetup { chaperone: walls.clone(), play_area_size: Vec2::splat(4.0), floor_height: Some(0.3), ..RoomSetup::default() };
+        assert_eq!(origin(&room), Mat4::IDENTITY, "on the floor of the view");
+        room.move_standing_origin(Vec3::new(1.0, 1.7, 0.0), std::f32::consts::FRAC_PI_2);
+        assert_eq!(play_area(&room), walls.iter().map(Vec2::to_array).collect::<Vec<_>>());
+        let ahead = origin(&room).transform_point3(Vec3::NEG_Z);
+        assert!(ahead.distance(Vec3::ZERO) < 1e-5, "a metre to the left of the new middle: {ahead}");
+    }
+
+    #[test]
+    fn an_outline_with_many_corners_is_drawn_all_around_with_fewer() {
+        // A room of 4 x 4 m without its upper right quarter, with a corner
+        // every few centimetres, as other programs may keep it.
+        let sharp = [(-2.0, -2.0), (0.0, -2.0), (0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (-2.0, 2.0)].map(Vec2::from);
+        let along = |(from, to): (&Vec2, &Vec2)| (0..170).map(|n| from.lerp(*to, n as f32 / 170.0)).collect::<Vec<_>>();
+        let chaperone: Vec<Vec2> = sharp.iter().zip(sharp.iter().cycle().skip(1)).flat_map(along).collect();
+        assert_eq!(chaperone.len(), 1020);
+        let area = play_area(&RoomSetup { chaperone, ..RoomSetup::default() });
+        assert_eq!(area.len(), MOST_CORNERS);
+        for corner in sharp {
+            assert!(area.iter().any(|at| Vec2::from(*at).distance(corner) < 1e-4), "{corner} is gone");
+        }
+        // A round one stays round, and one that fits stays as it is.
+        let round = |n: usize| (0..n).map(|i| Vec2::from_angle(i as f32 / n as f32 * std::f32::consts::TAU) * 2.0).collect::<Vec<_>>();
+        let thin = thinned(round(1000));
+        let gaps = thin.iter().zip(thin.iter().cycle().skip(1)).map(|(a, b)| a.distance(*b));
+        assert!(thin.len() == MOST_CORNERS && gaps.fold(0.0, f32::max) < 0.8, "{thin:?}");
+        assert_eq!(thinned(round(MOST_CORNERS)), round(MOST_CORNERS));
+    }
 
     #[test]
     fn missing_models_are_named_with_what_is_shown_instead() {

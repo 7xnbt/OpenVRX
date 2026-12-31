@@ -8,10 +8,11 @@
 //! [`crate::skin`]), the title and which devices have an icon (see
 //! [`crate::prefs::StatusLayout`]).
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use egui::text::LayoutJob;
-use egui::{pos2, vec2, Align2, Color32, Id, Pos2, Rect, Response, Sense, Ui, Vec2, ViewportCommand, WidgetInfo, WidgetType};
+use egui::{pos2, vec2, Align2, Color32, Galley, Id, Pos2, Rect, Response, Sense, Stroke, Ui, Vec2, ViewportCommand, WidgetInfo, WidgetType};
 use openvrx_brand::logo::sequence;
 use openvrx_brand::theme::{font, palette, with_alpha, Palette, Tone};
 use openvrx_brand::elements::{Element, Weight};
@@ -19,12 +20,13 @@ use openvrx_brand::{icons, metrics, motion, styled, widgets};
 use openvrx_config::RuntimeConfig;
 use openvrx_core::device::DeviceClass;
 use openvrx_core::DeviceSnapshot;
+use openvrx_update::Version;
 
-use self::paint::{logo_pose, paint_device, paint_title, title_ends, Arranged, BUTTON_STEP, MIN_W};
+use self::paint::{logo_pose, paint_device, paint_title, title_ends, title_right, Arranged, BUTTON_STEP, MIN_W};
 use crate::app::{AppAction, Page, RuntimeView};
 use crate::devicon::{self, DeviceIcons, IconTexture};
 use crate::live::headset_troubles;
-use crate::menu::{MenuKind, Menus};
+use crate::menu::{self, MenuKind, Menus};
 use crate::model::{display_name, tracking_status, Model};
 use crate::prefs::Prefs;
 use crate::skin::{BackgroundCache, GearSpin, Ink};
@@ -32,6 +34,8 @@ use crate::windows::WindowKind;
 
 mod graph;
 mod paint;
+#[cfg(test)]
+mod title_tests;
 
 pub use self::paint::{margin, Preview};
 
@@ -43,8 +47,12 @@ const MENU_GAP: f32 = 8.0;
 /// Per-window state of the status window.
 pub struct StatusWindow {
     background: BackgroundCache,
+    /// Behind the hints, which look like the window.
+    hints: BackgroundCache,
     boot_at: Option<f64>,
     requested_size: Option<Vec2>,
+    /// A version of OpenVRX that is newer than this one.
+    newer: Option<Version>,
     /// The panel and the icon of each device in the last frame, inside the
     /// window.
     panel: Rect,
@@ -82,8 +90,10 @@ impl Default for StatusWindow {
     fn default() -> Self {
         StatusWindow {
             background: BackgroundCache::default(),
+            hints: BackgroundCache::default(),
             boot_at: None,
             requested_size: None,
+            newer: None,
             panel: Rect::from_min_size(Pos2::ZERO, vec2(MIN_W, 150.0)),
             icons: Vec::new(),
         }
@@ -94,6 +104,16 @@ impl StatusWindow {
     /// Skip the start-up animation.
     pub fn skip_boot(&mut self) {
         self.boot_at = Some(f64::NEG_INFINITY);
+    }
+
+    /// Say that there is a newer version, or that there is none.
+    pub fn set_newer(&mut self, version: Option<Version>) {
+        self.newer = version;
+    }
+
+    #[cfg(test)]
+    pub fn newer(&self) -> Option<Version> {
+        self.newer
     }
 
     /// Why the background picture isn't shown, if it can't be.
@@ -151,7 +171,7 @@ impl StatusWindow {
             }
 
             self.title_bar(ui, sc, at(layout.title), ink, boot_at);
-            message_area(ui, sc, at(layout.message), ink, &palette());
+            message_area(ui, sc, at(layout.message), ink, &palette(), &mut self.hints);
             for ((dev, icon), (_, rect)) in arranged.devices.iter().zip(&arranged.icons).zip(&self.icons) {
                 self.device(ui, sc, dev, icon.as_ref(), *rect, ink);
             }
@@ -166,9 +186,13 @@ impl StatusWindow {
     fn title_bar(&mut self, ui: &mut Ui, sc: &mut StatusCtx<'_>, row: Rect, ink: Ink, boot_at: f64) {
         let ctx = ui.ctx().clone();
         let (first, last) = title_ends(row);
-        let menu = title_button(ui, first, "Menu", icons::LIST, 16.0, ink.text, sc.menus.is_open(MenuKind::Main), with_alpha(ink.text, 0.12));
+        let (anchor, prefs, now, hints) = (self.menu_anchor(&ctx, MenuKind::Main), sc.prefs, sc.now, &mut self.hints);
+        let mut button = |ui: &mut Ui, center, name, glyph, size, color, pressed, hover_fill| {
+            menu::hint(title_button(ui, center, name, glyph, size, color, pressed, hover_fill), prefs, hints, now, name)
+        };
+        let menu = button(ui, first, "Menu", icons::LIST, 16.0, ink.text, sc.menus.is_open(MenuKind::Main), with_alpha(ink.text, 0.12));
         if menu.clicked() {
-            sc.menus.toggle(MenuKind::Main, self.menu_anchor(&ctx, MenuKind::Main), sc.now);
+            sc.menus.toggle(MenuKind::Main, anchor, sc.now);
         }
 
         let spin = sc.prefs.skin.logo.spin;
@@ -181,15 +205,24 @@ impl StatusWindow {
         }
         // Say it where the devices are: nothing here is real.
         let note = (sc.model.simulated() && sc.model.connected()).then_some("Simulated");
-        paint_title(ui, row, sc.prefs, ink, note, &pose, opacity, sc.now);
+        let word = self.newer.map(|version| (version, outdated_text(ui)));
+        let begin = paint_title(ui, row, sc.prefs, ink, note, word.as_ref().map(|(_, text)| text.size().x), &pose, opacity, sc.now);
 
-        let close = title_button(ui, last, "Exit OpenVRX", icons::X, 14.0, ink.dim, false, palette().bad);
-        let minimize = title_button(ui, last - vec2(BUTTON_STEP, 0.0), "Minimize", icons::MINUS, 14.0, ink.dim, false, with_alpha(ink.text, 0.12));
+        let close = button(ui, last, "Exit OpenVRX", icons::X, 14.0, ink.dim, false, palette().bad);
+        let minimize = button(ui, last - vec2(BUTTON_STEP, 0.0), "Minimize", icons::MINUS, 14.0, ink.dim, false, with_alpha(ink.text, 0.12));
         if close.clicked() {
             sc.actions.push(AppAction::Exit);
         }
         if minimize.clicked() {
             ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+        }
+        if let Some((version, text)) = word {
+            let response = outdated(ui, begin, text, title_right(last), ink);
+            let clicked = response.clicked();
+            menu::hint(response, prefs, hints, now, &format!("OpenVRX {version} is available"));
+            if clicked {
+                sc.actions.push(AppAction::Navigate(Page::About));
+            }
         }
     }
 
@@ -217,6 +250,30 @@ impl StatusWindow {
             sc.actions.push(AppAction::ShowDevice(id));
         }
     }
+}
+
+/// The word that says there is a newer version.  It is as large as the title,
+/// but not so large that it needs the room of the buttons.
+fn outdated_text(ui: &Ui) -> Arc<Galley> {
+    let size = styled::of(Element::StatusTitle).text_size(12.0).min(16.0);
+    ui.fonts(|f| f.layout_no_wrap("Outdated".to_owned(), font::regular(size), Color32::PLACEHOLDER))
+}
+
+/// Draw the word behind the title, from `begin` on its baseline.  Nothing of
+/// it is right of `right`, where the window buttons are.
+fn outdated(ui: &mut Ui, begin: Pos2, text: Arc<Galley>, right: f32, ink: Ink) -> Response {
+    let rect = Rect::from_min_size(pos2(begin.x, begin.y - widgets::baseline(&text)), text.size());
+    let hit = rect.expand2(vec2(4.0, 4.0));
+    // A drag that begins here would move the window otherwise.
+    let response = ui.interact(hit.with_max_x(hit.right().min(right)), Id::new("status-outdated"), Sense::click_and_drag());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Outdated"));
+    let color = ink.readable(palette().warn);
+    if response.hovered() || response.has_focus() {
+        let y = (begin.y + 2.0).round() + 0.5;
+        ui.painter().hline(rect.x_range(), y, Stroke::new(1.0, color));
+    }
+    ui.painter().galley(rect.min, text, color);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// When the logo has moved so far that it should be drawn again.  `t` is its
@@ -247,7 +304,7 @@ fn title_button(ui: &mut Ui, center: Pos2, name: &str, glyph: &str, size: f32, c
         }
     }
     ui.painter().text(center, Align2::CENTER_CENTER, glyph, font::icon(size), color);
-    response.on_hover_text(name)
+    response
 }
 
 // ---------------------------------------------------------------------------
@@ -278,9 +335,9 @@ fn message(view: RuntimeView, model: &Model, config: Option<&RuntimeConfig>, fai
         }
         RuntimeView::Running => {}
     }
-    // A headset that is plugged in but not in use.  While hardware is
-    // simulated that is how it should be.
-    let trouble = || headset_troubles(model, config).into_iter().find(|t| t.tone != Tone::Info);
+    // What is wrong with a headset, first of all with the one in use.  While
+    // hardware is simulated, those that are plugged in are left alone.
+    let trouble = || headset_troubles(model, config).into_iter().filter(|t| t.tone != Tone::Info).min_by_key(|t| !t.in_use);
     let Some(hmd) = model.devices.iter().find(|d| d.descriptor.class == DeviceClass::HeadMountedDisplay) else {
         if let Some(trouble) = trouble() {
             return Message::new(trouble.tone, trouble.name, trouble.text);
@@ -294,11 +351,14 @@ fn message(view: RuntimeView, model: &Model, config: Option<&RuntimeConfig>, fai
             Message::new(Tone::Warn, "Headset not found", "")
         };
     };
+    // Why it gets no picture says more than that it isn't tracked, which often
+    // has the same cause.  What is wrong with another one says less.
+    let tracked = tracking_status(hmd).1 == Tone::Ok;
+    if let Some(trouble) = trouble().filter(|t| hmd.connected && t.tone != Tone::Neutral && (t.in_use || tracked)) {
+        return Message::new(trouble.tone, trouble.name, trouble.text);
+    }
     match tracking_status(hmd) {
         (_, Tone::Ok) => {
-            if let Some(trouble) = trouble() {
-                return Message::new(trouble.tone, trouble.name, trouble.text);
-            }
             let scene = model.live.scene()?;
             Message::new(Tone::Neutral, scene.name.clone(), "Running")
         }
@@ -324,7 +384,7 @@ fn boot_clock(elapsed: f32, splash: &styled::Styled) -> f32 {
     }
 }
 
-fn message_area(ui: &mut Ui, sc: &mut StatusCtx<'_>, area: Rect, ink: Ink, p: &Palette) {
+fn message_area(ui: &mut Ui, sc: &mut StatusCtx<'_>, area: Rect, ink: Ink, p: &Palette, hints: &mut BackgroundCache) {
     let mut right = area.right();
     // The first line's center, where SteamVR has it.
     let first_line = area.top() + font::grown(14.0);
@@ -373,7 +433,7 @@ fn message_area(ui: &mut Ui, sc: &mut StatusCtx<'_>, area: Rect, ink: Ink, p: &P
     }
     if cut {
         let whole = format!("{}\n{}", message.title, message.detail);
-        response.on_hover_text(whole.trim_end());
+        menu::hint(response, sc.prefs, hints, sc.now, whole.trim_end());
     }
 }
 
@@ -391,7 +451,8 @@ fn more_about(message: &Message, view: RuntimeView, failure: Option<&str>) -> Op
 mod tests {
     use super::*;
     use openvrx_core::hardware::{DriverMatch, HardwareItem, HardwareKind, HardwareReport, PanelState};
-    use openvrx_core::pose::Pose;
+    use openvrx_core::pose::{Pose, TrackingResult};
+    use openvrx_ipc::status::CompositorStatus;
 
     fn headset(tracking: bool) -> Model {
         let mut device = crate::model::test_device(0, DeviceClass::HeadMountedDisplay);
@@ -438,22 +499,88 @@ mod tests {
     }
 
     #[test]
-    fn a_headset_that_is_plugged_in_but_unusable_says_why() {
-        let item = HardwareItem {
-            key: "key".into(),
-            name: "HTC Vive".into(),
-            vendor: "HTC".into(),
+    fn why_the_headset_gets_no_picture_is_said_also_while_it_isnt_tracked() {
+        for result in [TrackingResult::Uninitialized, TrackingResult::Lost, TrackingResult::Valid] {
+            let mut model = headset(false);
+            model.devices[0].pose.result = result;
+            model.live.compositor = Some(CompositorStatus { problem: Some("Its cable is out.".into()), ..CompositorStatus::default() });
+            let message = said(RuntimeView::Running, &model, None).unwrap();
+            assert_eq!((message.tone, message.detail.as_str()), (Tone::Warn, "Its cable is out."), "{result:?}");
+            let more = more_about(&message, RuntimeView::Running, None);
+            assert!(matches!(more, Some(AppAction::Navigate(Page::Devices))), "{result:?}");
+            model.devices[0].connected = false;
+            assert_eq!(said(RuntimeView::Running, &model, None).unwrap().title, "Headset disconnected");
+        }
+    }
+
+    #[test]
+    fn a_headset_that_has_just_come_is_no_trouble() {
+        let mut model = headset(false);
+        model.devices[0].pose.result = TrackingResult::Uninitialized;
+        // What draws was asked just before.
+        let problem = Some("No headset is connected.".into());
+        let earlier = CompositorStatus { adapter: "A graphics card".into(), problem, ..CompositorStatus::default() };
+        model.live.compositor = Some(earlier.clone());
+        let message = said(RuntimeView::Running, &model, None).unwrap();
+        assert_eq!((message.tone, message.title.as_str(), message.detail.as_str()), (Tone::Neutral, "Searching…", ""));
+        // It has heard of it since, or doesn't run at all.
+        for now in [CompositorStatus { render_size: [1080, 1200], ..earlier.clone() }, CompositorStatus { adapter: String::new(), ..earlier }] {
+            model.live.compositor = Some(now);
+            assert_eq!(said(RuntimeView::Running, &model, None).unwrap().tone, Tone::Warn);
+        }
+    }
+
+    /// Headsets on USB whose displays aren't connected.
+    fn plugged_in(headsets: &[(&str, DriverMatch)]) -> HardwareReport {
+        let item = |(name, driver): &(&str, DriverMatch)| HardwareItem {
+            key: (*name).into(),
+            name: (*name).into(),
+            vendor: String::new(),
             kind: HardwareKind::Headset,
             serial: None,
             usb: Vec::new(),
             panel: PanelState::Missing,
             display: None,
-            driver: DriverMatch::Missing { name: "lighthouse".into(), get: "Install SteamVR.".into() },
+            driver: driver.clone(),
         };
+        HardwareReport { items: headsets.iter().map(item).collect(), generation: 1 }
+    }
+
+    #[test]
+    fn a_headset_that_is_plugged_in_but_unusable_says_why() {
+        let driver = DriverMatch::Missing { name: "lighthouse".into(), get: "Install SteamVR.".into() };
         let mut model = Model::default();
-        model.live.hardware = Some(Ok(HardwareReport { items: vec![item], generation: 1 }));
+        model.live.hardware = Some(Ok(plugged_in(&[("HTC Vive", driver)])));
         let message = said(RuntimeView::Running, &model, None).unwrap();
         assert_eq!((message.title.as_str(), message.tone), ("HTC Vive", Tone::Warn));
         assert!(message.detail.contains("Install SteamVR."), "{}", message.detail);
+    }
+
+    #[test]
+    fn a_second_headset_that_is_unusable_doesnt_hide_how_the_one_in_use_is() {
+        let second = ("A second one", DriverMatch::Missing { name: "example".into(), get: "Install it.".into() });
+        let vive = ("HTC Vive", DriverMatch::Installed { name: "lighthouse".into(), path: String::new() });
+        let (both, only_the_second) = (plugged_in(&[second.clone(), vive]), plugged_in(&[second]));
+        let shown = CompositorStatus { presenting: true, ..CompositorStatus::default() };
+        let not_shown = CompositorStatus { problem: Some("Its cable is out.".into()), ..CompositorStatus::default() };
+        let nothing_yet = CompositorStatus::default();
+        for (hardware, compositor, tracking, title, detail) in [
+            (&both, &shown, TrackingResult::Lost, "Searching…", "The headset lost tracking."),
+            (&both, &shown, TrackingResult::OutOfRange, "Headset", "Tracking: out of range"),
+            (&both, &shown, TrackingResult::Valid, "A second one", "Its driver, example, isn't installed. Install it."),
+            (&both, &not_shown, TrackingResult::Lost, "HTC Vive", "Its display isn't connected."),
+            (&both, &not_shown, TrackingResult::Valid, "HTC Vive", "Its display isn't connected."),
+            (&only_the_second, &not_shown, TrackingResult::Lost, "HeadMountedDisplay", "Its cable is out."),
+            (&only_the_second, &not_shown, TrackingResult::Valid, "HeadMountedDisplay", "Its cable is out."),
+            (&only_the_second, &nothing_yet, TrackingResult::Uninitialized, "Searching…", ""),
+        ] {
+            let mut model = headset(true);
+            model.devices[0].descriptor.provider = "lighthouse".into();
+            model.devices[0].pose.result = tracking;
+            model.live.hardware = Some(Ok(hardware.clone()));
+            model.live.compositor = Some(compositor.clone());
+            let message = said(RuntimeView::Running, &model, None).unwrap();
+            assert!(message.title == title && message.detail.starts_with(detail), "{message:?} while it is {tracking:?} and {compositor:?}");
+        }
     }
 }

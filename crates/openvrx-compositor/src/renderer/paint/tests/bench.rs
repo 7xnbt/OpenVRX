@@ -33,7 +33,7 @@ pub const MIDDLE: f32 = SIDE as f32 / 2.0;
 pub struct Pixels {
     /// Width and height.
     pub size: [u32; 2],
-    data: Vec<[u8; 4]>,
+    pub data: Vec<[u8; 4]>,
 }
 
 impl Pixels {

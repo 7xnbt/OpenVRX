@@ -14,12 +14,12 @@ use crate::launch::{self, Order};
 use crate::manifest::{check_key, Manifest, Start};
 use crate::store::{take_out, Content, OwnProgram, Store};
 use crate::view::{name_of, new_key, Record, Sources, View};
-use crate::{recall, steam, steamvr, win, AppError, Launched, RuntimeFiles, ScanProblem};
+use crate::{recall, steam, steamvr, system, AppError, Launched, RuntimeFiles, ScanProblem};
 
 /// Where something is.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Place {
-    /// Where Windows or the program it belongs to says.
+    /// Where the system or the program it belongs to says.
     #[default]
     Find,
     /// Here.
@@ -94,7 +94,7 @@ impl AppLibrary {
         let store = Store::open(options.data.clone(), &mut problems);
         problems.iter().for_each(|problem| tracing::warn!("{problem}"));
         Self {
-            language: win::language(),
+            language: system::language(),
             sources: Mutex::default(),
             store: Mutex::new(store),
             view: Mutex::default(),
@@ -140,12 +140,12 @@ impl AppLibrary {
     /// Look for applications again, and say what couldn't be read.  The list
     /// stays as it was until this is done.
     pub fn refresh(&self) -> Vec<ScanProblem> {
-        let _others_first = win::StandBack::now();
+        let _others_first = system::StandBack::now();
         let mut problems = std::mem::take(&mut *lock(&self.found_at_start));
         let mut sources = lock(&self.sources);
         let own_paths = lock(&self.store).content().manifest_paths.clone();
         let steam = self.options.steam.resolve(steam::find);
-        let paths = self.options.openvr_paths.resolve(|| Some(win::local_app_data()?.join("openvr").join("openvrpaths.vrpath")));
+        let paths = self.options.openvr_paths.resolve(system::usual_openvr_path_file);
         let steamvr = steamvr::config_folder(paths.as_deref(), steam.as_deref());
 
         let steamvr_paths = steamvr.as_deref().map(|folder| steamvr::manifests(folder, &mut problems)).unwrap_or_default();
@@ -426,7 +426,7 @@ impl AppLibrary {
     }
 
     /// Whether an application could be started now, for somebody who gives
-    /// something up for it.  Windows may still refuse.
+    /// something up for it.  The system may still refuse.
     pub fn check(&self, key: &str, runtime: &RuntimeFiles) -> Result<(), AppError> {
         self.with_order(&self.view(), key, "", |order| launch::check(&order, runtime)).map(|_| ())
     }
@@ -493,12 +493,23 @@ impl AppLibrary {
         if let Some(reason) = &application.problem {
             return Err(AppError::CannotStart { name: name(), reason: reason.clone() });
         }
+        let mut steam = application.steam_id.zip(record.install.as_deref());
+        let mut own_arguments = own_arguments.as_str();
+        if launch::STEAM_STARTS_ITS_GAMES {
+            // Steam knows how it starts an app, and nothing about other
+            // programs that lie in the app's folder.
+            let is_the_app = application.source == ApplicationSource::Steam && application.program.as_deref() == Some(program.as_path());
+            steam = steam.filter(|_| is_the_app);
+            if steam.is_some() {
+                own_arguments = "";
+            }
+        }
         let order = Order {
             key,
             program: &program,
-            arguments: [own_arguments.as_str(), arguments.trim()].iter().filter(|part| !part.is_empty()).copied().collect::<Vec<_>>().join(" "),
+            arguments: [own_arguments, arguments.trim()].iter().filter(|part| !part.is_empty()).copied().collect::<Vec<_>>().join(" "),
             folder: &folder,
-            steam: application.steam_id.zip(record.install.as_deref()),
+            steam,
             apis: &application.apis,
         };
         let done = act(order).map_err(|reason| AppError::CannotStart { name: name(), reason })?;
@@ -536,5 +547,7 @@ fn starts_along(content: &Content, record: &Record) -> bool {
     record.template.is_none() && record.keys().any(|key| content.auto_launch.contains(key))
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests;
+#[cfg(all(test, target_os = "linux"))]
+mod tests_linux;

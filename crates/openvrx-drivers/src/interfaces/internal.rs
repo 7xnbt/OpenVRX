@@ -15,11 +15,10 @@ use std::hint::black_box;
 use std::sync::atomic::AtomicU64;
 use std::sync::OnceLock;
 
-use windows_sys::Win32::System::Performance::QueryPerformanceCounter;
-
 use super::{serve, Call};
 use crate::openvr::host_side::This;
 use crate::sync::lock;
+use crate::system;
 
 /// How many functions SteamVR 2.19.7 has in it.
 const SLOTS: usize = 81;
@@ -50,7 +49,8 @@ const OBJECT: usize = 31;
 /// Returns nothing.  It gives the object back.
 const NOTHING: usize = 32;
 /// Returns the moment all times are counted from, as a value of the
-/// performance counter.
+/// performance counter.  Nobody has seen yet which clock a driver for Linux
+/// takes it for; the monotonic one is the likely one.
 const CLOCK_ZERO: usize = 34;
 /// `(bit, set, default) -> bool`: whether a bit of a set of capabilities is
 /// on; the default when nobody said anything about that set.
@@ -61,6 +61,10 @@ const SET_CAPABILITIES: usize = 51;
 /// `(*out, set) -> *out`: a set of capabilities.  It is returned the way a
 /// structure is, by writing it where the caller says and answering with that
 /// place, which the caller reads at once: 0 there would take it down.
+///
+/// On Linux a structure of 8 bytes comes back in a register, so there it is
+/// `(set) -> mask`.  That follows from the rules for C++; no driver for Linux
+/// has been seen calling it yet.
 const CAPABILITIES: usize = 52;
 
 unsafe extern "system" fn slot<const SLOT: usize>(this: This, first: usize, second: usize, third: usize) -> usize {
@@ -96,23 +100,31 @@ fn answer(call: &Call, slot: usize, arguments: [usize; 3]) -> usize {
             tracing::debug!(driver = call.driver.name(), set, mask = format_args!("{mask:#x}"), "a driver says what can be done");
             usize::from(std::mem::replace(&mut masks[place], mask) != mask)
         }
-        CAPABILITIES => {
-            let (out, set) = (arguments[0] as *mut u64, arguments[1] as u32 as i32);
-            if out.is_null() {
-                call.complain(|| "it asks for capabilities without a place for them".into());
-                return 0;
-            }
-            let masks = *lock(&call.shared.capabilities);
-            // SAFETY: the caller's place for the answer.
-            unsafe { out.write_unaligned(mask(&masks, set)) };
-            out as usize
-        }
+        CAPABILITIES => capabilities(call, arguments),
         _ => {
             let function = format!("{} function {slot}", call.function);
             call.driver.complain(&function, || "it's answered with 0, because nobody knows what it's for".into());
             0
         }
     }
+}
+
+#[cfg(windows)]
+fn capabilities(call: &Call, arguments: [usize; 3]) -> usize {
+    let (out, set) = (arguments[0] as *mut u64, arguments[1] as u32 as i32);
+    if out.is_null() {
+        call.complain(|| "it asks for capabilities without a place for them".into());
+        return 0;
+    }
+    let masks = *lock(&call.shared.capabilities);
+    // SAFETY: the caller's place for the answer.
+    unsafe { out.write_unaligned(mask(&masks, set)) };
+    out as usize
+}
+
+#[cfg(not(windows))]
+fn capabilities(call: &Call, arguments: [usize; 3]) -> usize {
+    mask(&lock(&call.shared.capabilities), arguments[0] as u32 as i32) as usize
 }
 
 /// One of the sets of capabilities.  Four are said by somebody; 4 to 6 are
@@ -138,16 +150,11 @@ fn capability(masks: &[u64; 4], bit: u32, set: i32, default: bool) -> bool {
     }
 }
 
-/// The performance counter when somebody first asked.
+/// The clock drivers use, when somebody first asked: the performance counter
+/// on Windows, the nanoseconds of the monotonic clock on Linux.
 fn clock_zero() -> usize {
     static ZERO: OnceLock<i64> = OnceLock::new();
-    *ZERO.get_or_init(|| {
-        let mut now = 0;
-        // SAFETY: it's a place for the value.  The call can't fail on any
-        // Windows that OpenVRX runs on.
-        unsafe { QueryPerformanceCounter(&mut now) };
-        now
-    }) as usize
+    *ZERO.get_or_init(system::clock_ticks) as usize
 }
 
 #[cfg(test)]

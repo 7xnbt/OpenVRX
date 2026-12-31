@@ -32,10 +32,14 @@
 //! for it, [`make_default`] makes OpenVRX the runtime of programs that are
 //! started in any other way, and [`restore_default`] takes that back.
 //!
+//! On Linux most VR games are programs for Windows that Steam runs through
+//! Proton, so Steam has to start them, and they find OpenVRX only while it is
+//! the default runtime.  Programs for Linux are started like on Windows.
+//!
 //! Steam, SteamVR and other programs' files are only ever read.  What is in
 //! them is taken for data: something broken costs one entry, and is reported.
 
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "linux", target_os = "macos"))]
 
 mod application;
 mod defaults;
@@ -46,6 +50,8 @@ mod json;
 mod keyvalues;
 mod launch;
 mod library;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod linux;
 mod manifest;
 mod recall;
 mod steam;
@@ -55,7 +61,14 @@ mod store;
 mod testing;
 mod together;
 mod view;
+#[cfg(windows)]
 mod win;
+
+/// What is different on each system, under the same names.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use linux as system;
+#[cfg(windows)]
+use win as system;
 
 use std::fmt;
 use std::path::{Path, PathBuf};

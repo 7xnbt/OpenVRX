@@ -42,7 +42,7 @@ pub fn take_over(ctx: &mut PageCtx<'_>) {
 }
 
 /// Give it up, or close it when it is done.
-fn stop(ctx: &mut PageCtx<'_>) {
+pub fn stop(ctx: &mut PageCtx<'_>) {
     let state = &mut ctx.state.room;
     (state.wizard, state.floor, state.floor_problem, state.countdown) = (None, None, None, None);
     trace::stop(ctx);
@@ -214,6 +214,9 @@ fn footer(ui: &mut Ui, ctx: &mut PageCtx<'_>, seen: &Seen, room: &RoomSetup) {
                     stop(ctx);
                 }
             }
+        }
+        if stage == Stage::Welcome {
+            super::import_button(ui, ctx);
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let next = |text| Btn::primary(text).min_width(120.0);

@@ -21,6 +21,8 @@
 //! ```
 
 pub mod client;
+#[cfg(target_os = "linux")]
+pub mod descriptors;
 pub mod events;
 pub mod formats;
 pub mod console;

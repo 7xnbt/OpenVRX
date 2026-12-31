@@ -27,6 +27,7 @@ use openvrx_ipc::tools::{HeadsetTrackerStatus, ToolRequest};
 use openvrx_room_setup::{Here, Lying, Method, RoomSetup, Seen, SetupPlace, SpaceKind, Warning, Wizard};
 use serde::{Deserialize, Serialize};
 
+use crate::desktop::hotkey::Hotkey;
 use crate::desktop::keymap::{Key, Keyboard, Purpose};
 
 /// What the main panel shows.
@@ -315,21 +316,42 @@ pub struct Desktop {
     pub zoom: f32,
     /// Where its picture is.
     pub view: DesktopView,
+    /// Away from the main panel its buttons cover some of the dashboard.
+    pub covers: bool,
+    /// It is used without the dashboard, which is closed.
+    pub alone: bool,
     /// Its picture is there.
     pub shown: bool,
     /// Why there is no picture.
     pub problem: Option<String>,
+    /// What the next pull of the trigger does on it.
+    pub click: Click,
 }
 
 impl Default for Desktop {
     fn default() -> Self {
-        Self { monitors: Vec::new(), selected: 0, zoom: 1.0, view: DesktopView::Panel, shown: false, problem: None }
+        Self { monitors: Vec::new(), selected: 0, zoom: 1.0, view: DesktopView::Panel, covers: false, alone: false, shown: false, problem: None, click: Click::Left }
     }
 }
 
+/// What a pull of the trigger does on the desktop.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Click {
+    /// The left mouse button, for as long as it is pulled.
+    #[default]
+    Left,
+    /// The right one, once.
+    Right,
+    /// The middle one, once.
+    Middle,
+    /// The left one goes down and stays down until the next pull, to drag
+    /// without holding the trigger.
+    Hold,
+}
+
 /// Where the picture of the desktop is.  Away from the main panel it stays
-/// in view while the dashboard is closed, and can be used with the pointer
-/// while it is open.
+/// in view while the dashboard is closed, and can be used there too, both if
+/// the user wants that.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DesktopView {
     /// Over the main panel, while the dashboard is open.
@@ -349,6 +371,11 @@ impl DesktopView {
     /// It is somewhere else than over the main panel.
     pub fn is_out(self) -> bool {
         self != Self::Panel
+    }
+
+    /// It stands in the room, with a handle below it.
+    pub fn is_screen(self) -> bool {
+        matches!(self, Self::Theater | Self::Detached)
     }
 }
 
@@ -829,8 +856,17 @@ pub enum Action {
     Zoom(f32),
     /// Put the picture of the desktop somewhere else.
     DesktopView(DesktopView),
+    /// Bring the screen in the room back to where it is at first, seen from
+    /// where the user is now.
+    BringDesktop,
+    /// What the next pull of the trigger does on the desktop.
+    NextClick(Click),
+    /// Press some keys together on the desktop.
+    Hotkey(Hotkey),
     /// Open the keyboard for the page that is shown, or close it.
     Keyboard(bool),
+    /// Open it for the desktop away from the dashboard, or close it.
+    DesktopKeyboard(bool),
     /// Press a key of the keyboard.
     Key(Key),
     /// Change the loudness.

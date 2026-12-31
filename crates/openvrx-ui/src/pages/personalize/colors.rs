@@ -37,7 +37,9 @@ pub fn show_mode(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
         Follow::Off => {}
         Follow::Windows => {
             if platform::system_mode().is_none() {
-                widgets::callout(ui, icons::WARNING, Tone::Warn, "Windows doesn't say whether apps should be light or dark, so nothing changes.");
+                let system = if cfg!(windows) { "Windows" } else { "The desktop" };
+                let text = format!("{system} doesn't say whether apps should be light or dark, so nothing changes.");
+                widgets::callout(ui, icons::WARNING, Tone::Warn, &text);
             }
         }
         Follow::Schedule => {
@@ -48,6 +50,30 @@ pub fn show_mode(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
             }
         }
     }
+}
+
+/// The same in one line, for another page: light, dark, or what
+/// [`AutoMode`] decides.
+pub fn mode_line(ui: &mut Ui, prefs: &mut Prefs) {
+    let auto = &prefs.auto_mode;
+    let help = match auto.follow {
+        Follow::Off => String::new(),
+        Follow::Windows => Follow::Windows.label().to_owned(),
+        Follow::Schedule => format!("Light from {}, dark from {}", auto.light_from, auto.dark_from),
+    };
+    let choices = [(Some(Mode::Light), "Light"), (Some(Mode::Dark), "Dark"), (None, "Automatic")];
+    let choices = if platform::AUTO_MODE_SUPPORTED { &choices[..] } else { &choices[..2] };
+    let mut choice = Some(prefs.look.mode).filter(|_| auto.follow == Follow::Off);
+    widgets::setting_row(ui, "Light or dark", &help, |ui| {
+        if widgets::segmented(ui, "mode-line", &mut choice, choices).changed() {
+            match choice {
+                Some(mode) => prefs.choose_mode(mode),
+                // Not every desktop says what it uses.
+                None if platform::system_mode().is_none() => prefs.auto_mode.follow = Follow::Schedule,
+                None => prefs.auto_mode.follow = Follow::Windows,
+            }
+        }
+    });
 }
 
 /// A time of day in steps of a quarter of an hour.
@@ -186,7 +212,7 @@ pub fn show_devices(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
         editors::optional_color(ui, name, "", color, openvrx_brand::theme::rgb(automatic));
     }
     ui.label(
-        RichText::new("The device icons can have these colors too: Status window → Device icons → By device.")
+        RichText::new("The device icons can have these colors too: Icons → All device icons → By device.")
             .font(font::regular(12.5))
             .color(palette().text_dim),
     );

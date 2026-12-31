@@ -7,6 +7,7 @@ use openvrx_client::RuntimeLink;
 use openvrx_ipc::events;
 use openvrx_ipc::session::{AppRequest, AppResponse, OverlayDetail, OverlayState};
 
+use super::beams::DOT;
 use super::App;
 use crate::pointer::{Part, Pointing};
 use crate::remote::{Message, RemoteMouse, Target};
@@ -144,15 +145,17 @@ impl App {
         self.tell(AppRequest::SendOverlayEvent { overlay, kind: events::OVERLAY_CLOSED, data: [0; 8] });
     }
 
-    /// Whether what is there has a cursor of its own.
-    pub(super) fn has_own_cursor(&self, part: Part) -> bool {
-        match part {
-            // Windows' mouse is in the picture of the desktop.
-            Part::Page if self.state.page == Page::Desktop => true,
-            Part::Desktop => true,
+    /// How large the cursor is there.  `None` where a program shows its own.
+    pub(super) fn cursor_on(&self, part: Part) -> Option<f32> {
+        let own = match part {
+            // Windows' mouse is in the picture of the desktop, but that comes
+            // at the monitor's pace and later than the hand moves.
+            Part::Desktop => return Some(DOT),
+            Part::Page if self.state.page == Page::Desktop => return Some(DOT),
             Part::Page => self.state.other().is_some_and(|p| p.input.own_cursor),
             Part::World(overlay) => self.programs.targets.iter().any(|t| t.overlay == overlay && t.input.own_cursor),
             _ => false,
-        }
+        };
+        (!own).then_some(1.0)
     }
 }

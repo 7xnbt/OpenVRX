@@ -12,6 +12,19 @@ use super::PageCtx;
 use crate::app::AppAction;
 use crate::windows::WindowKind;
 
+/// Whether base stations are turned on and off by themselves.  `rest`: how they
+/// are put to rest when the user turns that on.
+pub(super) fn managed(ui: &mut Ui, power: &mut Mode, rest: Mode) {
+    let mut managed = *power != Mode::Manual;
+    let help = "On while a headset tracked by them is in use, at rest when OpenVRX ends";
+    widgets::setting_row(ui, "Turn base stations on and off", help, |ui| widgets::toggle(ui, &mut managed));
+    match (managed, *power) {
+        (true, Mode::Manual) => *power = rest,
+        (false, _) => *power = Mode::Manual,
+        _ => {}
+    }
+}
+
 pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     let p = palette();
     let (backend, now, connected) = (ctx.backend, ctx.now, ctx.model.connected());
@@ -29,7 +42,7 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
             Some(None) => ("Ready".to_owned(), Tone::Ok),
             Some(Some(problem)) => (capital(problem), Tone::Warn),
         };
-        widgets::setting_row(ui, "State", "Windows' Bluetooth, as the runtime finds it", |ui| widgets::pill(ui, &text, tone));
+        widgets::setting_row(ui, "State", if cfg!(windows) { "Windows' Bluetooth, as the runtime finds it" } else { "The PC's Bluetooth, as the runtime finds it" }, |ui| widgets::pill(ui, &text, tone));
     });
     ui.add_space(10.0);
 
@@ -38,15 +51,8 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
         widgets::card(ui, |ui| {
             widgets::card_header(ui, icons::LIGHTHOUSE, "Base station power management", None, |_| {});
             ui.add_space(4.0);
-            let mut managed = config.power.base_stations != Mode::Manual;
-            let help = "Wakes them when a headset tracked by them is in use, and puts them to rest when OpenVRX ends";
-            widgets::setting_row(ui, "Turn base stations on and off", help, |ui| widgets::toggle(ui, &mut managed));
-            match (managed, config.power.base_stations) {
-                (true, Mode::Manual) => config.power.base_stations = Mode::Sleep,
-                (false, _) => config.power.base_stations = Mode::Manual,
-                _ => {}
-            }
-            if managed {
+            managed(ui, &mut config.power.base_stations, ctx.state.base_stations_rest);
+            if config.power.base_stations != Mode::Manual {
                 let help = "Standby keeps them ready to start at once; base stations 1.0 have none and sleep";
                 widgets::setting_row(ui, "When OpenVRX ends", help, |ui| {
                     widgets::chips(ui, "bluetooth-rest", &mut config.power.base_stations, &[(Mode::Sleep, "Sleep"), (Mode::Standby, "Standby")]);

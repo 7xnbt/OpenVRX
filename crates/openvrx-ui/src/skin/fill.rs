@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use openvrx_brand::gradient::Gradient;
+use openvrx_brand::gradient::{Gradient, Rgba8};
 use serde::{Deserialize, Serialize};
 
 /// How the background is filled.
@@ -78,6 +78,20 @@ pub struct Background {
     pub fit: ImageFit,
     /// Darken (or lighten, in light mode) a picture so text stays readable.
     pub dim: f32,
+}
+
+impl Background {
+    /// How much it hides of what is behind it, where it hides the least.
+    pub fn least_opacity(&self) -> f32 {
+        let alpha = |stop: &Rgba8| f32::from(stop.0[3]) / 255.0;
+        let stops = &self.gradient.stops;
+        match self.kind {
+            FillKind::Solid => stops.first().map_or(1.0, alpha),
+            FillKind::Linear | FillKind::Radial => stops.iter().map(alpha).fold(1.0, f32::min),
+            // A picture can have holes.
+            FillKind::Image => 0.0,
+        }
+    }
 }
 
 impl Default for Background {

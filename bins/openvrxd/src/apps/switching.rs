@@ -21,7 +21,7 @@ use openvrx_ipc::switching::{Closing, ClosingStep, WaitingStart};
 use openvrx_sessions::lock;
 use openvrx_sessions::process::program_of;
 
-use super::Apps;
+use super::{Apps, Started};
 use crate::daemon::Daemon;
 
 /// How long a game waits for the one before it, unless that one says that it
@@ -131,19 +131,28 @@ impl Daemon {
     /// Whether the user has just started this, and it hasn't used OpenVRX
     /// yet.
     fn is_starting(&self, application: &openvrx_apps::Application) -> bool {
-        let is_it = |l: &Arc<openvrx_apps::Launched>| application.is_called(&l.key) && l.exit_code().is_none();
+        let is_it = |l: &Arc<Started>| application.is_called(&l.key) && !l.has_ended();
         let starting = lock(&self.apps.starting).iter().find(|l| is_it(l)).cloned();
         // One that is being closed doesn't count: the user came back to it.
-        starting.is_some_and(|l| self.sessions.still_leaving(&[l.pid]).is_none())
+        starting.is_some_and(|l| l.process().is_none_or(|pid| self.sessions.still_leaving(&[pid]).is_none()))
     }
 
     /// Close games that were started and haven't used OpenVRX yet.  Returns
-    /// their processes.
+    /// their processes.  Those that Steam starts can't be closed yet, which
+    /// the user is told.
     fn close_starting(&self, room_for: &str) -> Vec<u32> {
         let starting = lock(&self.apps.starting).clone();
-        let games = starting.iter().filter(|l| l.exit_code().is_none() && self.apps.library.expects_world(&l.key));
+        let games = starting.iter().filter(|l| !l.has_ended() && self.apps.library.expects_world(&l.key));
         let name = |key: &str| self.apps.library.application(key).map_or_else(|| key.to_owned(), |application| application.name);
-        games.filter(|l| self.sessions.close_started(l.pid, &name(&l.key), room_for)).map(|l| l.pid).collect()
+        let close = |l: &Arc<Started>| {
+            let name = name(&l.key);
+            if l.by_steam() {
+                self.tell(format!("Steam is still starting {name}, which OpenVRX can't stop. Stop it in Steam if you want to use {room_for}."));
+                return None;
+            }
+            l.process().filter(|pid| self.sessions.close_started(*pid, &name, room_for))
+        };
+        games.filter_map(close).collect()
     }
 
     /// Look after the game that waits: start it when the way is free.  False
@@ -190,6 +199,14 @@ impl Daemon {
     }
 }
 
+#[cfg(windows)]
 fn is_same_file(a: &Path, b: &Path) -> bool {
     a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+}
+
+/// A program may be started through a link to it.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn is_same_file(a: &Path, b: &Path) -> bool {
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    real(a) == real(b)
 }

@@ -80,17 +80,18 @@ pub fn show_sound(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     if notices.sound == NoticeSound::Off {
         return;
     }
+    let own = if cfg!(windows) { "Windows' own sounds" } else { "The desktop's own sounds" };
     match notices.sound_file.clone() {
         Some(file) => {
-            if editors::chosen_file(ui, &file, "Use Windows' own sounds again") {
+            if editors::chosen_file(ui, &file, if cfg!(windows) { "Use Windows' own sounds again" } else { "Use the desktop's own sounds again" }) {
                 notices.sound_file = None;
             }
             if let Err(why) = ctx.state.personalize.notices.check(&file, ctx.now) {
-                widgets::callout(ui, icons::WARNING_CIRCLE, Tone::Bad, &format!("It can't be played: {why}. Windows' own sounds are used."));
+                widgets::callout(ui, icons::WARNING_CIRCLE, Tone::Bad, &format!("It can't be played: {why}. {own} are used."));
             }
         }
         None => {
-            ui.label(RichText::new("Windows' own sounds for information, warnings and errors").color(palette().text_dim));
+            ui.label(RichText::new(format!("{own} for information, warnings and errors")).color(palette().text_dim));
         }
     }
     ui.horizontal_wrapped(|ui| {

@@ -40,6 +40,9 @@ pub fn runtime_files() -> RuntimeFiles {
 /// change the PC's registration, only one in a file of its own
 /// ([`PATH_FILE_VARIABLE`]).  The error says why, for the log.
 pub fn may_register() -> Result<(), String> {
+    if cfg!(target_os = "macos") {
+        return Err("macOS has neither SteamVR nor VR programs, so OpenVRX doesn't stand in for SteamVR there".into());
+    }
     if instance_suffix().is_empty() || std::env::var_os(PATH_FILE_VARIABLE).is_some_and(|file| !file.is_empty()) {
         return Ok(());
     }
@@ -49,11 +52,20 @@ pub fn may_register() -> Result<(), String> {
 /// Where SteamVR is on this PC.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct SteamVrFolders {
-    /// The folders that have `bin\win64\vrserver.exe`.
+    /// The folders that have `bin\win64\vrserver.exe` (see [`server_in`]).
     pub installs: Vec<PathBuf>,
     /// Other SteamVRs are none of this process' business: it is a test with a
     /// file of OpenVR runtimes of its own ([`PATH_FILE_VARIABLE`]).
     pub only_these: bool,
+}
+
+/// The folder below SteamVR's `bin` with its programs for this system.
+pub(crate) const PROGRAM_FOLDER: &str = if cfg!(windows) { "win64" } else { "linux64" };
+
+/// SteamVR's server, by which a folder of SteamVR is known:
+/// `bin\win64\vrserver.exe`, or `bin/linux64/vrserver` on Linux.
+pub(crate) fn server_in(install: &Path) -> PathBuf {
+    install.join("bin").join(PROGRAM_FOLDER).join(if cfg!(windows) { "vrserver.exe" } else { "vrserver" })
 }
 
 /// Find SteamVR: the registered OpenVR runtimes, and the usual folder in each
@@ -66,7 +78,7 @@ pub(crate) fn steamvr_folders() -> SteamVrFolders {
     }
     let mut installs: Vec<PathBuf> = Vec::new();
     for folder in candidates {
-        let is_steamvr = folder.join("bin").join("win64").join("vrserver.exe").is_file();
+        let is_steamvr = server_in(&folder).is_file();
         if is_steamvr && !installs.iter().any(|known| same_folder(known, &folder)) {
             installs.push(folder);
         }
@@ -110,8 +122,18 @@ pub(crate) fn lock_name() -> String {
     format!("Local\\OpenVRX-compat{}", instance_suffix())
 }
 
+/// Two spellings of one folder: SteamVR writes folders with a slash at the
+/// end.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn same_folder(a: &Path, b: &Path) -> bool {
+    // Upper and lower case are different here.
+    let plain = |path: &Path| path.to_string_lossy().trim_end_matches('/').to_owned();
+    plain(a) == plain(b)
+}
+
 /// Two spellings of one folder: Windows doesn't tell upper from lower case,
 /// and SteamVR writes folders with a slash at the end.
+#[cfg(windows)]
 pub fn same_folder(a: &Path, b: &Path) -> bool {
     let plain = |path: &Path| path.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase();
     plain(a) == plain(b)
@@ -121,6 +143,15 @@ pub fn same_folder(a: &Path, b: &Path) -> bool {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn folders_on_linux_are_the_same_with_a_slash_at_the_end() {
+        assert!(same_folder(Path::new("/games/SteamVR"), Path::new("/games/SteamVR//")));
+        assert!(!same_folder(Path::new("/games/SteamVR"), Path::new("/games/steamvr")));
+        assert!(!same_folder(Path::new("/games/SteamVR"), Path::new("/games/SteamVR2")));
+    }
+
+    #[cfg(windows)]
     #[test]
     fn folders_are_the_same_however_they_are_spelled() {
         assert!(same_folder(Path::new(r"C:\Steam\SteamVR"), Path::new("c:/steam/steamvr/")));

@@ -8,6 +8,8 @@
 //! ```text
 //! app        waits, and does what is needed in a frame
 //!   hands      reads the controllers from shared memory
+//!   direct     who may use the desktop in the room without the dashboard
+//!   taking     what the game doesn't get of them meanwhile
 //!   pointer    turns them into one pointer, steady and smooth
 //!   places     what that pointer meets: placement, geometry
 //!   ui         the panels, functions of a State that answer with Actions
@@ -18,8 +20,10 @@
 
 #![cfg(windows)]
 
+pub mod aim;
 mod app;
 pub mod desktop;
+pub mod direct;
 pub mod easel;
 pub mod geometry;
 pub mod gpu;
@@ -30,11 +34,14 @@ pub mod placement;
 pub mod places;
 pub mod pointer;
 pub mod remote;
+pub mod screen;
 #[doc(hidden)]
 pub mod sample;
+pub mod snap;
 pub mod sound;
 pub mod stage;
 pub mod state;
+pub mod taking;
 pub mod ui;
 pub mod worker;
 

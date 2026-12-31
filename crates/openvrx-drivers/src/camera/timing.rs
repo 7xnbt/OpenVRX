@@ -23,12 +23,13 @@ use std::time::{Duration, Instant};
 
 use openvrx_core::camera::{CameraFeed, CameraFrame, CameraInfo};
 use openvrx_core::pose::Pose;
-use openvrx_core::time::{performance_counter_to_ns, shared_now_ns};
+use openvrx_core::time::shared_now_ns;
 
 use super::clock::ArrivalClock;
 use super::delay::Told as Delay;
 use super::distance::{Ground, Usual};
 use super::study::{Learnt, Lesson, Student, CONTRADICTED};
+use crate::system::ticks_to_ns;
 
 /// A driver's moment counts if it is at most this long before the picture's
 /// arrival, in nanoseconds.
@@ -201,13 +202,13 @@ impl Timing {
     }
 
     /// When the picture that came at `came_ns` was taken.  `ticks`: what the
-    /// driver says about that, as a count of the performance counter.
+    /// driver says about that, in ticks of [`crate::system::clock_ticks`].
     pub fn taken(&mut self, came_ns: u64, ticks: Option<i64>) -> Taken {
         self.glide();
         let gap_ns = came_ns.saturating_sub(self.last_ns.replace(came_ns).unwrap_or(came_ns));
         self.told.first_ns.get_or_insert(came_ns);
         self.told.longest_gap_ns = self.told.longest_gap_ns.max(gap_ns);
-        let said = ticks.filter(|ticks| *ticks > 0).map(performance_counter_to_ns);
+        let said = ticks.filter(|ticks| *ticks > 0).map(ticks_to_ns);
         let possible = said.filter(|ns| *ns <= came_ns && came_ns - ns <= PLAUSIBLE_NS);
         if let (Some(ns), None, false) = (said, possible, self.complained) {
             self.complained = true;
@@ -582,8 +583,7 @@ mod tests {
                 reported += 2_000_000;
             }
             let rgba = camera.film(taken_ns, &mut dice);
-            // Ten million a second is what Windows has everywhere.
-            let said = files(taken_ns, came_ns).map(|ns| (ns / 100) as i64);
+            let said = files(taken_ns, came_ns).map(|ns| (ns / TICK_NS) as i64);
             let taken = timing.taken(came_ns, said);
             let heads = timing.heads(taken, &feed);
             let frame = CameraFrame { size: camera.size, rgba, sequence: n as u32, received_ns: came_ns, taken_ns: taken.ns, heads, distance: None };
@@ -646,9 +646,13 @@ mod tests {
 
     const GUESSED: Learned = Learned { delay: 30.0, readout: 0.0, off: GUESSED_OFF };
 
+    /// The length of a tick.  Ten million a second is what Windows has
+    /// everywhere; Linux counts nanoseconds.
+    const TICK_NS: u64 = if cfg!(windows) { 100 } else { 1 };
+
     /// Whether this PC counts as the made-up numbers do.
     fn counts_as_usual() -> bool {
-        let usual = performance_counter_to_ns(10_000_000) == S;
+        let usual = ticks_to_ns((S / TICK_NS) as i64) == S;
         if !usual {
             eprintln!("this PC counts differently, so the made-up counts would mean nothing");
         }

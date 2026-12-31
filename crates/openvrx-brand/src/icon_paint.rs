@@ -81,6 +81,7 @@ pub const fn glyph(place: IconPlace) -> &'static str {
         IconPlace::PageAudio => icons::SPEAKER_HIGH,
         IconPlace::PageCamera => icons::VIDEO_CAMERA,
         IconPlace::PageDashboard => icons::SQUARES_FOUR,
+        IconPlace::PageSteamVr => icons::DOWNLOAD_SIMPLE,
         IconPlace::PagePersonalize => icons::PAINT_BRUSH,
         IconPlace::PageDrivers => icons::PUZZLE_PIECE,
         IconPlace::PageDeveloper => icons::CODE,
@@ -485,6 +486,8 @@ mod tests {
             (large, "larger than 4 MB"),
             (folder.png("long.png", [MAX_SIDE + 1, 1], [9, 9, 9, 255]), "2048 pixels"),
             (PathBuf::from("icon.png"), "drive of this PC"),
+            // On Linux that is a folder like others.
+            #[cfg(windows)]
             (PathBuf::from("//server/share/icon.png"), "drive of this PC"),
         ] {
             let own = OwnIcon { picture: Some(path.clone()), ..OwnIcon::default() };

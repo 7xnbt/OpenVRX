@@ -25,6 +25,8 @@ use openvrx_dashboard::geometry::{Ray, Surface};
 use openvrx_dashboard::gpu::{Adapter, Canvas, Gpu};
 use openvrx_dashboard::placement::{Arrangement, Stand, PANEL};
 use openvrx_dashboard::sample;
+use openvrx_dashboard::screen::{on_hand, strip_on_hand, Screen, STRIP, STRIP_USED};
+use openvrx_dashboard::stage::{corner_pixels, CORNER};
 use openvrx_dashboard::state::{DesktopView, Floor, IpdView, LibraryOrder, Page, Popover, Section, State, Typing};
 use openvrx_ipc::headset_tracker::sample::headset_tracker;
 use openvrx_ipc::shared::Placement;
@@ -72,6 +74,17 @@ fn with_camera(state: &mut State) {
 fn advanced_tracking(state: &mut State) {
     state.advanced = true;
     section(state, Section::Tracking);
+}
+
+/// The same with a filter for all devices, and one of its own for a
+/// controller.
+fn filtered(state: &mut State) {
+    use openvrx_tracking::filters::{FilterConfig, FilterKind, FilterPreset, FilterSettings};
+    advanced_tracking(state);
+    let mut filters = FilterConfig::all(FilterSettings::of(FilterPreset::Balanced));
+    let left = &state.devices.iter().find(|device| device.role == openvrx_dashboard::state::Role::Left).expect("the sample has one").serial;
+    filters.set_device(left, "Left controller", FilterKind::Controllers, FilterSettings::of(FilterPreset::Strong));
+    state.config.tracking.filters = filters;
 }
 
 /// The settings of the headset tracker in one of the sample's states.
@@ -165,6 +178,15 @@ const SHOTS: &[Shot] = &[
     shot("desktop-theater", Panel::Main, |s| {
         s.page = Page::Desktop;
         s.desktop.view = DesktopView::Theater;
+    }),
+    shot("desktop-detached", Panel::Main, |s| {
+        s.page = Page::Desktop;
+        s.desktop.view = DesktopView::Detached;
+    }),
+    shot("desktop-detached-problem", Panel::Main, |s| {
+        s.page = Page::Desktop;
+        s.desktop.view = DesktopView::Detached;
+        s.desktop.problem = Some("Windows shows a page that can't be captured, such as the lock screen or a question of the administrator.".into());
     }),
     shot("desktop-left-hand", Panel::Main, |s| {
         s.page = Page::Desktop;
@@ -310,11 +332,22 @@ const SHOTS: &[Shot] = &[
     }),
     pointed("settings-video", Panel::Main, |s| section(s, Section::Video), "section:3"),
     shot("settings-dashboard", Panel::Main, |s| section(s, Section::Dashboard)),
+    down("settings-dashboard-pointer", |s| section(s, Section::Dashboard), 520.0),
+    down("settings-dashboard-desktop", |s| section(s, Section::Dashboard), 790.0),
     shot("settings-customize", Panel::Main, |s| section(s, Section::Customize)),
     down("settings-customize-bar", |s| section(s, Section::Customize), 480.0),
     down("settings-customize-library", |s| section(s, Section::Customize), 1200.0),
     down("settings-customize-end", |s| section(s, Section::Customize), 2000.0),
     shot("settings-surroundings", Panel::Main, |s| section(s, Section::Surroundings)),
+    down("settings-surroundings-scaled", |s| {
+        s.config.environment.dome.enabled = true;
+        section(s, Section::Surroundings);
+    }, 400.0),
+    down("settings-surroundings-scaled-no-floor", |s| {
+        s.config.environment.dome = openvrx_config::DomeConfig { enabled: true, size: 24.0, ..Default::default() };
+        s.room.setup = Some(Default::default());
+        section(s, Section::Surroundings);
+    }, 400.0),
     shot("settings-boundary", Panel::Main, |s| section(s, Section::Boundary)),
     shot("settings-devices", Panel::Main, |s| section(s, Section::Devices)),
     shot("settings-devices-none", Panel::Main, |s| {
@@ -324,7 +357,10 @@ const SHOTS: &[Shot] = &[
     shot("settings-sound", Panel::Main, |s| section(s, Section::Sound)),
     down("settings-sound-devices", |s| section(s, Section::Sound), 330.0),
     down("settings-video-more", |s| section(s, Section::Video), 420.0),
-    down("settings-surroundings-colors", |s| section(s, Section::Surroundings), 400.0),
+    down("settings-surroundings-colors", |s| {
+        s.config.environment.background = String::new();
+        section(s, Section::Surroundings);
+    }, 400.0),
     down("settings-boundary-more", |s| section(s, Section::Boundary), 500.0),
     down("settings-boundary-floor", |s| section(s, Section::Boundary), 1000.0),
     down("settings-boundary-warning", |s| section(s, Section::Boundary), 1500.0),
@@ -342,7 +378,8 @@ const SHOTS: &[Shot] = &[
     shot("settings-camera", Panel::Main, |s| section(s, Section::Camera)),
     down("settings-camera-look", |s| section(s, Section::Camera), 500.0),
     shot("settings-tracking", Panel::Main, advanced_tracking),
-    down("settings-tracking-advanced", advanced_tracking, 1150.0),
+    down("settings-tracking-filters", filtered, 760.0),
+    down("settings-tracking-devices", filtered, 1150.0),
     pointed("settings-tracker-new", Panel::Main, |s| tracker(s, "new"), "headset-tracker-device:1"),
     down("settings-tracker-new-lower", |s| tracker(s, "new"), 200.0),
     shot("settings-tracker-no-device", Panel::Main, |s| tracker(s, "no-device")),
@@ -383,6 +420,23 @@ const SHOTS: &[Shot] = &[
     pointed("rail-right", Panel::Rail, |s| layout(s).rail_side = RailSide::Right, "surroundings"),
     shot("rail-few", Panel::Rail, |s| layout(s).rail = vec![RailButton::Settings, RailButton::Status, RailButton::Library]),
     pointed("controls-desktop", Panel::Controls, |s| s.page = Page::Desktop, "dock-theater"),
+    pointed("strip-detached", Panel::Strip, |s| {
+        s.page = Page::Desktop;
+        s.desktop.view = DesktopView::Detached;
+    }, "click-right"),
+    pointed("strip-alone", Panel::Strip, |s| {
+        s.desktop.view = DesktopView::Detached;
+        s.desktop.alone = true;
+    }, "strip-bring"),
+    pointed("strip-theater", Panel::Strip, |s| {
+        s.page = Page::Desktop;
+        s.desktop.view = DesktopView::Theater;
+        s.desktop.click = openvrx_dashboard::state::Click::Hold;
+    }, "strip-handle"),
+    pointed("strip-hand", Panel::Strip, |s| {
+        s.page = Page::Desktop;
+        s.desktop.view = DesktopView::LeftHand;
+    }, "strip-keyboard"),
     shot("controls-page", Panel::Controls, |s| s.page = Page::Other(102)),
     shot("library-search", Panel::Main, |s| s.search = "to".into()),
     shot("library-search-nothing", Panel::Main, |s| s.search = "zzz".into()),
@@ -666,8 +720,105 @@ fn room(panels: &[(Surface, Image)], light: bool) -> Image {
     Image { size: SIZE, pixels }
 }
 
+/// Something like a desktop of that size: a window with lines of text, and a
+/// bar below.
+fn desktop([wide, high]: [u32; 2]) -> Image {
+    let color = |x: u32, y: u32| -> [u8; 3] {
+        if y >= high - 30 {
+            return if x % 48 < 28 && x.abs_diff(wide / 2) < 180 && (high - 24..high - 6).contains(&y) { [150, 170, 185] } else { [32, 40, 48] };
+        }
+        if !(150..wide - 170).contains(&x) || !(60..high - 100).contains(&y) {
+            return [70, 105, 140];
+        }
+        let is_text = y > 110 && y % 22 < 7 && x > 180 && x < 500 + (y / 22 * 97) % 260 && x < wide - 200;
+        match y {
+            ..=90 => [208, 214, 220],
+            _ if is_text => [105, 112, 120],
+            _ => [240, 242, 244],
+        }
+    };
+    let pixels = (0..high).flat_map(|y| (0..wide).map(move |x| (x, y))).flat_map(|(x, y)| {
+        let [red, green, blue] = color(x, y);
+        [red, green, blue, 255]
+    });
+    Image { size: [wide, high], pixels: pixels.collect() }
+}
+
+/// The desktop away from the dashboard with what is right under it: "away"
+/// is without the dashboard, "before" and "behind" are one where the
+/// dashboard is, "hand" is one on the left hand, "upright" is a monitor that
+/// stands upright.
+fn away(studio: &mut Studio, light: bool, what: &str) -> Result<Image, Failed> {
+    let mut state = sample_state(studio.easel.context())?;
+    with_camera(&mut state);
+    state.page = Page::Desktop;
+    let eye = Vec3::new(0.0, 1.65, 0.0);
+    let head = Placement::new(eye, Quat::IDENTITY);
+    // Beside the dashboard it is turned away from, both can be seen.
+    let mut ahead = 0.72;
+    let detached = &mut state.config.dashboard.desktop.detached;
+    let place = |turn: f32, lift: f32, away: f32| Some(openvrx_config::desktop::DetachedPlace { turn, lift, away });
+    if what.contains("before") || what.contains("behind") {
+        (detached.width, detached.place) = (1.5, place(-22.0, 0.05, 1.7));
+        ahead = 0.0;
+    } else if what.contains("small") {
+        (detached.width, detached.place) = (0.4, place(-41.0, -0.1, 1.15));
+    } else if what.contains("large") {
+        (detached.width, detached.place) = (2.6, place(-41.0, -0.1, 2.2));
+    }
+    state.desktop.view = match what {
+        _ if what.contains("hand") => DesktopView::LeftHand,
+        _ if what.contains("theater") => DesktopView::Theater,
+        _ => DesktopView::Detached,
+    };
+    let monitor = if what.contains("upright") { [540, 960] } else { [960, 540] };
+    let config = &state.config.dashboard;
+    let (surface, strip, corner) = if state.desktop.view == DesktopView::LeftHand {
+        let hand = Placement::new(Vec3::new(-0.06, 1.38, -0.42), Quat::from_rotation_y(0.12));
+        let local = on_hand(16.0 / 9.0, &config.desktop);
+        let surface = Surface { placement: hand.then(&local.placement), ..local };
+        (surface, strip_on_hand(&surface), None)
+    } else {
+        let (screen, bend) = match state.desktop.view {
+            DesktopView::Theater => (Screen::theater(&head, &config.desktop), config.desktop.theater.curvature),
+            _ => (Screen::detached(eye, ahead, config), config.desktop.detached.curvature),
+        };
+        let surface = screen.surface(monitor[0] as f32 / monitor[1] as f32, bend);
+        (surface, screen.strip(&surface), Some(screen.corner(&surface)))
+    };
+    // What was used last is in front, and so is what is on a hand.
+    state.desktop.covers = what.contains("before") || what.contains("hand");
+    state.keyboard = what.contains("typing").then(Typing::desktop);
+    let mut own = vec![(surface, desktop(monitor)), (strip, studio.draw(Panel::Strip, &state, None)?)];
+    own.extend(corner.map(|corner| (corner, Image { size: [CORNER; 2], pixels: corner_pixels() })));
+    // It covers everything else.
+    let mut keyboard = Vec::new();
+    if state.keyboard.is_some() {
+        let end = strip.point(Vec2::new(0.5, STRIP_USED / STRIP.y));
+        let stand = Stand::to_type_on(surface.placement.translation(), end, &head, &state.config.dashboard);
+        keyboard.push((Arrangement::new(&stand, &state.config.dashboard, 1.0).keyboard, studio.draw(Panel::Keyboard, &state, None)?));
+    }
+    if what.contains("away") {
+        own.append(&mut keyboard);
+        return Ok(room(&own, light));
+    }
+    let stand = Stand { heading: ahead, ..Stand::in_front_of(&head) };
+    let places = Arrangement::new(&stand, &state.config.dashboard, 1.0);
+    let mut panels = Vec::new();
+    for (panel, surface) in [(Panel::Main, places.panel), (Panel::Rail, places.rail), (Panel::Controls, places.controls), (Panel::Bar, places.bar)] {
+        panels.push((surface, studio.draw(panel, &state, None)?));
+    }
+    let (mut behind, mut front) = if state.desktop.covers { (panels, own) } else { (own, panels) };
+    behind.append(&mut front);
+    behind.append(&mut keyboard);
+    Ok(room(&behind, light))
+}
+
 /// The whole dashboard, with something open: "whole" and what it is.
 fn whole(studio: &mut Studio, light: bool, what: &str) -> Result<Image, Failed> {
+    if ["out", "away"].iter().any(|part| what.contains(part)) {
+        return away(studio, light, what);
+    }
     let [keyboard, desktop, menu, leave] = ["keyboard", "desktop", "quick", "leave"].map(|part| what.contains(part));
     let mut state = sample_state(studio.easel.context())?;
     with_camera(&mut state);
@@ -704,7 +855,26 @@ fn whole(studio: &mut Studio, light: bool, what: &str) -> Result<Image, Failed> 
     Ok(room(&panels, light))
 }
 
-const WHOLES: [&str; 6] = ["whole", "whole-quick", "whole-leave", "whole-keyboard", "whole-desktop", "whole-right-leave"];
+const WHOLES: [&str; 18] = [
+    "whole-out",
+    "whole-out-typing",
+    "whole-out-upright",
+    "whole-away-theater-upright",
+    "whole-out-behind",
+    "whole-out-before",
+    "whole-out-hand",
+    "whole-away",
+    "whole-away-small",
+    "whole-away-large",
+    "whole-away-theater",
+    "whole-away-typing",
+    "whole",
+    "whole-quick",
+    "whole-leave",
+    "whole-keyboard",
+    "whole-desktop",
+    "whole-right-leave",
+];
 
 /// A look to take pictures in.
 struct Style {

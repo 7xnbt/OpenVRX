@@ -21,9 +21,10 @@
 //!   for controllers that are turned on ("watchdog_controller" in SteamVR's
 //!   logs), which also happens when a game uses OpenVRX.  A runtime that
 //!   nobody uses makes way for a SteamVR that starts
-//!   ([`CompatEvent::SteamVrInstead`]).
+//!   ([`CompatEvent::SteamVrInstead`]).  Linux has no way to refuse a start:
+//!   there SteamVR starts and is closed again.
 //! * [`openxr`] makes OpenVRX the OpenXR runtime, which needs administrator
-//!   rights and therefore a button.
+//!   rights on Windows and therefore a button.
 //!
 //! Nothing here pretends to be SteamVR by name: none of the games that were
 //! looked at checks for SteamVR's process or window names, only some VR tools
@@ -34,7 +35,7 @@
 //! own folder from `OPENVRX_HOME`; a runtime for tests (`OPENVRX_INSTANCE`)
 //! only touches a file named by `VR_PATHREG_OVERRIDE` ([`may_register`]).
 
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "linux", target_os = "macos"))]
 
 mod guard;
 mod holders;
@@ -55,7 +56,8 @@ pub use watcher::{CompatEvent, CompatWatcher, PACE, REFUSED};
 /// The word that makes `openvrx.exe` run [`command`].
 pub const MODE: &str = "compat";
 
-/// `openvrx compat ...`: what OpenVRX runs with administrator rights.
+/// `openvrx compat ...`: what OpenVRX runs with administrator rights on
+/// Windows.
 /// Returns the exit code.
 pub fn command(arguments: &[String]) -> i32 {
     use openvrx_core::logging;

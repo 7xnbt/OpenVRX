@@ -196,6 +196,17 @@ impl World {
         self.ask("dashboard", json!({ "visible": visible }));
     }
 
+    /// Have the dashboard take these inputs from the program, and give back
+    /// what it took before.
+    pub fn take_inputs(&self, device: u32, paths: &[&str]) {
+        self.ask("take", json!({ "device": device, "paths": paths }));
+    }
+
+    /// End the dashboard without a word.
+    pub fn end_dashboard(&self) {
+        self.ask("end_dashboard", json!({}));
+    }
+
     /// Ask the program to quit, as the control panel does.
     pub fn quit(&self) {
         self.ask("quit", json!({}));

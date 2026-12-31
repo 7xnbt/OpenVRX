@@ -159,20 +159,21 @@ mod tests {
         let (mut store, problems) = open(&folder);
         assert!(problems[0].message.contains("starts anew"));
         store.change(|content| content.manifest_paths.push("x".into())).unwrap();
-        assert!(std::fs::read_to_string(folder.path().join(r"data\applications.broken.json")).unwrap().ends_with("half"));
+        assert!(std::fs::read_to_string(folder.at(r"data\applications.broken.json")).unwrap().ends_with("half"));
         assert_eq!(open(&folder).1, []);
     }
 
     #[test]
     fn a_list_that_cannot_be_read_is_never_overwritten() {
         let folder = TempFolder::new("store-locked");
-        std::fs::create_dir_all(folder.path().join(r"data\applications.json")).unwrap();
+        std::fs::create_dir_all(folder.at(r"data\applications.json")).unwrap();
         let (mut store, problems) = open(&folder);
         assert_eq!(problems.len(), 1);
         assert!(store.change(|content| content.manifest_paths.push("x".into())).is_err());
         assert_eq!(store.content(), &Content::default());
     }
 
+    #[cfg(windows)]
     #[test]
     fn paths_are_taken_out_however_they_are_written() {
         let mut list = vec![PathBuf::from(r"C:\A\app.vrmanifest"), PathBuf::from(r"C:\b")];

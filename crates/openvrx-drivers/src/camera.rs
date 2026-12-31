@@ -310,8 +310,8 @@ unsafe extern "system" fn picture_ready(sink: *mut Sink) {
 struct Arrival {
     /// On the shared clock.
     at_ns: u64,
-    /// When it was taken, if the driver says so, as a count of the
-    /// performance counter; 0 or nothing if it doesn't.
+    /// When it was taken, if the driver says so, in ticks of
+    /// [`crate::system::clock_ticks`]; 0 or nothing if it doesn't.
     ticks: Option<i64>,
 }
 

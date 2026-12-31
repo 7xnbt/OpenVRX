@@ -7,11 +7,11 @@ use std::time::{Duration, Instant};
 
 use bench::{is_refused, on_overlay, wait_until, Bench, Program, TestOptions, TestRuntime, HEADSET, LEFT, MONITOR, RIGHT};
 use glam::{Quat, Vec2, Vec3};
-use openvrx_config::{OpensOn, RailSide};
+use openvrx_config::{OpensOn, RailSide, Steadiness};
 use openvrx_core::pose::Pose;
-use openvrx_dashboard::desktop::InputEvent;
+use openvrx_dashboard::desktop::{InputEvent, MouseButton};
 use openvrx_dashboard::easel::Panel;
-use openvrx_dashboard::placement::PANEL;
+use openvrx_dashboard::placement::{BAR, PANEL};
 use openvrx_dashboard::pointer::Part;
 use openvrx_dashboard::state::{Page, Popover, Section};
 use openvrx_ipc::events;
@@ -412,7 +412,7 @@ fn the_desktop_is_used_with_mouse_and_keyboard() {
     bench.trigger(RIGHT, 0.0);
     let events = std::mem::take(&mut *bench.pc.events.lock().unwrap());
     let buttons: Vec<_> = events.iter().filter(|e| matches!(e, InputEvent::Button { .. })).collect();
-    assert_eq!(buttons, [&InputEvent::Button { right: false, down: true }, &InputEvent::Button { right: false, down: false }]);
+    assert_eq!(buttons, [&InputEvent::Button { button: MouseButton::Left, down: true }, &InputEvent::Button { button: MouseButton::Left, down: false }]);
     bench.point(RIGHT, on_overlay(&record, Vec2::new(0.5, 0.5), aspect));
     let moves: Vec<[i32; 2]> =
         bench.pc.events.lock().unwrap().iter().filter_map(|e| if let InputEvent::Move(at) = e { Some(*at) } else { None }).collect();
@@ -438,41 +438,573 @@ fn the_desktop_is_used_with_mouse_and_keyboard() {
     wait_until("the desktop is hidden", || bench.visible().is_empty());
 }
 
-#[test]
-fn the_desktop_on_a_hand_is_in_front_of_the_panel_and_a_detached_one_behind_it() {
-    let bench = Bench::start();
+/// Open the dashboard on the desktop, and put that somewhere.
+fn desktop_at(button: &str) -> Bench {
+    desktop_with(button, |_| {})
+}
+
+/// The same with some settings.
+fn desktop_with(button: &str, set: impl FnOnce(&mut openvrx_config::DesktopConfig)) -> Bench {
+    let mut options = TestOptions::default();
+    set(&mut options.config.dashboard.desktop);
+    desktop_on(options, button)
+}
+
+/// The same with another runtime.
+fn desktop_on(options: TestOptions, button: &str) -> Bench {
+    let bench = Bench::with(options);
     bench.open();
     bench.click("desktop");
     wait_until("the desktop is shown", || bench.visible().iter().any(|o| o == "desktop"));
-    let order = |name: &str| bench.overlay(name).state.sort_order;
-    let presses = || {
-        bench.pc.events.lock().unwrap().clear();
-        bench.trigger(RIGHT, 1.0);
-        bench.trigger(RIGHT, 0.0);
-        let events = std::mem::take(&mut *bench.pc.events.lock().unwrap());
-        events.iter().filter(|e| matches!(e, InputEvent::Button { .. })).count()
-    };
+    bench.click(button);
+    bench.frames(20);
+    bench
+}
 
-    // Detached it is where the panel is: what is seen is what is clicked.
-    bench.click("dock-detach");
-    wait_until("it is behind the panel", || order("desktop") < order("main"));
-    let middle = Panel::Main.size() / 2.0;
-    bench.point(RIGHT, bench.place(Panel::Main, middle.to_pos2()));
-    assert_eq!(presses(), 0, "the panel in front of it gets the click");
+/// Click a button below the desktop itself: some are below the panel too.
+fn click_below(bench: &Bench, name: &str) {
+    let marks = bench.seen().marks;
+    let place = marks.iter().find(|(panel, _)| *panel == Panel::Strip).and_then(|(_, marks)| marks.places.get(name)).copied();
+    bench.point(RIGHT, bench.place(Panel::Strip, place.unwrap_or_else(|| panic!("there is no {name}")).center()));
+    bench.pull(RIGHT);
+}
+
+/// Pull the trigger once.  Returns the buttons of the mouse that did.
+fn pressed(bench: &Bench) -> Vec<(MouseButton, bool)> {
+    bench.pc.events.lock().unwrap().clear();
+    bench.pull(RIGHT);
+    let events = std::mem::take(&mut *bench.pc.events.lock().unwrap());
+    events.iter().filter_map(|e| if let InputEvent::Button { button, down } = e { Some((*button, *down)) } else { None }).collect()
+}
+
+const LEFT_CLICK: [(MouseButton, bool); 2] = [(MouseButton::Left, true), (MouseButton::Left, false)];
+/// Height of the bench's monitor for its width.
+const FLAT: f32 = 360.0 / 640.0;
+
+#[test]
+fn the_desktop_on_a_hand_is_in_front_of_the_panel_and_a_detached_one_beside_it() {
+    let bench = desktop_at("dock-detach");
+    let order = |name: &str| bench.overlay(name).state.sort_order;
+    let middle = |name: &str| on_overlay(&bench.overlay(name), Vec2::splat(0.5), FLAT);
+
+    // Detached it is beside the panel, and both can be used.
+    assert!(middle("desktop").x > middle("main").x + 0.6, "{} {}", middle("desktop"), middle("main"));
+    bench.point(RIGHT, middle("desktop"));
+    assert_eq!(pressed(&bench), LEFT_CLICK);
     bench.click("library");
     wait_until("the library can be seen and used", || bench.seen().page == Page::Library);
 
-    // On a hand it is before the panel, so a click there is for the PC.
+    // Its buttons went along with it: there is no second set below the panel.
     bench.click("desktop");
-    bench.click("dock-left");
+    wait_until("only the desktop has them", || !bench.visible().iter().any(|o| o == "controls"));
+    assert!(bench.visible().iter().any(|o| o == "strip"));
+
+    // On a hand it is before the panel, so a click there is for the PC.
+    bench.click("view-left");
     wait_until("it is on the hand", || order("desktop") > order("main"));
     // Between the other hand and the panel.
-    let hand = Vec3::new(-0.05, 1.05, -0.45);
-    bench.test().set_pose(LEFT, Pose { position: hand, orientation: Quat::IDENTITY, ..Pose::identity_valid() });
-    bench.frames(30);
-    let OverlayAnchor::Device { transform, .. } = bench.overlay("desktop").state.anchor else { panic!("it doesn't hang on a device") };
-    bench.point(RIGHT, hand + openvrx_ipc::shared::Placement::from_rows(&transform).translation());
-    assert_eq!(presses(), 2, "the desktop gets the click");
+    let hand = Pose { position: Vec3::new(-0.05, 1.05, -0.45), orientation: Quat::IDENTITY, ..Pose::identity_valid() };
+    bench.test().set_pose(LEFT, hand);
+    bench.frames(60);
+    let above = middle("desktop") - hand.position;
+    assert!(above.y > 0.05 && above.length() < 0.3, "it is above the hand: {above}");
+    bench.point(RIGHT, middle("desktop"));
+    assert_eq!(pressed(&bench), LEFT_CLICK, "the desktop gets the click");
+    // While the hand moves it hangs on the controller, without any delay.
+    let anchored = || matches!(bench.overlay("desktop").state.anchor, OverlayAnchor::Device { .. });
+    assert!(!anchored(), "a calm hand");
+    let start = Instant::now();
+    let mut hung = false;
+    while !hung && start.elapsed() < Duration::from_secs(5) {
+        let away = Vec3::X * 0.3 * (start.elapsed().as_secs_f32() * 6.0).sin();
+        bench.test().set_pose(LEFT, Pose { position: hand.position + away, ..hand });
+        std::thread::sleep(Duration::from_millis(5));
+        hung = anchored();
+    }
+    assert!(hung, "it hangs on a moving hand");
+}
+
+#[test]
+fn a_detached_desktop_is_moved_by_its_handle_and_stays_there() {
+    let bench = desktop_at("dock-detach");
+    let middle = || on_overlay(&bench.overlay("desktop"), Vec2::splat(0.5), FLAT);
+    let saved = || bench.test().config().dashboard.desktop.detached;
+    let (first, eye) = (middle(), bench.test().config().dashboard.desktop.detached);
+    assert_eq!(eye.place, None);
+
+    bench.point_at(RIGHT, "strip-handle");
+    bench.trigger(RIGHT, 1.0);
+    bench.point(RIGHT, Vec3::new(-0.9, 1.9, -0.8));
+    bench.frames(60);
+    let moved = middle();
+    assert!(moved.x < first.x - 0.8, "it follows the hand: {first} to {moved}");
+    assert_eq!(saved().place, None, "it is still held");
+    bench.trigger(RIGHT, 0.0);
+    wait_until("it is saved", || saved().place.is_some());
+    assert!(bench.test().config().validate().is_ok());
+    let after = middle();
+    bench.point(RIGHT, Vec3::new(0.5, 1.2, -0.8));
+    assert!(middle().abs_diff_eq(after, 1e-3), "nobody holds it any more");
+
+    // The corner makes it larger, and its middle stays.
+    let width = || bench.overlay("desktop").state.width_m;
+    let before = width();
+    let corner = on_overlay(&bench.overlay("corner"), Vec2::splat(0.5), 1.0);
+    bench.point(RIGHT, corner);
+    bench.trigger(RIGHT, 1.0);
+    bench.point(RIGHT, corner + (corner - middle()) * 0.3);
+    bench.trigger(RIGHT, 0.0);
+    wait_until("the size is saved", || saved().width > before * 1.15);
+    assert!(near(width(), saved().width, 2e-3) && middle().abs_diff_eq(after, 5e-3));
+
+    // Another time it is in the same place again, and it can be brought back.
+    bench.click("strip-panel");
+    wait_until("it is on the panel", || !bench.visible().iter().any(|o| o == "strip"));
+    bench.click("dock-detach");
+    wait_until("it is out again", || bench.visible().iter().any(|o| o == "strip"));
+    bench.frames(20);
+    assert!(middle().abs_diff_eq(after, 5e-3), "{} instead of {after}", middle());
+    bench.click("strip-bring");
+    wait_until("its place is forgotten", || saved().place.is_none());
+    bench.frames(20);
+    assert!(near(middle().x, first.x, 0.05) && near(middle().z, first.z, 0.05), "{} instead of {first}", middle());
+}
+
+/// The desktop with its buttons and its corner is in front of the dashboard,
+/// and not behind it.
+fn is_in_front(bench: &Bench) -> bool {
+    let order = |name: &str| bench.overlay(name).state.sort_order;
+    let (own, dashboard) = (["desktop", "strip", "corner"].map(order), ["main", "rail", "bar"].map(order));
+    let (front, behind) = if own[0] > dashboard[0] { (own, dashboard) } else { (dashboard, own) };
+    assert!(front.iter().min() > behind.iter().max(), "one is in front as a whole: {own:?} {dashboard:?}");
+    front == own
+}
+
+#[test]
+fn what_was_used_last_is_in_front_and_gets_the_click() {
+    // Most of it is behind the dashboard, and it sticks out at the right.
+    let place = openvrx_config::desktop::DetachedPlace { turn: -22.0, lift: 0.05, away: 1.7 };
+    let bench = desktop_with("dock-detach", |c| (c.detached.width, c.detached.place) = (1.5, Some(place)));
+    let on_desktop = |x: f32, y: f32| on_overlay(&bench.overlay("desktop"), Vec2::new(x, y), FLAT);
+    // Here the ray meets both.  An empty library has nothing to press there.
+    bench.click("library");
+    let both = bench.place(Panel::Main, egui::pos2(PANEL.x - 60.0, PANEL.y / 2.0));
+    let click_both = || {
+        bench.point(RIGHT, both);
+        pressed(&bench)
+    };
+    assert!(!is_in_front(&bench), "the dashboard has just been used");
+    assert_eq!(click_both(), []);
+    // What sticks out can be used, and all of it comes to the front.
+    bench.point(RIGHT, on_desktop(0.95, 0.4));
+    assert_eq!(pressed(&bench), LEFT_CLICK);
+    wait_until("the desktop is in front", || is_in_front(&bench));
+    assert_eq!(click_both(), LEFT_CLICK);
+    // It is moved by the handle, over the dashboard.
+    let first = on_desktop(0.5, 0.5);
+    bench.point_at(RIGHT, "strip-handle");
+    bench.trigger(RIGHT, 1.0);
+    bench.point(RIGHT, Vec3::new(0.25, 1.5, -0.8));
+    bench.trigger(RIGHT, 0.0);
+    wait_until("it is saved", || bench.test().config().dashboard.desktop.detached.place.is_some_and(|now| now != place));
+    assert!(on_desktop(0.5, 0.5).distance(first) > 0.2);
+    // The dashboard comes back the same way, and by its corner the desktop.
+    bench.click("library");
+    wait_until("the dashboard is in front", || !is_in_front(&bench));
+    bench.point(RIGHT, on_overlay(&bench.overlay("corner"), Vec2::splat(0.5), 1.0));
+    assert_eq!(pressed(&bench), []);
+    wait_until("the desktop is in front again", || is_in_front(&bench));
+    // Who opens the dashboard wants to see that.
+    bench.close();
+    bench.open();
+    wait_until("the desktop is there", || bench.visible().iter().any(|o| o == "corner"));
+    assert!(!is_in_front(&bench));
+}
+
+#[test]
+fn what_was_just_taken_out_is_in_front_until_the_dashboard_is_used() {
+    // Detached it was put right behind the panel another time.
+    let place = openvrx_config::desktop::DetachedPlace { turn: 0.0, lift: 0.0, away: 1.6 };
+    for button in ["dock-detach", "dock-theater"] {
+        let bench = desktop_with(button, |c| c.detached.place = Some(place));
+        assert!(is_in_front(&bench), "{button}");
+        // Its handle is there at once, without a click into the picture.
+        bench.pc.events.lock().unwrap().clear();
+        let middle = || on_overlay(&bench.overlay("desktop"), Vec2::splat(0.5), FLAT);
+        let before = middle();
+        bench.point_at(RIGHT, "strip-handle");
+        bench.trigger(RIGHT, 1.0);
+        bench.point(RIGHT, Vec3::new(0.9, 1.5, -0.9));
+        bench.trigger(RIGHT, 0.0);
+        assert!(middle().distance(before) > 0.4, "{button}: {before} {}", middle());
+        let clicks = bench.pc.events.lock().unwrap().iter().filter(|event| matches!(event, InputEvent::Button { .. })).count();
+        assert_eq!(clicks, 0);
+        bench.click("library");
+        wait_until("the dashboard is in front", || !is_in_front(&bench));
+    }
+}
+
+#[test]
+fn back_on_the_dashboard_the_desktop_is_there_to_be_seen() {
+    let bench = desktop_at("dock-detach");
+    bench.click("library");
+    wait_until("the library is shown", || bench.seen().page == Page::Library);
+    bench.click("strip-panel");
+    wait_until("the dashboard shows it", || bench.seen().page == Page::Desktop);
+    let desktop = || bench.overlay("desktop").state;
+    wait_until("it is over the panel", || desktop().visible && desktop().sort_order > bench.overlay("main").state.sort_order);
+    assert!(!bench.visible().iter().any(|name| name == "strip"), "{:?}", bench.visible());
+}
+
+#[test]
+fn a_desktop_behind_the_dashboard_is_brought_back_on_its_page() {
+    let behind = openvrx_config::desktop::DetachedPlace { turn: 0.0, lift: 0.0, away: 3.0 };
+    let bench = desktop_with("dock-detach", |c| c.detached.place = Some(behind));
+    let middle = || on_overlay(&bench.overlay("desktop"), Vec2::splat(0.5), FLAT);
+    let saved = || bench.test().config().dashboard.desktop.detached.place;
+    assert!(middle().z < -2.5, "{}", middle());
+    // The dashboard has been used since, and hides it.
+    bench.click("library");
+    bench.click("desktop");
+    assert!(!is_in_front(&bench));
+    bench.click("detached-bring");
+    wait_until("its place is forgotten", || saved().is_none());
+    bench.frames(20);
+    assert!(middle().x > 0.6 && middle().z > -1.5, "{}", middle());
+}
+
+#[test]
+fn the_theater_is_moved_farther_away_and_that_is_kept() {
+    let bench = desktop_at("dock-theater");
+    let theater = || bench.test().config().dashboard.desktop.theater;
+    let before = theater();
+    bench.point_at(RIGHT, "strip-handle");
+    bench.trigger(RIGHT, 1.0);
+    bench.test().set_input(RIGHT, "/input/thumbstick/y", 1.0);
+    bench.frames(40);
+    bench.test().set_input(RIGHT, "/input/thumbstick/y", 0.0);
+    bench.trigger(RIGHT, 0.0);
+    wait_until("the distance is saved", || theater().distance > before.distance + 0.2);
+    assert_eq!(theater().width, before.width);
+}
+
+#[test]
+fn a_hand_that_is_low_presses_the_bar_and_not_the_theater_behind_it() {
+    let bench = desktop_at("dock-theater");
+    // Before the panel the picture is in front, wherever the ray goes through that.
+    bench.point(RIGHT, on_overlay(&bench.overlay("desktop"), Vec2::new(0.5, 0.7), FLAT));
+    assert_eq!(pressed(&bench), LEFT_CLICK);
+    let (panel, at) = bench.find("quick");
+    let point = |at: egui::Pos2| bench.point_from(Vec3::new(0.2, 1.0, -0.3), RIGHT, bench.place(panel, at));
+    point(egui::pos2(BAR.x - 30.0, at.y));
+    assert_eq!(pressed(&bench), LEFT_CLICK, "there is nothing beside the bar");
+    point(at);
+    assert_eq!(pressed(&bench), [], "Windows gets none of it");
+    assert_eq!(bench.seen().popover, Some(Popover::Quick));
+}
+
+#[test]
+fn the_handle_stays_in_the_hand_while_the_stick_moves_and_resizes_the_desktop() {
+    let bench = desktop_at("dock-detach");
+    // The hand points at it once, and stays where it is.
+    bench.point_at(RIGHT, "strip-handle");
+    // Hold it until it is so far away and so wide, and let go.
+    let hold = |axis: &str, stick: f32, what: &str, is_so: &dyn Fn(f32, f32) -> bool| {
+        bench.trigger(RIGHT, 1.0);
+        bench.test().set_input(RIGHT, axis, stick);
+        wait_until(what, || {
+            let record = bench.overlay("desktop");
+            is_so((on_overlay(&record, Vec2::splat(0.5), FLAT) - Vec3::Y * 1.7).length(), record.state.width_m)
+        });
+        bench.test().set_input(RIGHT, axis, 0.0);
+        bench.frames(2);
+        bench.trigger(RIGHT, 0.0);
+    };
+    hold("/input/thumbstick/y", 1.0, "it is farther away", &|away, _| away > 1.6);
+    hold("/input/thumbstick/x", 1.0, "it is wider", &|_, wide| wide > 1.4);
+    hold("/input/thumbstick/y", -1.0, "it is closer", &|away, _| away < 1.2);
+    hold("/input/thumbstick/x", -1.0, "it is narrower", &|_, wide| wide < 1.0);
+}
+
+#[test]
+fn a_wand_moves_and_resizes_what_it_holds_with_its_trackpad() {
+    let bench = desktop_on(TestOptions { sticks: false, ..TestOptions::default() }, "dock-detach");
+    let detached = || bench.test().config().dashboard.desktop.detached;
+    let finger = |x: f32, y: f32| {
+        bench.test().set_input(RIGHT, "/input/trackpad/x", x);
+        bench.test().set_input(RIGHT, "/input/trackpad/y", y);
+        bench.frames(2);
+    };
+    let touch = |on: bool| {
+        bench.test().set_input(RIGHT, "/input/trackpad/touch", if on { 1.0 } else { 0.0 });
+        bench.frames(2);
+    };
+    // Hold it, with the thumb anywhere on the trackpad, and then swipe.  The
+    // hand stays where it is all the time.  Returns how far away the desktop
+    // is then, and how wide.
+    bench.point_at(RIGHT, "strip-handle");
+    let hold = |from: Vec2, to: Vec2| {
+        finger(from.x, from.y);
+        touch(true);
+        bench.trigger(RIGHT, 1.0);
+        (0..=20).map(|step| from.lerp(to, step as f32 / 20.0)).for_each(|at| finger(at.x, at.y));
+        bench.trigger(RIGHT, 0.0);
+        touch(false);
+        let record = bench.overlay("desktop");
+        let way = on_overlay(&record, Vec2::splat(0.5), FLAT) - Vec3::Y * 1.7;
+        (Vec2::new(way.x, way.z).length(), record.state.width_m)
+    };
+    let first = hold(Vec2::new(0.6, 0.5), Vec2::new(0.62, 0.47));
+    assert!(near(first.0, 1.15, 0.01) && near(first.1, 1.0, 1e-3), "a thumb that only lies there: {first:?}");
+    let farther = hold(Vec2::ZERO, Vec2::new(0.05, 0.8));
+    assert!(farther.0 > first.0 * 1.2 && farther.1 == first.1, "{first:?} {farther:?}");
+    let larger = hold(Vec2::new(-0.4, 0.1), Vec2::new(0.4, 0.0));
+    assert!(near(larger.0, farther.0, 0.1) && larger.1 > farther.1 * 1.2, "{farther:?} {larger:?}");
+    let is_saved = || detached().place.is_some_and(|place| near(place.away, larger.0, 2e-3)) && near(detached().width, larger.1, 2e-3);
+    wait_until("that is saved", is_saved);
+}
+
+#[test]
+fn a_place_that_is_forgotten_on_the_pc_counts_at_once() {
+    let place = openvrx_config::desktop::DetachedPlace { turn: 30.0, lift: 0.4, away: 2.5 };
+    let bench = desktop_with("dock-detach", |c| c.detached.place = Some(place));
+    let middle = || on_overlay(&bench.overlay("desktop"), Vec2::splat(0.5), FLAT);
+    assert!(middle().x < -0.6, "{}", middle());
+    // Other settings leave it where it is.
+    bench.test().change_config(|config| config.dashboard.desktop.detached.curvature = 0.0);
+    wait_until("it is flat", || bench.overlay("desktop").state.curvature == 0.0);
+    assert!(middle().x < -0.6, "{}", middle());
+    bench.test().change_config(|config| config.dashboard.desktop.detached.place = None);
+    wait_until("it is beside the dashboard", || middle().x > 0.6 && middle().z > -1.5);
+}
+
+fn shows(bench: &Bench, name: &str) -> bool {
+    bench.visible().iter().any(|visible| visible == name)
+}
+
+/// Where the middle of an overlay is, in degrees to the right of where the
+/// user looks at first.
+fn direction(bench: &Bench, name: &str) -> f32 {
+    let way = on_overlay(&bench.overlay(name), Vec2::splat(0.5), FLAT) - Vec3::Y * 1.7;
+    way.x.atan2(-way.z).to_degrees()
+}
+
+/// The keyboard stands before the desktop in the room, and not in the bar's
+/// place.
+fn types_before_the_desktop(bench: &Bench) -> bool {
+    shows(bench, "keyboard") && shows(bench, "bar") && near(direction(bench, "keyboard"), direction(bench, "desktop"), 3.0)
+}
+
+#[test]
+fn the_keyboard_for_a_desktop_beside_the_dashboard_stands_before_that() {
+    let bench = desktop_at("dock-detach");
+    let (shows, direction) = (|name: &str| shows(&bench, name), |name: &str| direction(&bench, name));
+    click_below(&bench, "strip-keyboard");
+    wait_until("the keyboard is before it", || types_before_the_desktop(&bench));
+    bench.pc.events.lock().unwrap().clear();
+    bench.click("key:Enter");
+    let is_key = |event: &InputEvent| matches!(event, InputEvent::Key(stroke) if stroke.code == 0x1C);
+    assert_eq!(bench.pc.events.lock().unwrap().iter().filter(|event| is_key(event)).count(), 2);
+    // Back on the dashboard it goes on there.
+    bench.click("strip-panel");
+    wait_until("it is in the bar's place", || !shows("bar") && near(direction("keyboard"), 0.0, 1.0));
+    bench.click("key:Hide");
+    wait_until("the bar is back", || shows("bar") && !shows("keyboard"));
+}
+
+#[test]
+fn the_keyboard_stands_before_a_desktop_beside_the_dashboard_also_when_that_reaches_behind_it() {
+    let bench = desktop_with("dock-detach", |c| c.detached.width = 1.5);
+    click_below(&bench, "strip-keyboard");
+    wait_until("the keyboard is before it", || types_before_the_desktop(&bench));
+}
+
+#[test]
+fn the_keyboard_goes_where_its_desktop_goes() {
+    let bench = desktop_at("dock-detach");
+    let is_at = |degrees: f32| near(direction(&bench, "desktop"), degrees, 3.0) && types_before_the_desktop(&bench);
+    click_below(&bench, "strip-keyboard");
+    wait_until("the keyboard is before the desktop", || is_at(58.0));
+    // To the left, by the handle.
+    bench.point_at(RIGHT, "strip-handle");
+    bench.trigger(RIGHT, 1.0);
+    bench.point(RIGHT, Vec3::new(-0.95, 1.3, -0.65));
+    bench.trigger(RIGHT, 0.0);
+    wait_until("it stands on the left", || direction(&bench, "desktop") < -40.0 && types_before_the_desktop(&bench));
+    bench.click("strip-bring");
+    wait_until("both are back", || is_at(58.0));
+    // The user turns to the left and has the dashboard come there.
+    let turned = Quat::from_rotation_y(90.0_f32.to_radians());
+    bench.test().set_pose(HEADSET, Pose { position: Vec3::new(0.0, 1.7, 0.0), orientation: turned, ..Pose::identity_valid() });
+    bench.click("recenter");
+    wait_until("both have come along", || is_at(58.0 - 90.0));
+    // In line with the dashboard it is in the bar's place.
+    bench.click("view-theater");
+    wait_until("it is before the theater", || !shows(&bench, "bar") && near(direction(&bench, "keyboard"), -90.0, 3.0));
+}
+
+#[test]
+fn the_keyboard_for_a_desktop_in_line_with_the_dashboard_takes_the_bar_s_place() {
+    let bench = desktop_at("dock-theater");
+    click_below(&bench, "strip-keyboard");
+    wait_until("the keyboard is there", || bench.visible().iter().any(|name| name == "keyboard"));
+    let middle = on_overlay(&bench.overlay("keyboard"), Vec2::splat(0.5), FLAT);
+    assert!(!bench.visible().iter().any(|name| name == "bar") && near(middle.x, 0.0, 0.02), "{middle} {:?}", bench.visible());
+}
+
+#[test]
+fn a_desktop_that_can_not_be_captured_is_dark_until_it_can() {
+    let bench = desktop_at("dock-detach");
+    let light = || bench.overlay("desktop").state.color[0];
+    assert_eq!(light(), 1.0);
+    *bench.pc.problem.lock().unwrap() = Some("Windows shows a page of its own.".into());
+    wait_until("nobody takes it for the desktop", || light() < 0.5);
+    let record = bench.overlay("desktop").state;
+    assert!(record.visible && record.color[1] == record.color[0] && record.color[3] == 1.0, "{:?}", record.color);
+    // Also while the dashboard is closed, and once it is open again.
+    bench.close();
+    wait_until("only the desktop is left", || bench.visible() == ["desktop"]);
+    assert!(light() < 0.5);
+    bench.open();
+    assert!(light() < 0.5);
+    *bench.pc.problem.lock().unwrap() = None;
+    wait_until("it is shown again", || light() == 1.0);
+}
+
+#[test]
+fn the_buttons_below_the_desktop_press_keys_and_choose_the_next_click() {
+    let bench = desktop_at("dock-detach");
+    bench.pc.events.lock().unwrap().clear();
+    click_below(&bench, "hotkey-copy");
+    let strokes: Vec<(u16, bool)> = std::mem::take(&mut *bench.pc.events.lock().unwrap())
+        .iter()
+        .filter_map(|e| if let InputEvent::Key(stroke) = e { Some((stroke.code, stroke.down)) } else { None })
+        .collect();
+    assert_eq!(strokes.len(), 4, "{strokes:?}");
+    assert_eq!((strokes[0], strokes[3]), ((0x1D, true), (0x1D, false)));
+
+    let point = |uv: Vec2| bench.point(RIGHT, on_overlay(&bench.overlay("desktop"), uv, FLAT));
+    click_below(&bench, "click-right");
+    point(Vec2::splat(0.4));
+    assert_eq!(pressed(&bench), [(MouseButton::Right, true), (MouseButton::Right, false)]);
+    assert_eq!(pressed(&bench), LEFT_CLICK, "only once");
+    click_below(&bench, "click-hold");
+    point(Vec2::splat(0.4));
+    assert_eq!(pressed(&bench), LEFT_CLICK[..1]);
+    point(Vec2::splat(0.6));
+    assert_eq!(pressed(&bench), LEFT_CLICK[1..], "it is dropped there");
+}
+
+#[test]
+fn what_the_user_sets_about_the_desktop_can_be_seen_at_once() {
+    let bench = desktop_at("dock-detach");
+    let desktop = || bench.overlay("desktop").state;
+    let config = || bench.test().config().dashboard.desktop;
+    let (width, bend) = (desktop().width_m, desktop().curvature);
+    bench.click("detached-width+");
+    wait_until("it is wider", || desktop().width_m > width + 0.01);
+    bench.click("detached-curvature-");
+    wait_until("it is flatter", || desktop().curvature < bend);
+    bench.click("screen-opacity-");
+    wait_until("it is fainter", || near(desktop().color[3], config().opacity, 1e-3) && config().opacity < 1.0);
+
+    // It stays while the dashboard is closed, without anything to click,
+    // until the user doesn't want that.
+    bench.close();
+    wait_until("only the desktop is left", || bench.visible() == ["desktop"]);
+    bench.open();
+    bench.click("screen-stays");
+    wait_until("that is saved", || !config().stays);
+    bench.close();
+    wait_until("nothing is left", || bench.visible().is_empty());
+}
+
+#[test]
+fn the_stick_scrolls_the_desktop_as_fast_and_in_the_direction_the_user_wants() {
+    let scrolled = |speed: f32, reversed: bool| {
+        let bench = desktop_with("dock-detach", |c| (c.scroll_speed, c.scroll_reversed) = (speed, reversed));
+        bench.point(RIGHT, on_overlay(&bench.overlay("desktop"), Vec2::splat(0.5), FLAT));
+        bench.pc.events.lock().unwrap().clear();
+        let start = Instant::now();
+        bench.test().set_input(RIGHT, "/input/thumbstick/y", 1.0);
+        while start.elapsed() < Duration::from_millis(900) {
+            bench.frames(2);
+        }
+        bench.test().set_input(RIGHT, "/input/thumbstick/y", 0.0);
+        bench.frames(8);
+        let events = bench.pc.events.lock().unwrap();
+        let steps = |e: &InputEvent| if let InputEvent::Wheel { sideways: false, steps } = e { *steps } else { 0 };
+        events.iter().map(steps).sum::<i32>() as f32 / start.elapsed().as_secs_f32()
+    };
+    let (usual, fast, reversed) = (scrolled(1.0, false), scrolled(3.0, false), scrolled(1.0, true));
+    assert!(usual > 0.0 && fast > usual * 1.8 && reversed < 0.0, "{usual} {fast} {reversed}");
+}
+
+#[test]
+fn a_calm_hand_has_a_beam_that_stands_in_the_room_unless_steadiness_is_off() {
+    for (steadiness, stands) in [(Steadiness::Normal, true), (Steadiness::Off, false)] {
+        let bench = desktop_with("dock-detach", |c| c.steadiness = steadiness);
+        bench.point(RIGHT, on_overlay(&bench.overlay("desktop"), Vec2::splat(0.5), FLAT));
+        bench.frames(40);
+        for name in ["beam.1", "beam.2"] {
+            let anchor = bench.overlay(name).state.anchor;
+            assert_eq!(matches!(anchor, OverlayAnchor::Room { .. }), stands, "{steadiness:?} {anchor:?}");
+        }
+    }
+}
+
+#[test]
+fn a_detached_desktop_comes_along_only_when_it_is_told_to() {
+    for follow in [false, true] {
+        let bench = desktop_with("dock-detach", |c| c.detached.follow = follow);
+        let middle = || on_overlay(&bench.overlay("desktop"), Vec2::splat(0.5), FLAT);
+        let before = middle();
+        click_below(&bench, "strip-keyboard");
+        wait_until("the keyboard is before it", || types_before_the_desktop(&bench));
+        bench.point_at(RIGHT, "key:Enter");
+        // The user turns to the left, and the desktop belongs to the right
+        // of where they look.
+        let turned = Quat::from_rotation_y(1.8);
+        bench.test().set_pose(HEADSET, Pose { position: Vec3::new(0.0, 1.7, 0.0), orientation: turned, ..Pose::identity_valid() });
+        bench.frames(60);
+        assert!(middle().abs_diff_eq(before, 1e-3), "it doesn't run away from who types on it");
+        bench.point(RIGHT, Vec3::new(0.0, 2.6, -1.0));
+        bench.frames(200);
+        let after = middle();
+        if follow {
+            let seen = turned.inverse() * (after - Vec3::Y * 1.7);
+            assert!(seen.x > 0.5 && seen.z < 0.0 && after.distance(before) > 0.8, "{seen}");
+        } else {
+            assert!(after.abs_diff_eq(before, 1e-3), "{before} {after}");
+        }
+        assert!(types_before_the_desktop(&bench), "{} {}", direction(&bench, "keyboard"), direction(&bench, "desktop"));
+    }
+}
+
+#[test]
+fn a_detached_desktop_waits_for_whoever_turns_to_it() {
+    let bench = desktop_with("dock-detach", |c| c.detached.follow = true);
+    let middle = || on_overlay(&bench.overlay("desktop"), Vec2::splat(0.5), FLAT);
+    let before = middle();
+    for step in 1..=40 {
+        let turned = Quat::from_rotation_y(-58.0_f32.to_radians() * step as f32 / 40.0);
+        bench.test().set_pose(HEADSET, Pose { position: Vec3::new(0.0, 1.7, 0.0), orientation: turned, ..Pose::identity_valid() });
+        bench.frames(2);
+    }
+    bench.frames(150);
+    assert!(middle().abs_diff_eq(before, 1e-2), "{before} {}", middle());
+}
+
+#[test]
+fn the_desktop_on_a_hand_has_the_size_and_the_lean_the_user_wants() {
+    let bench = desktop_with("dock-left", |c| (c.hand.width, c.hand.lean) = (0.5, 0.0));
+    let hand = Pose { position: Vec3::new(-0.2, 1.1, -0.4), orientation: Quat::IDENTITY, ..Pose::identity_valid() };
+    bench.test().set_pose(LEFT, hand);
+    bench.frames(60);
+    let record = bench.overlay("desktop");
+    assert!(near(record.state.width_m, 0.5, 1e-3));
+    let (top, bottom) = (on_overlay(&record, Vec2::new(0.5, 0.0), FLAT), on_overlay(&record, Vec2::new(0.5, 1.0), FLAT));
+    assert!(near(top.z, bottom.z, 2e-3) && top.y > bottom.y, "it is upright: {top} {bottom}");
 }
 
 fn application(key: &str, name: &str, problem: Option<&str>) -> ApplicationEntry {
@@ -897,9 +1429,12 @@ fn a_missing_play_area_is_mentioned_once_and_not_twice() {
     bench.click("setup-next");
     bench.close();
     assert_eq!(told(&bench, 9), ["Your play area isn't finished"]);
+    // It is nobody's turn, but the runtime knows that they can go on.
+    assert!(bench.test().room_set_up_by().is_none() && bench.test().room_setup_is_left());
     // Given up: nothing new to say, however often it is closed.
     bench.open();
     bench.click("setup-cancel");
+    wait_until("the runtime knows that, too", || bench.test().room_set_up_by().is_none() && !bench.test().room_setup_is_left());
     for _ in 0..2 {
         bench.close();
         assert!(told(&bench, 1).is_empty());

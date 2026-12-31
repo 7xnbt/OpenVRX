@@ -65,28 +65,48 @@ pub struct EnvironmentConfig {
     pub floor_grid: bool,
     /// Brightness, 1 is normal.
     pub brightness: f32,
-    /// Panorama picture (2:1) of the user's own, shown instead of SteamVR's
+    /// Panorama picture (2:1) of the user's own, shown instead of the
     /// background.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub panorama: Option<PathBuf>,
-    /// Which of SteamVR's backgrounds is shown, by its file name in
-    /// SteamVR's `resources/backgrounds`.
-    pub steamvr_background: String,
+    /// Which of [`BACKGROUNDS`] is shown.  Empty is none: then there are only
+    /// the plain colours.  (Earlier versions showed SteamVR's backgrounds and
+    /// had their file names in `steamvr_background`.)
+    #[serde(alias = "steamvr_background", deserialize_with = "background_of_today")]
+    pub background: String,
+    /// Which size the picture has around the user.
+    pub dome: DomeConfig,
 }
 
-/// The background SteamVR shows unless its user chose another.
-pub const STEAMVR_DEFAULT_BACKGROUND: &str = "aurorasky.png";
+/// OpenVRX's backgrounds by name, the default first.  The pictures are in
+/// `openvrx_assets::backgrounds`.
+pub const BACKGROUNDS: [&str; 6] = ["aurora", "mountain_night", "quiet_horizon", "blue_hour", "dunes", "morning_mist"];
+/// The background that is shown unless the user chose another.
+pub const DEFAULT_BACKGROUND: &str = BACKGROUNDS[0];
+
+/// A background's name from a settings file.  The ones of SteamVR that earlier
+/// versions showed become OpenVRX's of the same mood, and one nobody knows (any
+/// more) the default.
+pub fn background_of_today<'de, D: serde::Deserializer<'de>>(file: D) -> Result<String, D::Error> {
+    let name = String::deserialize(file)?;
+    Ok(match name.trim() {
+        "" => String::new(),
+        "aurorasky.png" => "aurora".to_owned(),
+        "night_mountains.png" => "mountain_night".to_owned(),
+        "transition_background.png" => "quiet_horizon".to_owned(),
+        name => BACKGROUNDS.into_iter().find(|known| *known == name).unwrap_or(DEFAULT_BACKGROUND).to_owned(),
+    })
+}
 
 impl EnvironmentConfig {
-    /// The picture shown all around: the user's own panorama, else SteamVR's
-    /// background, whose file `steamvr` finds.  `None` when the place is off
-    /// or SteamVR has no backgrounds on this PC; then there are only plain
-    /// colours.
-    pub fn picture(&self, steamvr: impl FnOnce(&str) -> Option<PathBuf>) -> Option<PathBuf> {
+    /// The picture shown all around: the user's own panorama, else the
+    /// background, which `included` finds by its name.  `None` when the place
+    /// is off or has no background; then there are only plain colours.
+    pub fn picture<P: From<PathBuf>>(&self, included: impl FnOnce(&str) -> Option<P>) -> Option<P> {
         if !self.enabled {
             return None;
         }
-        self.panorama.clone().or_else(|| steamvr(&self.steamvr_background))
+        self.panorama.clone().map(P::from).or_else(|| included(&self.background))
     }
 }
 
@@ -100,7 +120,8 @@ impl Default for EnvironmentConfig {
             floor_grid: true,
             brightness: 1.0,
             panorama: None,
-            steamvr_background: STEAMVR_DEFAULT_BACKGROUND.to_owned(),
+            background: DEFAULT_BACKGROUND.to_owned(),
+            dome: DomeConfig::default(),
         }
     }
 }
@@ -117,6 +138,8 @@ pub use crate::boundary::{
 pub use openvrx_brand::look::DashboardColors;
 
 use crate::dashboard::DashboardLayout;
+use crate::desktop::DesktopConfig;
+use crate::dome::DomeConfig;
 
 /// The dashboard in the headset.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -146,6 +169,8 @@ pub struct DashboardConfig {
     pub colors: DashboardColors,
     /// What it consists of.
     pub layout: DashboardLayout,
+    /// The PC's desktop, and the pointer.
+    pub desktop: DesktopConfig,
 }
 
 impl Default for DashboardConfig {
@@ -163,6 +188,7 @@ impl Default for DashboardConfig {
             batteries: true,
             colors: DashboardColors::Theme,
             layout: DashboardLayout::default(),
+            desktop: DesktopConfig::default(),
         }
     }
 }
@@ -205,7 +231,8 @@ fn check(name: &str, value: f32, range: RangeInclusive<f32>) -> Result<(), Strin
 impl EnvironmentConfig {
     /// Check value ranges.
     pub fn validate(&self) -> Result<(), String> {
-        check("environment brightness", self.brightness, BRIGHTNESS_RANGE)
+        check("environment brightness", self.brightness, BRIGHTNESS_RANGE)?;
+        self.dome.validate()
     }
 }
 
@@ -229,7 +256,8 @@ impl DashboardConfig {
         check("dashboard curvature", self.curvature, FRACTION)?;
         check("dashboard opacity", self.opacity, FRACTION)?;
         check("dashboard dimming", self.dim, FRACTION)?;
-        check("pointer beam length", self.laser_length, LASER_LENGTH_RANGE)
+        check("pointer beam length", self.laser_length, LASER_LENGTH_RANGE)?;
+        self.desktop.validate()
     }
 }
 
@@ -327,28 +355,44 @@ mod tests {
     }
 
     #[test]
-    fn steamvr_s_background_is_shown_unless_the_user_chose_otherwise() {
-        let steamvr = |name: &str| Some(PathBuf::from("steamvr").join(name));
+    fn the_background_is_shown_unless_the_user_chose_otherwise() {
+        let included = |name: &str| (!name.is_empty()).then(|| PathBuf::from("included").join(name));
         let stock = EnvironmentConfig::default();
-        assert_eq!(stock.picture(steamvr), Some(PathBuf::from("steamvr").join("aurorasky.png")));
-        assert_eq!(stock.picture(|_| None), None, "without SteamVR there are plain colours");
+        assert_eq!(stock.picture(included), Some(PathBuf::from("included").join("aurora")));
+        assert_eq!(EnvironmentConfig { background: String::new(), ..stock.clone() }.picture(included), None, "there are plain colours");
         let own = EnvironmentConfig { panorama: Some("hall.jpg".into()), ..stock.clone() };
-        assert_eq!(own.picture(steamvr), Some(PathBuf::from("hall.jpg")));
-        assert_eq!(EnvironmentConfig { enabled: false, ..own }.picture(steamvr), None);
+        assert_eq!(own.picture(included), Some(PathBuf::from("hall.jpg")));
+        assert_eq!(EnvironmentConfig { enabled: false, ..own }.picture(included), None);
         let older: EnvironmentConfig = toml::from_str("brightness = 0.5").unwrap();
-        assert_eq!(older.steamvr_background, "aurorasky.png");
+        assert_eq!(older.background, DEFAULT_BACKGROUND);
     }
 
     #[test]
-    fn who_had_chosen_openvrx_s_own_sky_gets_steamvr_s_background() {
-        // A whole file of the version that still had it.
-        let text = toml::to_string_pretty(&crate::RuntimeConfig::default()).unwrap();
-        let old = text.replacen("steamvr_background = ", "drawn = true\nsteamvr_background = ", 1);
-        assert!(old.contains("\ndrawn = true\n"), "{old}");
-        let config = crate::parse(&old).unwrap();
-        assert_eq!(config, crate::RuntimeConfig::default());
-        assert_eq!(config.environment.picture(|name| Some(name.into())), Some(PathBuf::from(STEAMVR_DEFAULT_BACKGROUND)));
-        assert!(!toml::to_string_pretty(&config).unwrap().contains("drawn"));
+    fn who_had_a_background_of_steamvr_gets_the_one_of_the_same_mood() {
+        // A whole file as earlier versions wrote it, the oldest with the
+        // choice of a sky OpenVRX drew itself.
+        let new = toml::to_string_pretty(&crate::RuntimeConfig::default()).unwrap();
+        assert!(new.contains("\nbackground = \"aurora\"\n"), "{new}");
+        for (name, now) in [
+            ("aurorasky.png", "aurora"),
+            ("night_mountains.png", "mountain_night"),
+            ("transition_background.png", "quiet_horizon"),
+            ("beach.png", "aurora"),
+            ("", ""),
+        ] {
+            let old = new.replacen("background = \"aurora\"", &format!("drawn = true\nsteamvr_background = \"{name}\""), 1);
+            let config = crate::parse(&old).unwrap();
+            assert_eq!(config.environment, EnvironmentConfig { background: now.to_owned(), ..Default::default() }, "{name}");
+            let again = toml::to_string_pretty(&config).unwrap();
+            assert!(!again.contains("steamvr_background") && !again.contains("drawn"), "{again}");
+            assert_eq!(crate::parse(&again).unwrap(), config);
+        }
+        // A picture of the user's own stays, and so does every new choice.
+        let own: EnvironmentConfig = toml::from_str("panorama = \"hall.jpg\"\nsteamvr_background = \"night_mountains.png\"").unwrap();
+        assert_eq!((own.panorama, own.background.as_str()), (Some("hall.jpg".into()), "mountain_night"));
+        for name in BACKGROUNDS {
+            assert_eq!(toml::from_str::<EnvironmentConfig>(&format!("background = \"{name}\"")).unwrap().background, name);
+        }
     }
 
     #[test]

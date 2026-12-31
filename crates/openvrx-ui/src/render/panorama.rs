@@ -4,12 +4,12 @@
 //! is straight ahead), top to bottom from the zenith to the ground, so it is
 //! twice as wide as it is high.  It is decoded on a thread of its own.
 
-use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use eframe::glow;
 use eframe::glow::HasContext as _;
+use openvrx_assets::backgrounds::Picture;
 use openvrx_assets::Rgba;
 
 use super::gpu;
@@ -31,29 +31,29 @@ enum State {
 
 /// The picture that is shown.
 pub struct Panorama {
-    path: Option<PathBuf>,
+    picture: Option<Picture>,
     state: State,
 }
 
 impl Default for Panorama {
     fn default() -> Self {
-        Panorama { path: None, state: State::Nothing }
+        Panorama { picture: None, state: State::Nothing }
     }
 }
 
 impl Panorama {
-    /// Show the picture at `path`, or none.  Loading takes a moment; until
+    /// Show `picture`, or none.  Loading takes a moment; until
     /// then there is none.
     ///
     /// # Safety
     /// The renderer's OpenGL context must be current.
-    pub unsafe fn update(&mut self, gl: &glow::Context, path: Option<&Path>) {
+    pub unsafe fn update(&mut self, gl: &glow::Context, picture: Option<&Picture>) {
         let retry = matches!(&self.state, State::Failed(_, at) if at.elapsed() > RETRY);
-        if self.path.as_deref() != path || retry {
+        if self.picture.as_ref() != picture || retry {
             self.free(gl);
-            self.path = path.map(Path::to_owned);
-            if let Some(path) = path {
-                self.state = State::Loading(start(path));
+            self.picture = picture.cloned();
+            if let Some(picture) = picture {
+                self.state = State::Loading(start(picture));
             }
         }
         let State::Loading(receiver) = &self.state else { return };
@@ -67,7 +67,7 @@ impl Panorama {
         self.state = match shown {
             Ok(texture) => State::Ready(texture),
             Err(why) => {
-                tracing::warn!(path = ?self.path, error = %why, "the panorama picture can't be shown");
+                tracing::warn!(picture = ?self.picture.as_ref().map(name), error = %why, "the panorama picture can't be shown");
                 State::Failed(why, Instant::now())
             }
         };
@@ -97,17 +97,17 @@ impl Panorama {
         if let State::Ready(texture) = std::mem::replace(&mut self.state, State::Nothing) {
             gl.delete_texture(texture);
         }
-        self.path = None;
+        self.picture = None;
     }
 }
 
 /// Load a picture on its own thread.
-fn start(path: &Path) -> Receiver<Result<Rgba, String>> {
+fn start(picture: &Picture) -> Receiver<Result<Rgba, String>> {
     let (tx, rx) = std::sync::mpsc::channel();
-    let path = path.to_owned();
+    let picture = picture.clone();
     let spawned = std::thread::Builder::new().name("openvrx-panorama".into()).spawn(move || {
         // Nobody waits for it any more when another picture was chosen.
-        let _ = tx.send(load(&path));
+        let _ = tx.send(load(&picture));
     });
     if let Err(e) = spawned {
         // The receiver is closed, which counts as failed.
@@ -116,8 +116,16 @@ fn start(path: &Path) -> Receiver<Result<Rgba, String>> {
     rx
 }
 
-fn load(path: &Path) -> Result<Rgba, String> {
-    let image = Rgba::load(path).map_err(|e| e.to_string())?.limited(MAX_WIDTH);
+/// The picture in words for the log.
+fn name(picture: &Picture) -> String {
+    match picture {
+        Picture::Own(path) => path.display().to_string(),
+        Picture::Included(background) => background.name.to_owned(),
+    }
+}
+
+fn load(picture: &Picture) -> Result<Rgba, String> {
+    let image = picture.load().map_err(|e| e.to_string())?.limited(MAX_WIDTH);
     if image.width == 0 || image.height == 0 {
         return Err("the picture is empty".to_owned());
     }
@@ -131,6 +139,6 @@ mod tests {
     #[test]
     fn a_file_that_is_no_picture_says_so() {
         let missing = std::env::temp_dir().join(format!("openvrx-no-panorama-{}.png", std::process::id()));
-        assert!(load(&missing).is_err_and(|why| !why.is_empty()));
+        assert!(load(&Picture::Own(missing)).is_err_and(|why| !why.is_empty()));
     }
 }

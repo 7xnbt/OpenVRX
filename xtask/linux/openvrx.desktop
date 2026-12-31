@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=OpenVRX
+Comment=Virtual reality runtime
+Exec=openvrx
+Icon=openvrx
+Terminal=false
+Categories=Utility;
+StartupWMClass=openvrx

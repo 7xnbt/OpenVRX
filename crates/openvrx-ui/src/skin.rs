@@ -16,6 +16,7 @@ mod ink;
 mod paint;
 pub mod pictures;
 mod presets;
+mod small_text;
 
 pub use fill::{Background, FillKind, ImageFit};
 pub use ink::Ink;
@@ -23,6 +24,7 @@ pub use openvrx_assets::tint::{IconAnimation, IconSkin, IconTint};
 pub use openvrx_brand::gradient::{Gradient, Rgba8};
 pub use paint::{paint_background, paint_border, paint_logo, paint_shadow, BackgroundCache};
 pub use presets::Basis;
+pub use small_text::SmallText;
 
 /// The window outline.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

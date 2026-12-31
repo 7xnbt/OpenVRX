@@ -26,6 +26,9 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath};
 
+/// What the system is called in messages.
+pub(crate) const NAME: &str = "Windows";
+
 /// While this exists, the thread that made it lets the others of its process
 /// go first.
 ///
@@ -126,6 +129,46 @@ pub(crate) fn local_app_data() -> Option<PathBuf> {
     // SAFETY: allocated by the call above, or null, which is allowed.
     unsafe { CoTaskMemFree(text.cast()) };
     path
+}
+
+/// `relative` below `folder`, both kinds of slashes allowed.
+///
+/// Always below, even when `relative` looks like a path from a drive's root:
+/// [`Path::join`] would forget `folder` then.
+pub(crate) fn below(folder: &Path, relative: &str) -> PathBuf {
+    let mut path = folder.as_os_str().to_owned();
+    for part in relative.split(['/', '\\']).filter(|part| !matches!(*part, "" | ".")) {
+        // Only the root of a drive ends with one.
+        if !path.as_encoded_bytes().ends_with(b"\\") {
+            path.push("\\");
+        }
+        path.push(part);
+    }
+    PathBuf::from(path)
+}
+
+/// A path in a form that can be compared.
+pub(crate) fn comparable(path: &Path) -> String {
+    let text = path.to_string_lossy().replace('/', "\\").to_lowercase();
+    // `components` would drop these too, but not in front of `..`.
+    let mut parts: Vec<&str> = Vec::new();
+    for (index, part) in text.split('\\').enumerate() {
+        match part {
+            "." => {}
+            // Only the two in front of a network path mean something.
+            "" if index > 1 || parts.first().is_some_and(|first| !first.is_empty()) => {}
+            ".." if parts.last().is_some_and(|last| !last.is_empty() && *last != ".." && !last.ends_with(':')) => {
+                parts.pop();
+            }
+            part => parts.push(part),
+        }
+    }
+    parts.join("\\")
+}
+
+/// Where OpenVR's file of runtimes is, unless a variable names another one.
+pub(crate) fn usual_openvr_path_file() -> Option<PathBuf> {
+    Some(local_app_data()?.join("openvr").join("openvrpaths.vrpath"))
 }
 
 /// The language of the user's Windows the way OpenVR's manifests write it:

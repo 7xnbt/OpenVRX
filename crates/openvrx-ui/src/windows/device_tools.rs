@@ -24,7 +24,7 @@ pub struct Ask {
 impl Ask {
     /// A question that is never answered, so that what a test put in place
     /// stays.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub fn unanswered() -> Self {
         let (reply, answer) = mpsc::channel();
         std::mem::forget(reply);

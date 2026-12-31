@@ -3,7 +3,11 @@
 //! OpenVRX.  Nothing is started or loaded for that, and only the usual places
 //! are looked at, so that a large game doesn't cost more than a small one.
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod linux;
 mod pe;
+#[cfg(windows)]
+mod windows;
 
 use std::path::{Path, PathBuf};
 
@@ -11,10 +15,13 @@ use openvrx_ipc::session::AppApi;
 pub(crate) use pe::Machine;
 use serde::{Deserialize, Serialize};
 
-/// The library of each interface that programs bring along.
-const LIBRARIES: [(AppApi, &str); 2] = [(AppApi::OpenVr, "openvr_api.dll"), (AppApi::OpenXr, "openxr_loader.dll")];
-/// Where they lie below the program's folder when no known engine is used.
-const PLAIN_PLACES: [&str; 7] = ["bin", r"bin\win64", r"bin\x64", "x64", "win64", "lib", "plugins"];
+use crate::files::below;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use linux as system;
+use system::headers;
+pub(crate) use system::unsuitable;
+#[cfg(windows)]
+use windows as system;
 
 /// Files and folders that give away a program that checks what is loaded
 /// into the game.
@@ -43,21 +50,29 @@ impl Findings {
 /// Look at `program` and around it.  `install` is the folder of the whole
 /// application when that is known.
 pub(crate) fn inspect(program: &Path, install: Option<&Path>) -> Findings {
-    if let Some(problem) = unsuitable(program) {
-        return Findings::problem(problem);
-    }
-    let headers = match pe::headers(program) {
+    unsuitable(program).map_or_else(|| look_into(program, install), Findings::problem)
+}
+
+/// The same for a program of a Steam app.
+pub(crate) fn inspect_for_steam(program: &Path, install: Option<&Path>) -> Findings {
+    system::unsuitable_for_steam(program).map_or_else(|| look_into(program, install), Findings::problem)
+}
+
+fn look_into(program: &Path, install: Option<&Path>) -> Findings {
+    let headers = match headers(program) {
         Ok(Some(headers)) => headers,
-        Ok(None) => return Findings::problem(format!("{} is not a Windows program.", shown(program))),
+        Ok(None) => return Findings::problem(format!("{} {}.", shown(program), system::NO_PROGRAM)),
         Err(error) => return Findings::problem(format!("{} can't be read: {error}", shown(program))),
     };
     let places = places(program, install);
     let mut findings = Findings::default();
     let mut has_64_bit = false;
-    for (api, library) in LIBRARIES {
+    for (api, library) in system::LIBRARIES {
         let machines: Vec<Machine> = places.folders.iter().filter_map(|folder| machine_of(&folder.join(library))).collect();
         if !machines.is_empty() {
-            findings.apis.push(api);
+            if !findings.apis.contains(&api) {
+                findings.apis.push(api);
+            }
             has_64_bit |= machines.contains(&Machine::X64);
         }
     }
@@ -71,22 +86,13 @@ pub(crate) fn inspect(program: &Path, install: Option<&Path>) -> Findings {
     if let Some((_, name)) = guard {
         findings.notes.push(format!("{name} watches over this application and may refuse OpenVRX's libraries."));
     }
-    let wrapped = headers.steam_protection || places.programs.iter().any(|path| matches!(pe::headers(path), Ok(Some(h)) if h.steam_protection));
+    // Where Steam starts its games itself that changes nothing.
+    let is_wrapped = |path: &PathBuf| matches!(pe::headers(path), Ok(Some(headers)) if headers.steam_protection);
+    let wrapped = cfg!(windows) && (headers.steam_protection || places.programs.iter().any(is_wrapped));
     if wrapped {
         findings.notes.push("Steam's copy protection may start it a second time through Steam, and then it runs without OpenVRX.".into());
     }
     findings
-}
-
-/// Why `program` is nothing that OpenVRX can start, judging by its name.
-pub(crate) fn unsuitable(program: &Path) -> Option<String> {
-    let is_program = program.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("exe"));
-    if !is_program {
-        // Scripts would run in a command prompt, which makes something else
-        // of their arguments, and nobody knows what they start in the end.
-        return Some(format!("It is started by {}, and OpenVRX can only start programs (.exe).", shown(program)));
-    }
-    (!program.is_file()).then(|| format!("Its program {} is missing.", shown(program)))
 }
 
 /// The file's name, for a message.
@@ -99,7 +105,7 @@ fn machine_of(library: &Path) -> Option<Machine> {
     if !library.is_file() {
         return None;
     }
-    match pe::headers(library) {
+    match headers(library) {
         Ok(headers) => headers.map(|headers| headers.machine),
         Err(error) => {
             tracing::debug!(path = %library.display(), %error, "a library can't be read");
@@ -122,7 +128,7 @@ fn places(program: &Path, install: Option<&Path>) -> Places {
     };
     let mut folders = vec![folder.to_owned()];
     folders.extend(install.filter(|install| *install != folder).map(Path::to_owned));
-    folders.extend(PLAIN_PLACES.map(|place| folder.join(place)));
+    folders.extend(system::PLAIN_PLACES.map(|place| below(folder, place)));
     let mut programs = Vec::new();
     for inner in subfolders(folder) {
         let name = shown(&inner);
@@ -135,7 +141,7 @@ fn places(program: &Path, install: Option<&Path>) -> Places {
             }
         }
         // Unreal: a small program in front, the game in `Game\Binaries\Win64`.
-        let binaries = inner.join(r"Binaries\Win64");
+        let binaries = below(&inner, r"Binaries\Win64");
         if binaries.is_dir() {
             programs.extend(files(&binaries).filter(|path| shown(path).to_ascii_lowercase().ends_with("-shipping.exe")));
             folders.push(binaries);
@@ -144,10 +150,14 @@ fn places(program: &Path, install: Option<&Path>) -> Places {
     // Unreal: the engine's own folder is beside the small program, and three
     // levels above the game.
     for above in folder.ancestors().take(4) {
-        let engine = above.join(r"Engine\Binaries\ThirdParty");
+        let engine = below(above, r"Engine\Binaries\ThirdParty");
         if engine.is_dir() {
-            folders.push(engine.join(r"OpenXR\win64"));
+            folders.push(below(&engine, r"OpenXR\win64"));
             folders.extend(subfolders(&engine.join("OpenVR")).map(|version| version.join("Win64")));
+            if cfg!(target_os = "linux") {
+                folders.push(engine.join("OpenXR/linux/x86_64-unknown-linux-gnu"));
+                folders.extend(subfolders(&engine.join("OpenVR")).map(|version| version.join("linux64")));
+            }
             break;
         }
         if install == Some(above) {
@@ -176,6 +186,16 @@ pub(crate) fn files(folder: &Path) -> impl Iterator<Item = PathBuf> {
 pub(crate) mod samples {
     use super::pe::{sample, Machine};
 
+    /// The front of a program for Linux, for this kind of processor.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn elf(machine: u16) -> Vec<u8> {
+        let mut data = b"\x7FELF\x02\x01\x01".to_vec();
+        data.resize(18, 0);
+        data.extend(machine.to_le_bytes());
+        data.resize(64, 0);
+        data
+    }
+
     /// A 64-bit program or library.
     pub fn x64() -> Vec<u8> {
         sample(Machine::X64, None, &[b".text\0\0\0"])
@@ -199,7 +219,9 @@ pub(crate) mod samples {
 
 #[cfg(test)]
 mod tests {
-    use super::samples::{dotnet, protected, x64, x86};
+    #[cfg(windows)]
+    use super::samples::protected;
+    use super::samples::{dotnet, x64, x86};
     use super::*;
     use crate::testing::TempFolder;
     use openvrx_ipc::session::AppApi::{OpenVr, OpenXr};
@@ -210,7 +232,7 @@ mod tests {
         for (name, content) in files {
             folder.write(name, content);
         }
-        inspect(&folder.path().join(files[0].0), Some(folder.path()))
+        inspect_for_steam(&folder.at(files[0].0), Some(folder.path()))
     }
 
     #[test]
@@ -240,7 +262,7 @@ mod tests {
         let folder = TempFolder::new("inspect-above");
         folder.write(r"Engine\Binaries\ThirdParty\OpenXR\win64\openxr_loader.dll", x64());
         let program = folder.write(r"Other\tool.exe", x64());
-        assert!(inspect(&program, Some(&folder.path().join("Other"))).apis.is_empty());
+        assert!(inspect_for_steam(&program, Some(&folder.path().join("Other"))).apis.is_empty());
     }
 
     #[test]
@@ -260,6 +282,7 @@ mod tests {
         assert_eq!(both.problem, None);
     }
 
+    #[cfg(windows)]
     #[test]
     fn what_is_no_program_is_a_problem() {
         assert!(look(&[("start.bat", b"echo".to_vec())]).problem.unwrap().contains("start.bat"));
@@ -269,6 +292,7 @@ mod tests {
         assert!(inspect(Path::new(""), None).problem.is_some());
     }
 
+    #[cfg(windows)]
     #[test]
     fn copy_protection_and_anti_cheat_are_noted() {
         assert_eq!(look(&[("game.exe", protected())]).notes.len(), 1);

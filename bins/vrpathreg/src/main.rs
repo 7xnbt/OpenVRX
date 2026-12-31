@@ -1,7 +1,8 @@
-//! `vrpathreg.exe` in OpenVRX's runtime folder.
+//! `vrpathreg.exe` (`vrpathreg` on Linux) in OpenVRX's runtime folder.
 //!
 //! Installers of SteamVR drivers ask OpenVR where the runtime is and run
-//! `bin\win64\vrpathreg.exe adddriver <folder>` from there.  While OpenVRX
+//! `bin\win64\vrpathreg.exe adddriver <folder>` (`bin/linux64/vrpathreg` on
+//! Linux) from there.  While OpenVRX
 //! acts as SteamVR that folder is OpenVRX's, so this program is found
 //! instead of SteamVR's.  It does what SteamVR's does with drivers: it lists
 //! them in `external_drivers` of `openvrpaths.vrpath`, the file that SteamVR
@@ -38,8 +39,20 @@ fn path_file() -> Result<PathBuf, String> {
     if let Some(file) = std::env::var_os(OVERRIDE).filter(|file| !file.is_empty()) {
         return Ok(PathBuf::from(file));
     }
+    Ok(base()?.join("openvr").join("openvrpaths.vrpath"))
+}
+
+#[cfg(windows)]
+fn base() -> Result<PathBuf, String> {
     let base = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA isn't set, so OpenVR's file can't be found")?;
-    Ok(PathBuf::from(base).join("openvr").join("openvrpaths.vrpath"))
+    Ok(PathBuf::from(base))
+}
+
+#[cfg(not(windows))]
+fn base() -> Result<PathBuf, String> {
+    let whole = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|folder| folder.is_absolute());
+    let base = whole("XDG_CONFIG_HOME").or_else(|| Some(whole("HOME")?.join(".config")));
+    base.ok_or_else(|| "neither XDG_CONFIG_HOME nor HOME is set, so OpenVR's file can't be found".to_owned())
 }
 
 /// The file's content; an empty object when there is no file yet.
@@ -77,9 +90,16 @@ fn drivers(content: &Map<String, Value>) -> Vec<String> {
 
 /// Windows doesn't tell upper from lower case, and some write a slash at the
 /// end.
+#[cfg(windows)]
 fn same(a: &str, b: &str) -> bool {
     let plain = |path: &str| path.replace('/', "\\").trim_end_matches('\\').to_lowercase();
     plain(a) == plain(b)
+}
+
+/// Some write a slash at the end.
+#[cfg(not(windows))]
+fn same(a: &str, b: &str) -> bool {
+    a.trim_end_matches('/') == b.trim_end_matches('/')
 }
 
 /// The name a driver gives itself, or its folder's.
@@ -93,7 +113,7 @@ fn name_of(folder: &Path) -> String {
 
 fn absolute(folder: &OsString) -> Result<String, String> {
     let path = std::path::absolute(Path::new(folder)).map_err(|e| format!("{} isn't a folder name: {e}", Path::new(folder).display()))?;
-    Ok(path.to_string_lossy().trim_end_matches(['\\', '/']).to_owned())
+    Ok(path.to_string_lossy().trim_end_matches(if cfg!(windows) { &['\\', '/'][..] } else { &['/'] }).to_owned())
 }
 
 fn show(file: &Path) -> Result<(), String> {
@@ -188,7 +208,8 @@ mod tests {
         let driver_text = driver.to_string_lossy().into_owned();
 
         run(&[os("adddriver"), os(&driver_text)]).unwrap();
-        run(&[os("adddriver"), os(&format!("{}\\", driver_text.to_uppercase()))]).unwrap();
+        let other_spelling = if cfg!(windows) { format!("{}\\", driver_text.to_uppercase()) } else { format!("{driver_text}/") };
+        run(&[os("adddriver"), os(&other_spelling)]).unwrap();
         let content = read(&file).unwrap();
         assert_eq!(drivers(&content), std::slice::from_ref(&driver_text), "once, however it is spelled");
         assert_eq!(content["runtime"], serde_json::json!(["C:\\OpenVRX\\client"]), "the runtime stays");

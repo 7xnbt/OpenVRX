@@ -4,8 +4,9 @@ use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
 use openvrx_brand::color::{Rgb, Swatches};
-use openvrx_config::headset::STEAMVR_DEFAULT_BACKGROUND;
-use openvrx_config::{EnvironmentConfig, HexColor, RuntimeConfig};
+use openvrx_assets::backgrounds::Picture;
+use openvrx_config::headset::{background_of_today, DEFAULT_BACKGROUND};
+use openvrx_config::{DomeConfig, EnvironmentConfig, HexColor, RuntimeConfig};
 use serde::{Deserialize, Serialize};
 
 use crate::render::SceneColors;
@@ -38,12 +39,15 @@ pub struct EnvironmentPrefs {
     pub grid_spacing: f32,
     /// Brightness of everything, 1 is normal.
     pub brightness: f32,
-    /// A panorama picture (2:1) of the user's own, instead of SteamVR's
-    /// background.
+    /// A panorama picture (2:1) of the user's own, instead of the background.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub panorama: Option<PathBuf>,
-    /// Which of SteamVR's backgrounds, by its file name.
-    pub steamvr_background: String,
+    /// Which background, by its name in `openvrx_config::headset::BACKGROUNDS`;
+    /// empty is none.  (Earlier versions showed SteamVR's.)
+    #[serde(alias = "steamvr_background", deserialize_with = "background_of_today")]
+    pub background: String,
+    /// Which size the picture has around the play area.
+    pub dome: DomeConfig,
 }
 
 impl Default for EnvironmentPrefs {
@@ -59,7 +63,8 @@ impl Default for EnvironmentPrefs {
             grid_spacing: 1.0,
             brightness: 1.0,
             panorama: None,
-            steamvr_background: STEAMVR_DEFAULT_BACKGROUND.to_owned(),
+            background: DEFAULT_BACKGROUND.to_owned(),
+            dome: DomeConfig::default(),
         }
     }
 }
@@ -77,12 +82,13 @@ impl EnvironmentPrefs {
         ] {
             *value = if value.is_finite() { value.clamp(*range.start(), *range.end()) } else { stock };
         }
+        self.dome = self.dome.usable();
     }
 
-    /// The picture all around, if any: the user's own panorama, else
-    /// SteamVR's background, as in the headset.
-    pub fn picture(&self) -> Option<PathBuf> {
-        self.for_picture().picture(openvrx_assets::backgrounds::steamvr_background)
+    /// The picture all around, if any: the user's own panorama, else the
+    /// background, as in the headset.
+    pub fn picture(&self) -> Option<Picture> {
+        self.for_picture().picture(Picture::included)
     }
 
     /// Only what decides the picture, in the runtime's terms.
@@ -90,15 +96,17 @@ impl EnvironmentPrefs {
         EnvironmentConfig {
             enabled: self.enabled,
             panorama: self.panorama.clone(),
-            steamvr_background: self.steamvr_background.clone(),
+            background: self.background.clone(),
             ..EnvironmentConfig::default()
         }
     }
 
     /// `look`'s surroundings with these settings' choice of what is shown:
-    /// the environment at all, the play area and the devices.
+    /// the environment at all, the play area and the devices.  Its size stays
+    /// as well, which suits a room rather than a look.
     pub fn with_look_of(&self, look: &EnvironmentPrefs) -> EnvironmentPrefs {
-        EnvironmentPrefs { enabled: self.enabled, play_area: self.play_area, show_devices: self.show_devices, ..look.clone() }
+        let EnvironmentPrefs { enabled, play_area, show_devices, dome, .. } = *self;
+        EnvironmentPrefs { enabled, play_area, show_devices, dome, ..look.clone() }
     }
 }
 
@@ -119,7 +127,8 @@ impl EnvironmentPrefs {
             floor_grid: self.grid,
             brightness: self.brightness,
             panorama: self.panorama.clone(),
-            steamvr_background: self.steamvr_background.clone(),
+            background: self.background.clone(),
+            dome: self.dome,
         }
     }
 }
@@ -188,6 +197,11 @@ mod tests {
         assert_eq!((config.environment.brightness, config.environment.floor_grid), (0.5, true));
         config.validate().unwrap();
 
+        env.dome = DomeConfig { enabled: true, size: 7.0, camera_height: 1.3 };
+        assert!(headset.step(env.for_headset(&swatches), &mut config));
+        assert_eq!(config.environment.dome, env.dome, "the place has the same size there");
+        config.validate().unwrap();
+
         headset.follow = false;
         env.brightness = 1.2;
         assert!(!headset.step(env.for_headset(&swatches), &mut config));
@@ -218,7 +232,12 @@ mod tests {
                    sky = \"#ACD1E9\"\nhorizon = \"#112233\"\nbrightness = 0.5\ndrawn = true\n";
         let env: EnvironmentPrefs = toml::from_str(old).unwrap();
         assert_eq!((env.horizon, env.ground, env.brightness), (Rgb(0x11, 0x22, 0x33), Rgb(0, 0, 0), 0.5));
-        assert_eq!(env.steamvr_background, STEAMVR_DEFAULT_BACKGROUND, "instead of the sky OpenVRX drew");
+        assert_eq!(env.background, DEFAULT_BACKGROUND, "instead of the sky OpenVRX drew");
+        assert_eq!((env.dome, env.dome.enabled), (DomeConfig::default(), false), "endlessly far away as before");
+        // Who had chosen one of SteamVR's backgrounds gets the one like it.
+        let env: EnvironmentPrefs = toml::from_str("steamvr_background = \"night_mountains.png\"\nbrightness = 0.5").unwrap();
+        assert_eq!((env.background.as_str(), env.brightness), ("mountain_night", 0.5));
+        assert_eq!(env.picture(), Picture::included("mountain_night"));
         let written = toml::to_string(&env).unwrap();
         for old in ["dunes", "particles", "time_of_day", "fog", "sky", "drawn"] {
             assert!(!written.lines().any(|line| line.starts_with(&format!("{old} ="))), "{old} is written again: {written}");
@@ -226,10 +245,23 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_of_ones_own_goes_before_the_background_here_and_in_the_headset() {
+        let mut env = EnvironmentPrefs { background: "dunes".into(), ..EnvironmentPrefs::default() };
+        assert_eq!(env.picture(), Picture::included("dunes"));
+        assert_eq!(env.for_headset(&Swatches::default()).background, "dunes");
+        env.panorama = Some("hall.jpg".into());
+        assert_eq!(env.picture(), Some(Picture::Own("hall.jpg".into())));
+        (env.panorama, env.background) = (None, String::new());
+        assert_eq!(env.picture(), None, "plain colors");
+    }
+
+    #[test]
     fn numbers_stay_in_their_ranges() {
         let mut env = EnvironmentPrefs { grid_spacing: 0.0, brightness: f32::INFINITY, ..EnvironmentPrefs::default() };
+        env.dome = DomeConfig { enabled: true, size: 1e9, camera_height: f32::NAN };
         env.sanitize();
         assert_eq!((env.grid_spacing, env.brightness), (0.25, 1.0));
+        assert_eq!(env.dome, DomeConfig { enabled: true, size: 100.0, ..DomeConfig::default() });
         let mut stock = EnvironmentPrefs::default();
         stock.sanitize();
         assert_eq!(stock, EnvironmentPrefs::default());
@@ -237,10 +269,12 @@ mod tests {
 
     #[test]
     fn a_look_leaves_what_is_shown_alone() {
-        let mine = EnvironmentPrefs { enabled: false, play_area: false, ..EnvironmentPrefs::default() };
+        let dome = DomeConfig { enabled: true, size: 6.0, ..DomeConfig::default() };
+        let mine = EnvironmentPrefs { enabled: false, play_area: false, dome, ..EnvironmentPrefs::default() };
         let look = EnvironmentPrefs { horizon: Rgb(1, 2, 3), show_devices: false, grid: false, ..EnvironmentPrefs::default() };
         let both = mine.with_look_of(&look);
         assert_eq!((both.enabled, both.play_area, both.show_devices), (false, false, true));
         assert_eq!((both.horizon, both.grid), (Rgb(1, 2, 3), false));
+        assert_eq!(both.dome, dome, "another theme doesn't change the size of the place");
     }
 }

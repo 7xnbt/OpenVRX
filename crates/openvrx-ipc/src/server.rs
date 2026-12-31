@@ -64,9 +64,10 @@ pub trait Service: Send + Sync + 'static {
         let _ = (line, floor, wrong, by);
         Err("this runtime can't show the line that is drawn".into())
     }
-    /// The room is being set up somewhere, or isn't any more.
-    async fn set_up_room(&self, by: SetupPlace, under_way: bool, take_over: bool) -> Result<(), String> {
-        let _ = (by, under_way, take_over);
+    /// The room is being set up somewhere, or isn't any more.  `left`: the
+    /// user can still go on with it.
+    async fn set_up_room(&self, by: SetupPlace, under_way: bool, take_over: bool, left: bool) -> Result<(), String> {
+        let _ = (by, under_way, take_over, left);
         Err("this runtime doesn't keep who sets the room up".into())
     }
     /// Ask the runtime to rescan hardware.
@@ -544,7 +545,7 @@ async fn dispatch(service: &Arc<dyn Service>, hub: &ServerHub, request: Request)
             Ok(()) => Response::Ok,
             Err(message) => Response::Error { message },
         },
-        Request::SetUpRoom { by, under_way, take_over } => match service.set_up_room(by, under_way, take_over).await {
+        Request::SetUpRoom { by, under_way, take_over, left } => match service.set_up_room(by, under_way, take_over, left).await {
             Ok(()) => Response::Ok,
             Err(message) => Response::Error { message },
         },
@@ -871,7 +872,8 @@ mod tests {
         assert_eq!(serde_json::from_str::<Request>(&text).unwrap(), request);
         assert!(is_administration(&request), "a VR application may not turn the user's devices off");
         assert!(is_administration(&Request::DrawRoom { line: Vec::new(), floor: None, wrong: false, by: None }), "nor hide the boundary behind a line");
-        assert!(is_administration(&Request::SetUpRoom { by: SetupPlace::Pc, under_way: true, take_over: true }), "nor stop the user's setup");
+        let setup = Request::SetUpRoom { by: SetupPlace::Pc, under_way: true, take_over: true, left: false };
+        assert!(is_administration(&setup), "nor stop the user's setup");
         assert!(is_administration(&Request::EndApplication { pid: 7 }), "nor end another program");
 
         let mut panel = connect_raw(&endpoint).await;
@@ -958,12 +960,12 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg(windows)]
     async fn a_second_server_cannot_take_over_the_endpoint() {
         let endpoint = private_endpoint("exclusive");
         let first = Listener::bind(&endpoint).await.expect("first bind");
         let second = Listener::bind(&endpoint).await;
         assert!(second.is_err(), "two runtimes must not share one endpoint");
         drop(first);
+        assert!(Listener::bind(&endpoint).await.is_ok(), "it is free again");
     }
 }

@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use openvrx_client::ClientError;
 use openvrx_compositor::api::CompositorApi;
+use openvrx_config::OutputChoice;
 use openvrx_core::pose::Pose;
 use openvrx_ipc::overlay::{OverlayAnchor, OverlayPurpose, OverlayState};
 use openvrx_ipc::session::AppKind;
@@ -78,6 +79,20 @@ fn without_a_headset_programs_go_on_and_are_seen_again_with_one() {
     wait_until("the program is wanted again", || program.session.state() >= SessionState::Visible);
     fill(&room, &program, &chain, GREEN);
     assert_eq!(room.renderer.status().problem, None);
+}
+
+/// The app on the PC goes by the size of the images: it asks for them although
+/// there is a problem.
+#[test]
+fn what_cant_go_to_the_headset_is_still_seen_in_the_vr_view() {
+    let mut setup = Setup::default();
+    setup.config.output = OutputChoice::Monitor("nowhere".into());
+    let room = Room::with(setup);
+    wait_until("the compositor says what is wrong", || room.renderer.status().problem.is_some());
+    let program = Program::scene("unseen");
+    fill(&room, &program, &program.swapchain(200, 200, 2), RED);
+    let status = room.renderer.status();
+    assert!(!status.presenting && status.problem.is_some() && status.render_size == [200, 200], "{status:?}");
 }
 
 #[test]

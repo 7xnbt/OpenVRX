@@ -24,7 +24,9 @@
 //! Direct3D 11 on NVIDIA's cards, through NvAPI ([`d3d11`]).  The others
 //! say why not.
 
+#[cfg(windows)]
 pub mod d3d11;
+#[cfg(windows)]
 mod nvapi;
 
 use std::time::{Duration, Instant};

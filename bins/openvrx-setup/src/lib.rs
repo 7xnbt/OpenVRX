@@ -13,11 +13,17 @@
 //!
 //! Silent runs report through the exit code (0 done, 1 failed, 2 wrong
 //! arguments); every run logs to `%TEMP%\openvrx-setup.log`.
+//!
+//! An OpenVRX that updates itself starts the installer of the new version with
+//! `--update` and arguments that people don't type, see `update.rs`.
 
-#[cfg_attr(not(windows), allow(dead_code))]
+// There is no installer for Linux yet, and none for macOS; its tests run there all the same.
+#![cfg_attr(not(windows), allow(dead_code))]
+
 mod setup;
 #[cfg(windows)]
 mod ui;
+mod update;
 #[cfg(windows)]
 mod win;
 
@@ -74,6 +80,18 @@ fn log_path() -> PathBuf {
     std::env::temp_dir().join("openvrx-setup.log")
 }
 
+/// Where lines of the log go from now on.
+#[cfg(windows)]
+fn open_log(path: &std::path::Path) {
+    if let Some(folder) = path.parent() {
+        // The next line fails when this does.
+        let _ = std::fs::create_dir_all(folder);
+    }
+    if let Ok(mut file) = LOG.lock() {
+        *file = std::fs::OpenOptions::new().create(true).append(true).open(path).ok();
+    }
+}
+
 /// Append a line to the log (and print it in debug builds).
 fn log(line: &str) {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
@@ -108,7 +126,7 @@ fn utc_stamp(secs: u64) -> String {
 /// arguments.
 #[cfg(not(windows))]
 pub fn main(_arguments: &[String]) -> i32 {
-    eprintln!("OpenVRX is installed this way on Windows only.");
+    eprintln!("OpenVRX has no installer for {}.", if cfg!(target_os = "macos") { "macOS" } else { "Linux yet" });
     1
 }
 
@@ -116,9 +134,11 @@ pub fn main(_arguments: &[String]) -> i32 {
 /// arguments.
 #[cfg(windows)]
 pub fn main(arguments: &[String]) -> i32 {
-    if let Ok(mut file) = LOG.lock() {
-        *file = std::fs::OpenOptions::new().create(true).append(true).open(log_path()).ok();
+    if arguments.first().is_some_and(|first| first == openvrx_update::handover::UPDATE) {
+        return update::main(arguments);
     }
+    open_log(&log_path());
+    win::only_windows_libraries();
     let args = match parse(arguments.iter().cloned()) {
         Ok(a) => a,
         Err(msg) => {

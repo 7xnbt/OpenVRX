@@ -33,7 +33,7 @@ impl Kind {
             Kind::Automatic => "The headset, in whichever way it can be reached.",
             Kind::Nothing => "Nowhere. The VR View still shows what the headset would.",
             Kind::Window => "A window on the desktop shows the picture as the lenses need it. For testing.",
-            Kind::Monitor => "Full screen on one monitor, for headsets that Windows uses as a monitor.",
+            Kind::Monitor => if cfg!(windows) { "Full screen on one monitor, for headsets that Windows uses as a monitor." } else { "Full screen on one monitor, for headsets that the desktop uses as a monitor." },
         }
     }
 }
@@ -42,6 +42,13 @@ impl Kind {
 fn short(monitor: &str) -> &str {
     monitor.trim_start_matches(r"\\.\")
 }
+
+/// Why no monitor can be chosen.
+const NO_OTHER: &str = if platform::PREVIEW {
+    "OpenVRX can't show the picture on a monitor on macOS."
+} else {
+    "There is only one monitor, and the picture would cover the desktop on it."
+};
 
 pub fn card(ui: &mut Ui, model: &Model, output: &mut OutputChoice) {
     let p = palette();
@@ -84,7 +91,7 @@ pub fn card(ui: &mut Ui, model: &Model, output: &mut OutputChoice) {
                 }
             });
         } else if ui.data(|d| d.get_temp(egui::Id::new("output-no-second")).unwrap_or(false)) {
-            widgets::callout(ui, icons::INFO, Tone::Info, "There is only one monitor, and the picture would cover the desktop on it.");
+            widgets::callout(ui, icons::INFO, Tone::Info, NO_OTHER);
         }
         status(ui, model, output);
     });
@@ -129,7 +136,6 @@ mod tests {
         assert_eq!(Kind::of(&OutputChoice::Monitor("x".into())), Kind::Monitor);
     }
 
-    #[cfg(windows)]
     #[test]
     fn one_monitor_is_the_main_one() {
         let monitors = platform::monitors();

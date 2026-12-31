@@ -13,6 +13,20 @@ use std::path::{Path, PathBuf};
 use openvrx_assets::{json, SteamVrInstall};
 use serde_json::Value;
 
+#[cfg(not(windows))]
+mod linux;
+#[cfg(windows)]
+mod windows;
+
+#[cfg(not(windows))]
+pub use linux::program_folders;
+#[cfg(not(windows))]
+use linux::{library_name, path_key, registrations, BIN};
+#[cfg(windows)]
+pub use windows::program_folders;
+#[cfg(windows)]
+use windows::{library_name, path_key, registrations, BIN};
+
 /// The file that makes a folder a driver.
 const MANIFEST: &str = "driver.vrdrivermanifest";
 
@@ -39,7 +53,7 @@ impl DriverPlaces {
             own: vec![openvrx_core::logging::driver_dir(), openvrx_core::logging::client_driver_dir()],
             ..Self::default()
         };
-        let Some(file) = std::env::var_os("LOCALAPPDATA").map(|base| PathBuf::from(base).join("openvr").join("openvrpaths.vrpath")) else {
+        let Some(file) = registrations() else {
             return places;
         };
         if !file.is_file() {
@@ -58,7 +72,7 @@ impl DriverPlaces {
     /// The folder with SteamVR's own programs and libraries, which some
     /// drivers use too.
     pub(crate) fn steamvr_programs(&self) -> Option<PathBuf> {
-        self.steamvr.as_ref().map(|path| path.join("bin").join("win64"))
+        self.steamvr.as_ref().map(|path| path.join("bin").join(BIN))
     }
 }
 
@@ -167,7 +181,7 @@ impl InstalledDriver {
 
     /// The library with the driver's code.
     pub fn library(&self) -> PathBuf {
-        self.root.join("bin").join("win64").join(format!("driver_{}.dll", self.name))
+        self.root.join("bin").join(BIN).join(library_name(&self.name))
     }
 
     /// The folder with its icons, models and input profiles.
@@ -228,20 +242,6 @@ pub fn find_drivers(places: &DriverPlaces) -> Vec<InstalledDriver> {
 /// steamvr\alvr_server` is three folders down.
 pub const SEARCH_DEPTH: usize = 4;
 
-/// Folders where programs are installed, in which drivers that nothing
-/// registered may be: `Program Files` and `Program Files (x86)`.  Callers
-/// add Steam's game folders.
-pub fn program_folders() -> Vec<PathBuf> {
-    let mut places: Vec<PathBuf> = Vec::new();
-    for name in ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"] {
-        let Some(folder) = std::env::var_os(name).map(PathBuf::from) else { continue };
-        if folder.is_dir() && !places.iter().any(|known| path_key(known) == path_key(&folder)) {
-            places.push(folder);
-        }
-    }
-    places
-}
-
 /// Look for drivers in `places`, up to [`SEARCH_DEPTH`] folders down: every
 /// folder with a `driver.vrdrivermanifest` that names a driver OpenVRX can
 /// load.  Nothing below a driver's folder, nor `skip` (SteamVR, OpenVRX's
@@ -299,11 +299,6 @@ fn folders_in(folder: &Path) -> Vec<PathBuf> {
     folders
 }
 
-/// Two spellings of one Windows path give the same key.
-fn path_key(path: &Path) -> String {
-    path.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase()
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -341,7 +336,8 @@ pub(crate) mod tests {
         assert_eq!(driver.name, "lighthouse");
         assert_eq!(driver.manifest.hmd_presence, ["28DE.2000", "C251.*"]);
         assert!(!driver.manifest.resource_only && !driver.manifest.always_activate && driver.manifest.show_enable_in_settings);
-        assert_eq!(driver.library(), root.join("bin/win64/driver_lighthouse.dll"));
+        let library = if cfg!(windows) { "bin/win64/driver_lighthouse.dll" } else { "bin/linux64/driver_lighthouse.so" };
+        assert_eq!(driver.library(), root.join(library));
         assert_eq!(driver.settings_section(), "driver_lighthouse");
     }
 
@@ -351,7 +347,8 @@ pub(crate) mod tests {
         let root = install(&temp.path().join("Beacon Thing"), "{}");
         let driver = InstalledDriver::read(&root, DriverSource::External).unwrap().unwrap();
         assert_eq!(driver.name, "Beacon Thing");
-        assert_eq!(driver.library().file_name().unwrap(), "driver_Beacon Thing.dll");
+        let library = if cfg!(windows) { "driver_Beacon Thing.dll" } else { "driver_Beacon Thing.so" };
+        assert_eq!(driver.library().file_name().unwrap(), library);
     }
 
     #[test]
@@ -373,10 +370,15 @@ pub(crate) mod tests {
         let first = install(&temp.path().join("steamvr/drivers/spacesync"), "{ \"name\": \"spacesync\" }");
         let second = install(&temp.path().join("elsewhere/one"), "{ \"name\": \"SpaceSync\" }");
         let third = install(&temp.path().join("elsewhere/two"), "{ \"name\": \"two\" }");
-        let shouting = PathBuf::from(third.to_string_lossy().to_uppercase().replace('\\', "/"));
+        // The same folder in another spelling.
+        let again = if cfg!(windows) {
+            PathBuf::from(third.to_string_lossy().to_uppercase().replace('\\', "/"))
+        } else {
+            PathBuf::from(format!("{}//", third.display()).replace("elsewhere/", "elsewhere/./"))
+        };
         let places = DriverPlaces {
             steamvr: Some(temp.path().join("steamvr")),
-            external: vec![second, third.clone(), shouting, temp.path().join("gone")],
+            external: vec![second, third.clone(), again, temp.path().join("gone")],
             ..DriverPlaces::default()
         };
         let drivers = find_drivers(&places);
@@ -390,8 +392,9 @@ pub(crate) mod tests {
         let temp = TempFolder::new("search");
         let programs = temp.path().join("Program Files");
         let deep = install(&programs.join("ALVR/steamvr/alvr_server"), "{ \"name\": \"alvr_server\" }");
-        std::fs::create_dir_all(deep.join("bin/win64")).unwrap();
-        std::fs::write(deep.join("bin/win64/driver_alvr_server.dll"), "").unwrap();
+        let library = deep.join("bin").join(BIN).join(library_name("alvr_server"));
+        std::fs::create_dir_all(library.parent().unwrap()).unwrap();
+        std::fs::write(library, "").unwrap();
         let art = install(&programs.join("Art/resources_only"), "{ \"name\": \"art\", \"resourceOnly\": true }");
         // No library: it can't be loaded.
         install(&programs.join("Broken/driver"), "{ \"name\": \"broken\" }");
@@ -412,14 +415,19 @@ pub(crate) mod tests {
         let programs = temp.path().join("Programs");
         std::fs::create_dir_all(&programs).unwrap();
         std::fs::write(programs.join("readme.txt"), "").unwrap();
-        // A junction, which needs no rights.
-        let made = std::process::Command::new("cmd.exe")
-            .args(["/c", "mklink", "/J"])
-            .args([programs.join("linked"), real])
-            .stdout(std::process::Stdio::null())
-            .status()
-            .unwrap();
-        assert!(made.success());
+        #[cfg(windows)]
+        {
+            // A junction, which needs no rights.
+            let made = std::process::Command::new("cmd.exe")
+                .args(["/c", "mklink", "/J"])
+                .args([programs.join("linked"), real])
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(made.success());
+        }
+        #[cfg(not(windows))]
+        std::os::unix::fs::symlink(real, programs.join("linked")).unwrap();
         assert_eq!(folders_in(&programs), [programs.join("linked")]);
         assert_eq!(search(std::slice::from_ref(&programs), &[]), [programs.join("linked")]);
     }

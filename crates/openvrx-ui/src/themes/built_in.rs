@@ -7,8 +7,6 @@ use super::Theme;
 use crate::prefs::{EnvironmentPrefs, Surfaces};
 use crate::skin::{Background, Basis, Border, FillKind, Gradient, IconSkin, LogoSkin, Rgba8, Skin};
 
-const PLAIN: Surfaces = Surfaces { menus: false, notifications: false, sidebar: false };
-
 /// The built-in themes.  What isn't a matter of looks is as in `current`,
 /// see [`Skin::restyled`].
 pub fn built_in(current: &Skin) -> Vec<Theme> {
@@ -84,10 +82,10 @@ pub fn built_in(current: &Skin) -> Vec<Theme> {
 }
 
 /// A theme whose status window has the stock style in the theme's colors, and
-/// whose menus, notifications and sidebar are plain.
+/// whose notifications and sidebar are plain.
 fn themed(name: &str, look: Look, environment: EnvironmentPrefs) -> Theme {
     let skin = Skin::stock(&Basis::of(&look));
-    Theme { name: name.to_owned(), look: Some(look), skin: Some(skin), surfaces: Some(PLAIN), environment: Some(environment) }
+    Theme { name: name.to_owned(), look: Some(look), skin: Some(skin), surfaces: Some(Surfaces::default()), environment: Some(environment) }
 }
 
 /// White and yellow on black, with outlines instead of shadows.

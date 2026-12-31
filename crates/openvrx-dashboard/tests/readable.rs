@@ -8,7 +8,7 @@ use openvrx_brand::color::{contrast_ratio, Mode, Rgb, Swatches};
 use openvrx_brand::look::{Appearance, DashboardColors, Look};
 use openvrx_brand::theme::{palette, rgb};
 use openvrx_dashboard::easel::Panel;
-use openvrx_dashboard::state::{Action, LibraryOrder, Page, Popover, Section, State};
+use openvrx_dashboard::state::{Action, DesktopView, LibraryOrder, Page, Popover, Section, State};
 use openvrx_dashboard::{sample, ui};
 use openvrx_ipc::headset_tracker::sample::headset_tracker;
 
@@ -180,4 +180,27 @@ fn everything_that_is_written_can_be_read() {
         }
     }
     assert!(problems.is_empty(), "{problems:#?}");
+}
+
+#[test]
+fn why_there_is_no_picture_of_the_desktop_is_told_wherever_that_is() {
+    // The longest reason there is.
+    let reason = "Windows shows a page that can't be captured, such as the lock screen or a question of the administrator.";
+    let _turn = turn();
+    let ctx = paper(&Look::default());
+    let mut state = sample::state(&ctx);
+    state.page = Page::Desktop;
+    state.desktop.problem = Some(reason.into());
+    for view in [DesktopView::Theater, DesktopView::Detached, DesktopView::LeftHand, DesktopView::RightHand] {
+        state.desktop.view = view;
+        let all = written(&ctx, ui::panel, Panel::Main.size(), &state);
+        // With the buttons that put it somewhere else.
+        for words in ["The desktop can't be shown", reason, "Back to the dashboard", "Theater"] {
+            assert!(all.iter().any(|text| text.words == words && !text.is_cut), "{words} with {view:?}: {all:#?}");
+        }
+    }
+    // Without the controller it is on, that is what is missing.
+    state.devices.clear();
+    let all = written(&ctx, ui::panel, Panel::Main.size(), &state);
+    assert!(all.iter().any(|text| text.words == "The desktop is on a controller that isn't there") && all.iter().all(|text| text.words != reason));
 }

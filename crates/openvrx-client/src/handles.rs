@@ -7,6 +7,12 @@ use openvrx_ipc::session::RemoteHandle;
 use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId, OpenProcess, PROCESS_DUP_HANDLE};
 
+/// What a texture or a fence of the runtime is in this process.
+pub type Handle = OwnedHandle;
+
+/// Why [`crate::Session::take_fence`] has none to give.
+pub(crate) const NO_FENCE: &str = "the session's fence is in use already";
+
 /// Take possession of a handle from a message of the runtime.
 ///
 /// It usually is a handle of this process already.  When the runtime was not

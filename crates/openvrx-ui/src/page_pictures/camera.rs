@@ -71,10 +71,12 @@ fn camera_pictures() {
         views: views(Some(lens)),
         ..CameraStatus::default()
     };
-    save(None, CameraEyes::Both, Of::Window(window), "window-asking");
     let none = CameraStatus { problem: Some("The headset's driver offers no camera.".into()), ..CameraStatus::default() };
     save(Some(none), CameraEyes::Both, Of::Window(window), "window-none");
     save(Some(CameraStatus { allowed: false, streaming: false, ..live.clone() }), CameraEyes::Both, Of::Window(window), "window-off");
+    let busy = "the camera runs, but its driver sends no pictures. Another program may be using it; if not, plugging the headset in again can help";
+    let failed = CameraStatus { problem: Some(busy.into()), streaming: false, ..live.clone() };
+    save(Some(failed), CameraEyes::Both, Of::Window(window), "window-failed");
     save(Some(live.clone()), CameraEyes::Both, Of::Page(Page::Camera, 0.0), "page");
 
     let block = SharedBlock::<MirrorBlock>::create(&camera_block_name()).unwrap();
@@ -88,8 +90,10 @@ fn camera_pictures() {
             }
         });
         std::thread::sleep(Duration::from_millis(300));
+        let choice = egui::pos2(SIZE.x * 0.5, 30.0);
         save(Some(live.clone()), CameraEyes::Both, Of::Window(window), "window-both");
-        save(Some(live.clone()), CameraEyes::Left, Of::Window(window), "window-left");
+        save(Some(live.clone()), CameraEyes::Both, Of::Pointed(choice, window), "window-both-choice");
+        save(Some(live.clone()), CameraEyes::Left, Of::Pointed(choice, window), "window-left-choice");
         save(Some(CameraStatus { views: views(None), ..live }), CameraEyes::Both, Of::Window(window), "window-as-it-is");
         drop(stop);
     });

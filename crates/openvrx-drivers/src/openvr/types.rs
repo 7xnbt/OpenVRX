@@ -1,7 +1,8 @@
 //! The structures drivers and their host exchange.
 //!
-//! Sizes and offsets are checked at compile time.  They hold for Windows:
-//! the header packs some of these structures differently elsewhere.
+//! Sizes and offsets are checked at compile time.  They hold for Windows and
+//! for Linux.  Only [`Event`] is another one there: the header packs it more
+//! tightly.
 
 use std::ffi::{c_char, c_void};
 use std::mem::{align_of, offset_of, size_of};
@@ -105,7 +106,11 @@ layout!(TrackedDevicePose: 80 bytes,
 
 /// What an event is about; the meaning depends on its type
 /// (`VREvent_Data_t`).
-#[repr(C, align(8))]
+///
+/// In C++ it has the alignment of a 64-bit number.  On Linux it can't have it
+/// here, because it's part of a packed structure there.
+#[cfg_attr(windows, repr(C, align(8)))]
+#[cfg_attr(not(windows), repr(C))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EventData(pub [u8; 48]);
 
@@ -126,7 +131,8 @@ impl EventData {
 }
 
 /// An event (`VREvent_t`).
-#[repr(C)]
+#[cfg_attr(windows, repr(C))]
+#[cfg_attr(not(windows), repr(C, packed(4)))]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Event {
     /// `EVREventType`.
@@ -139,7 +145,11 @@ pub struct Event {
     pub data: EventData,
 }
 
+#[cfg(windows)]
 layout!(Event: 64 bytes, event_type at 0, device at 4, age_seconds at 8, data at 16);
+#[cfg(not(windows))]
+layout!(Event: 60 bytes, event_type at 0, device at 4, age_seconds at 8, data at 12);
+const _: () = assert!(size_of::<EventData>() == 48);
 
 /// A request to read a property (`PropertyRead_t`).
 #[repr(C)]

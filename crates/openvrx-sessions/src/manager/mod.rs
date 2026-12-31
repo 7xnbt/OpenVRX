@@ -22,6 +22,7 @@ mod overlays;
 mod room;
 mod sessions;
 mod system_button;
+mod taken;
 
 pub use closing::Patience;
 pub use host::{Host, HostResult};
@@ -82,6 +83,9 @@ struct Inner {
     clicks: system_button::Clicks,
     /// The dashboard uses the controllers although it is closed.
     input_captured: bool,
+    /// The connection of the program that keeps single inputs from the scene
+    /// application.
+    inputs_taken_by: Option<u64>,
     /// The dashboard has to look at the overlays it can point at again.
     targets_changed: bool,
     keyboard: Option<Keyboard>,
@@ -353,6 +357,13 @@ impl SessionManager {
             inner.input_captured = false;
             self.end_keyboard(inner, false);
         }
+        // What the dashboard took from the game isn't needed once it is open.
+        // It goes back only after the game has lost its input, and with a tick
+        // in between: a trigger that is held right now would reach a game that
+        // has just looked whether its input is there.
+        if inner.dashboard_open && self.publisher.block().focused_session.load(Ordering::Acquire) == 0 {
+            self.give_inputs_back(inner);
+        }
         let input_is_elsewhere = inner.dashboard_open || inner.input_captured || inner.keyboard.is_some();
         let mut focused = 0;
         for (id, session) in &inner.sessions {
@@ -440,6 +451,10 @@ impl SessionManager {
     /// [`Self::apply_overlays`].
     fn set_dashboard_open(&self, inner: &mut Inner, open: bool) -> Vec<(u32, OverlayState)> {
         let mut changed = Vec::new();
+        if !open {
+            // `update_states` does it while the dashboard is open.
+            self.give_inputs_back(inner);
+        }
         for (id, overlay) in &inner.overlays {
             let (old, new) = (overlay.effective(inner.dashboard_open), overlay.effective(open));
             if old != new {

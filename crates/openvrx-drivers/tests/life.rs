@@ -1,15 +1,18 @@
 //! How drivers start, fail and end.
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "linux"))]
 
 mod common;
 
+#[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
 use std::time::{Duration, Instant};
 
-use common::{wait_until, Place};
+use common::{library, wait_until, Place};
 use openvrx_core::RuntimeEvent;
 use openvrx_drivers::{DriverError, DriverState, Reason, Situation};
+#[cfg(windows)]
 use windows_sys::Win32::Foundation::FreeLibrary;
+#[cfg(windows)]
 use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
 
 #[test]
@@ -108,7 +111,9 @@ fn an_update_starts_what_should_run_and_stops_what_was_turned_off() {
     assert_eq!(started.log("first").len(), first_start, "that one was left alone");
 
     update(&[], &[]);
-    started.wait_for("always", DriverState::Running);
+    // On Linux a driver that was stopped needs a restart of the runtime.
+    started.wait_for("always", if cfg!(windows) { DriverState::Running } else { DriverState::Failed });
+    assert_eq!(started.status("always").needs_restart, cfg!(not(windows)));
     assert_eq!(started.status("guest").state, DriverState::Running, "nobody needs it any more, but nobody turned it off either");
     assert_eq!(started.status("shy").state, DriverState::Stopped, "that one is off in the settings");
 }
@@ -119,7 +124,7 @@ fn a_driver_without_its_library_is_refused_at_once() {
     let root = place.install_without_library("gone", "\"alwaysActivate\": true");
     place.install_without_library("pictures", "\"resourceOnly\": true");
     let started = place.start();
-    let reason = Reason::LibraryMissing(root.join("bin/win64/driver_gone.dll"));
+    let reason = Reason::LibraryMissing(root.join(library("gone")));
     let refused = started.host.provider("gone").err().unwrap();
     assert_eq!(refused, DriverError::NotLoadable { driver: "gone".into(), reason: reason.clone() });
     let choices = started.host.choose(&Situation::default());
@@ -134,17 +139,18 @@ fn a_driver_without_its_library_is_refused_at_once() {
 fn a_damaged_library_is_an_error_like_others() {
     let place = Place::new("a_damaged_library_is_an_error_like_others");
     let root = place.install("mine", "");
-    std::fs::write(root.join("bin/win64/driver_mine.dll"), "not a library").unwrap();
+    std::fs::write(root.join(library("mine")), "not a library").unwrap();
     let started = place.start();
     started.add("mine");
     started.wait_for("mine", DriverState::Failed);
     assert!(started.status("mine").message.contains("damaged"), "{}", started.status("mine").message);
 }
 
+#[cfg(windows)]
 #[test]
 fn a_stopped_driver_is_gone_and_can_start_again() {
     let place = Place::new("a_stopped_driver_is_gone_and_can_start_again");
-    let library = place.install("mine", "").join("bin/win64/driver_mine.dll");
+    let library = place.install("mine", "").join(library("mine"));
     let started = place.start();
     started.set("mine", "devices", "headset left");
     started.set("mine", "display", "panel");
@@ -181,6 +187,7 @@ fn a_function_that_was_put_back_does_no_harm() {
     wait_until("poses come in spite of the watcher", || left.pose_updates() > poses + 20);
 
     assert!(started.runtime.remove_provider("watcher"));
+    #[cfg(windows)]
     assert_eq!(started.status("watcher").message, "it isn't running", "its library is unloaded");
     let log = started.log("watcher");
     let seen = log.iter().find_map(|line| line.strip_prefix("saw ")?.strip_suffix(" poses")?.parse::<u32>().ok());
@@ -189,6 +196,37 @@ fn a_function_that_was_put_back_does_no_harm() {
     wait_until("they still come without it", || left.pose_updates() > poses + 20);
 }
 
+/// Its library stays, and what is in it may not start a second time.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stopped_driver_is_gone_and_asks_for_a_restart_when_it_is_wanted_again() {
+    let place = Place::new("a_stopped_driver_is_gone_and_asks_for_a_restart_when_it_is_wanted_again");
+    place.install("mine", "");
+    let started = place.start();
+    started.set("mine", "devices", "headset left");
+    started.set("mine", "display", "panel");
+    // Its thread and a function of its own in our table go on being there.
+    started.set("mine", "stray_thread", true);
+    started.set("mine", "hook", "kept");
+    started.run("mine");
+    let left = started.device("mine-left");
+    started.assert_checked("mine", 100);
+    assert!(started.runtime.remove_provider("mine"));
+    let status = started.status("mine");
+    assert_eq!((status.state, status.device_count, status.needs_restart), (DriverState::Stopped, 0, false));
+    let why = "it can only start again after a restart of the runtime: OpenVRX doesn't unload drivers on Linux";
+    assert_eq!(status.message, format!("it isn't running: {why}"));
+    assert!(started.runtime.registry().is_empty() && !left.connected());
+    started.time_of("mine", "Cleanup");
+    assert!(started.time_of("mine", "Deactivate mine-left") < started.time_of("mine", "Deactivate mine-headset"), "last in, first out");
+
+    started.add("mine");
+    started.wait_for("mine", DriverState::Failed);
+    let status = started.status("mine");
+    assert_eq!((status.message.as_str(), status.needs_restart), (why, true));
+}
+
+#[cfg(windows)]
 #[test]
 fn a_library_whose_functions_are_still_in_use_stays() {
     let place = Place::new("a_library_whose_functions_are_still_in_use_stays");
@@ -219,8 +257,10 @@ fn a_library_whose_functions_are_still_in_use_stays() {
 
 /// Another reference to a library that is loaded, as something in Windows or
 /// in another program's code may have one.
+#[cfg(windows)]
 struct Reference(windows_sys::Win32::Foundation::HMODULE);
 
+#[cfg(windows)]
 impl Reference {
     fn take(library: &std::path::Path) -> Self {
         let name: Vec<u16> = library.as_os_str().encode_wide().chain([0]).collect();
@@ -237,12 +277,14 @@ impl Reference {
 }
 
 // SAFETY: a handle of a library is good on every thread.
+#[cfg(windows)]
 unsafe impl Send for Reference {}
 
+#[cfg(windows)]
 #[test]
 fn a_library_that_is_let_go_a_little_later_can_start_again() {
     let place = Place::new("a_library_that_is_let_go_a_little_later_can_start_again");
-    let library = place.install("mine", "").join("bin/win64/driver_mine.dll");
+    let library = place.install("mine", "").join(library("mine"));
     let started = place.start();
     started.run("mine");
     let reference = Reference::take(&library);
@@ -256,10 +298,11 @@ fn a_library_that_is_let_go_a_little_later_can_start_again() {
     started.run("mine");
 }
 
+#[cfg(windows)]
 #[test]
 fn a_driver_whose_library_stays_in_use_asks_for_a_restart_until_it_is_free() {
     let place = Place::new("a_driver_whose_library_stays_in_use_asks_for_a_restart_until_it_is_free");
-    let library = place.install("mine", "").join("bin/win64/driver_mine.dll");
+    let library = place.install("mine", "").join(library("mine"));
     let started = place.start();
     started.run("mine");
     let reference = Reference::take(&library);
@@ -280,6 +323,7 @@ fn a_driver_whose_library_stays_in_use_asks_for_a_restart_until_it_is_free() {
     assert!(!started.status("mine").needs_restart);
 }
 
+#[cfg(windows)]
 #[test]
 fn a_library_whose_threads_go_on_stays() {
     let place = Place::new("a_library_whose_threads_go_on_stays");

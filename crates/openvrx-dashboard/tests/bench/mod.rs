@@ -2,7 +2,7 @@
 //! points and clicks with made-up controllers.
 
 // Not every test uses all of it.
-#![allow(dead_code)]
+#![allow(dead_code, unused_imports)]
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -36,12 +36,15 @@ pub const MONITOR: [i32; 4] = [-100, 50, 540, 410];
 pub struct Pc {
     pub events: Arc<Mutex<Vec<InputEvent>>>,
     pub sound: Arc<Mutex<Sound>>,
+    /// Why there are no pictures of the desktop, while there are none.
+    pub problem: Arc<Mutex<Option<String>>>,
 }
 
 impl Default for Pc {
     fn default() -> Self {
         let output = Endpoint { name: "Test speakers".into(), level: 0.5, muted: false };
-        Self { events: Arc::default(), sound: Arc::new(Mutex::new(Sound { output: Some(output), outputs: vec!["Test speakers".into()], ..Sound::default() })) }
+        let sound = Sound { output: Some(output), outputs: vec!["Test speakers".into()], ..Sound::default() };
+        Self { events: Arc::default(), sound: Arc::new(Mutex::new(sound)), problem: Arc::default() }
     }
 }
 
@@ -71,7 +74,10 @@ impl DesktopInput for Pc {
 }
 
 /// A desktop of one colour that never changes.
-struct Blue(bool);
+struct Blue {
+    drawn: bool,
+    problem: Arc<Mutex<Option<String>>>,
+}
 
 impl DesktopSource for Blue {
     fn monitors(&mut self) -> Vec<Monitor> {
@@ -79,13 +85,16 @@ impl DesktopSource for Blue {
     }
 
     fn draw(&mut self, gpu: &Gpu, _monitor: &Monitor, canvas: &Canvas) -> Result<bool, String> {
+        if let Some(problem) = self.problem.lock().unwrap().clone() {
+            return Err(problem);
+        }
         let [width, height] = canvas.size();
         canvas.write(gpu, &[20, 40, 200, 255].repeat((width * height) as usize));
-        Ok(!std::mem::replace(&mut self.0, true))
+        Ok(!std::mem::replace(&mut self.drawn, true))
     }
 
     fn stop(&mut self) {
-        self.0 = false;
+        self.drawn = false;
     }
 }
 
@@ -95,7 +104,7 @@ impl Parts for Pc {
     }
 
     fn desktop(&self) -> Box<dyn DesktopSource> {
-        Box::new(Blue(false))
+        Box::new(Blue { drawn: false, problem: Arc::clone(&self.problem) })
     }
 
     fn input(&self) -> Box<dyn DesktopInput> {
@@ -222,7 +231,11 @@ impl Bench {
 
     /// Point a controller at something from where a hand would be.
     pub fn point(&self, hand: u32, target: Vec3) {
-        let origin = Vec3::new(if hand == LEFT { -0.2 } else { 0.2 }, 1.15, -0.25);
+        self.point_from(Vec3::new(if hand == LEFT { -0.2 } else { 0.2 }, 1.15, -0.25), hand, target);
+    }
+
+    /// The same with a hand that is somewhere else.
+    pub fn point_from(&self, origin: Vec3, hand: u32, target: Vec3) {
         let towards = Quat::from_rotation_arc(Vec3::NEG_Z, (target - origin).normalize());
         self.test().set_pose(hand, Pose { position: origin, orientation: towards, ..Pose::identity_valid() });
         // The hand is followed smoothly.

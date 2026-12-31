@@ -14,22 +14,24 @@ use std::time::Duration;
 
 use egui::text::LayoutJob;
 use egui::{
-    pos2, vec2, Align2, Color32, CornerRadius, Frame, Id, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, ViewportCommand,
-    ViewportId, WidgetInfo, WidgetType,
+    pos2, vec2, Align2, Color32, CornerRadius, Frame, Id, Key, Modifiers, Pos2, Rect, Sense, Ui, Vec2, ViewportCommand, ViewportId, WidgetInfo,
+    WidgetType,
 };
 use openvrx_brand::elements::Element;
-use openvrx_brand::theme::{font, palette, Palette};
+use openvrx_brand::theme::font;
 use openvrx_brand::{icons, metrics, styled};
 
 use crate::app::AppAction;
 use crate::platform;
 use crate::prefs::Prefs;
-use crate::skin::{self, BackgroundCache, Ink, Skin};
+use crate::skin::BackgroundCache;
 
 mod entries;
+mod paper;
 
-pub use self::entries::MenuEnv;
+pub use self::entries::{MenuEnv, NO_HEADSET};
 use self::entries::{device_menu, main_menu};
+pub use self::paper::{hint, Paper};
 
 /// Which menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,7 +137,6 @@ const OVERLAP: f32 = 4.0;
 const WINDOW_TITLE: &str = "OpenVRX menu";
 /// Space around the boxes for their shadow.
 const SHADOW: f32 = 14.0;
-const RADIUS: u8 = 8;
 
 /// The note beside a greyed-out entry: its largest width, the gap between it
 /// and the menu, and the time the pointer rests on the entry before it shows.
@@ -412,7 +413,8 @@ impl Menus {
         let builder = platform::popup_builder(WINDOW_TITLE, true).with_position(window.min).with_inner_size(window.size());
         let mut action = None;
         let mut close = false;
-        let mut paper = Paper::new(env.prefs, &mut self.backgrounds, now);
+        let [behind_main, behind_sub, behind_note] = &mut self.backgrounds;
+        let paper = Paper::new(ctx, env.prefs, Element::Menu, behind_main, now);
         ctx.show_viewport_immediate(ViewportId::from_hash_of("openvrx-menu"), builder, |ctx, _class| {
             crate::tour::collect(ctx);
             menu.frames += 1;
@@ -438,9 +440,9 @@ impl Menus {
 
                 // The open submenu lies over the menu's edge.
                 let covered = menu.sub.and_then(|s| place.sub(s)).is_some_and(on);
-                paper.paint(ui, 0, place.main);
+                paper.paint(ui.painter(), behind_main, place.main);
                 for (i, entry, row) in rows(&entries, place.main) {
-                    let clicked = row_ui(ui, &paper.palette, row, entry, menu.row == Some(i));
+                    let clicked = row_ui(ui, &paper, row, entry, menu.row == Some(i));
                     if covered || matches!(entry, Entry::Sep) {
                         continue;
                     }
@@ -453,9 +455,9 @@ impl Menus {
                     }
                 }
                 if let Some((bounds, Entry::Sub { items, .. })) = menu.sub.and_then(|s| place.sub(s).zip(entries.get(s))) {
-                    paper.paint(ui, 1, bounds);
+                    paper.paint(ui.painter(), behind_sub, bounds);
                     for (i, entry, row) in rows(items, bounds) {
-                        let clicked = row_ui(ui, &paper.palette, row, entry, menu.sub_row == Some(i));
+                        let clicked = row_ui(ui, &paper, row, entry, menu.sub_row == Some(i));
                         if on(row) && !matches!(entry, Entry::Sep) {
                             menu.point_into_sub(i, moved, now);
                             note = entry.why().map(|why| (why, row));
@@ -470,7 +472,7 @@ impl Menus {
                 }
                 if let Some((why, row)) = note {
                     if menu.rested(now) {
-                        paint_note(ui, &mut paper, why, row, place.left);
+                        paint_note(ui, env.prefs, behind_note, now, why, row, place.left);
                     }
                 }
 
@@ -501,50 +503,9 @@ impl Menus {
 // ---------------------------------------------------------------------------
 // Painting
 
-/// What the menus are painted on: the theme's surface or the status window's
-/// background.
-struct Paper<'a> {
-    palette: Palette,
-    skin: Option<&'a Skin>,
-    backgrounds: &'a mut [BackgroundCache; 3],
-    now: f64,
-}
-
-impl<'a> Paper<'a> {
-    fn new(prefs: &'a Prefs, backgrounds: &'a mut [BackgroundCache; 3], now: f64) -> Paper<'a> {
-        let skin = prefs.surfaces.menus.then_some(&prefs.skin);
-        let palette = skin.map_or_else(palette, |skin| Ink::new(skin, &backgrounds[0], &prefs.look).palette(&prefs.look));
-        Paper { palette, skin, backgrounds, now }
-    }
-
-    /// Paint one of the boxes.
-    fn paint(&mut self, ui: &Ui, which: usize, rect: Rect) {
-        let (painter, light) = (ui.painter(), palette().is_light());
-        let s = styled::with(Element::Menu, &self.palette);
-        let radius = s.corner(RADIUS);
-        let stock = egui::epaint::Shadow { offset: [0, 5], blur: 14, spread: 0, color: Color32::from_black_alpha(if light { 50 } else { 120 }) };
-        let shadow = s.shadow(stock);
-        if shadow.blur > 0 {
-            painter.add(shadow.as_shape(rect, radius));
-        }
-        match self.skin {
-            Some(skin) => {
-                skin::paint_background(painter, rect, radius, &skin.background, &mut self.backgrounds[which], self.now, !light);
-                skin::paint_border(painter, rect, radius, &skin.border);
-            }
-            None => {
-                // The note beside a greyed-out entry may have a fill of its own.
-                let note = styled::with(Element::MenuNote, &self.palette);
-                let fill = if which == 2 && note.has_fill() { note.fill(self.palette.surface_top) } else { s.fill(self.palette.surface_top) };
-                let stroke = Stroke::new(s.border_width(BORDER), s.border(self.palette.stroke_hi));
-                painter.rect(rect, radius, fill, stroke, StrokeKind::Inside);
-            }
-        }
-    }
-}
-
 /// Draw one row; returns whether it was clicked.
-fn row_ui(ui: &mut Ui, p: &Palette, row: Rect, entry: &Entry, highlighted: bool) -> bool {
+fn row_ui(ui: &mut Ui, paper: &Paper<'_>, row: Rect, entry: &Entry, highlighted: bool) -> bool {
+    let p = &paper.palette;
     let s = styled::with(Element::Menu, p);
     let (icon, label, mark) = match entry {
         Entry::Sep => {
@@ -560,7 +521,7 @@ fn row_ui(ui: &mut Ui, p: &Palette, row: Rect, entry: &Entry, highlighted: bool)
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, usable, label));
     let painter = ui.painter();
     if highlighted && usable {
-        painter.rect_filled(row.shrink2(vec2(4.0, 1.0)), metrics::corner(5), s.accent(p.accent_soft));
+        painter.rect_filled(row.shrink2(vec2(4.0, 1.0)), metrics::corner_points(5).min(paper.radius()), paper.highlight);
     }
     let y = row.center().y;
     let (icon_color, text_color) = if usable { (p.accent_text, s.text(p.text_strong)) } else { (p.text_faint, p.text_faint) };
@@ -573,7 +534,8 @@ fn row_ui(ui: &mut Ui, p: &Palette, row: Rect, entry: &Entry, highlighted: bool)
 }
 
 /// Why the entry in `row` is greyed out, in a box beside it.
-fn paint_note(ui: &Ui, paper: &mut Paper<'_>, why: &str, row: Rect, left: bool) {
+fn paint_note(ui: &Ui, prefs: &Prefs, background: &mut BackgroundCache, now: f64, why: &str, row: Rect, left: bool) {
+    let paper = Paper::new(ui.ctx(), prefs, Element::MenuNote, background, now);
     let note = styled::with(Element::MenuNote, &paper.palette);
     let color = note.text(paper.palette.text);
     let pad = vec2(9.0, 6.0);
@@ -583,7 +545,7 @@ fn paint_note(ui: &Ui, paper: &mut Paper<'_>, why: &str, row: Rect, left: bool) 
     let x = if left { row.left() - NOTE_GAP - size.x } else { row.right() + NOTE_GAP };
     let y = row.top().min(ui.max_rect().bottom() - SHADOW - size.y);
     let rect = Rect::from_min_size(pos2(x, y), size);
-    paper.paint(ui, 2, rect);
+    paper.paint(ui.painter(), background, rect);
     ui.painter().galley(rect.min + pad, text, color);
 }
 

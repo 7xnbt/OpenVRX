@@ -16,9 +16,6 @@ doc = false
 
 [dependencies]
 openvrx-ui.workspace = true
-
-[target.'cfg(windows)'.dependencies]
-openvrx-dashboard.workspace = true
 openvrx-compat.workspace = true
 openvrx-config.workspace = true
 openvrx-ipc.workspace = true
@@ -26,6 +23,9 @@ tracing.workspace = true
 openvrxd = { path = "../openvrxd" }
 openvrxctl = { path = "../openvrxctl" }
 openvrx-setup = { path = "../openvrx-setup" }
+
+[target.'cfg(windows)'.dependencies]
+openvrx-dashboard.workspace = true
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Security",

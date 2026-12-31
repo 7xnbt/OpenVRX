@@ -1,4 +1,4 @@
-//! Requests and answers over the runtime's pipe.
+//! Requests and answers over the runtime's pipe, which is a Unix socket on Linux.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -79,7 +79,7 @@ impl Connection {
         Ok((Self { state: Mutex::new(state), broken: AtomicBool::new(false), server_pid }, ack))
     }
 
-    /// Process id of the runtime, 0 when Windows doesn't tell.
+    /// Process id of the runtime, 0 when the system doesn't tell.
     pub fn server_pid(&self) -> u32 {
         self.server_pid
     }

@@ -1,5 +1,5 @@
-//! What SteamVR does on the side while VR runs: the headset as Windows'
-//! sound device and the sound mirror, the warning sound when the headset
+//! What SteamVR does on the side while VR runs: the headset as the
+//! system's sound device and the sound mirror, the warning sound when the headset
 //! leaves the play area, turning idle controllers off, treating a headset
 //! that lies still as taken off, and keeping the PC awake while it is used.
 //!
@@ -16,7 +16,8 @@ use openvrx_config::RuntimeConfig;
 use openvrx_core::device::{DeviceClass, DeviceId};
 use openvrx_core::components::ComponentKind;
 use openvrx_core::logging;
-use openvrx_core::properties::{id, PropertyId};
+use openvrx_core::properties::id;
+use openvrx_core::properties::PropertyId;
 use openvrx_core::registry::DeviceEntry;
 use openvrx_ipc::session::AppKind;
 use openvrx_room_setup::{Crossing, LeavingWatch, Universe};
@@ -31,12 +32,14 @@ const ROUND: Duration = Duration::from_millis(200);
 const STILL_M: f32 = 0.01;
 /// Turning less than this doesn't count either, in radians (about 3°).
 const STILL_RAD: f32 = 0.05;
+/// What can be locked, in words for the log.
+const LOCKS: &str = if cfg!(windows) { "Windows" } else { "The screen" };
 /// OpenVR's `Prop_Audio_DefaultPlaybackDeviceId_String`.
 const HEADSET_PLAYBACK: PropertyId = 2300;
 /// OpenVR's `Prop_Audio_DefaultRecordingDeviceId_String`.
 const HEADSET_RECORDING: PropertyId = 2301;
 
-/// The running thread; it stops, and gives Windows its sound devices back,
+/// The running thread; it stops, and gives the system its sound devices back,
 /// when dropped.
 pub struct Comfort {
     stop: Arc<AtomicBool>,
@@ -44,8 +47,8 @@ pub struct Comfort {
 }
 
 impl Comfort {
-    /// Start it.  `real` is false for made-up hardware: then Windows'
-    /// sound devices are never touched.
+    /// Start it.  `real` is false for made-up hardware: then the
+    /// system's sound devices are never touched.
     pub fn start(daemon: &Arc<Daemon>, real: bool) -> std::io::Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
@@ -68,12 +71,9 @@ impl Drop for Comfort {
 }
 
 fn work(daemon: &Weak<Daemon>, stop: &AtomicBool, real: bool) {
-    #[cfg(windows)]
     let mut audio = real.then(|| openvrx_audio::AudioService::start(logging::runtime_dir().join("audio-switched.toml"))).and_then(|started| {
         started.inspect_err(|error| tracing::warn!(%error, "the sound devices can't be switched")).ok()
     });
-    #[cfg(not(windows))]
-    let _ = (real, logging::runtime_dir); // Nothing to switch elsewhere.
     let mut wanted = None;
     let mut leaving = LeavingWatch::default();
     let mut stillness = Stillness::default();
@@ -103,8 +103,7 @@ fn work(daemon: &Weak<Daemon>, stop: &AtomicBool, real: bool) {
                 openvrx_audio::play_warning();
             }
         }
-        // Windows' sound devices.
-        #[cfg(windows)]
+        // The system's sound devices.
         if let Some(audio) = &audio {
             let now_wanted = sound(&config, headset.as_deref());
             if wanted.as_ref() != Some(&now_wanted) {
@@ -112,12 +111,10 @@ fn work(daemon: &Weak<Daemon>, stop: &AtomicBool, real: bool) {
                 wanted = Some(now_wanted);
             }
         }
-        #[cfg(not(windows))]
-        let _ = &mut wanted;
-        // Windows is locked: VR pauses as if the headset were taken off.
-        let locked = config.power.pause_when_locked && crate::locked::windows_is_locked();
+        // The PC is locked: VR pauses as if the headset were taken off.
+        let locked = config.power.pause_when_locked && crate::locked::is_locked();
         if locked != was_locked {
-            tracing::info!(locked, "{}", if locked { "Windows is locked: VR pauses" } else { "Windows is unlocked: VR goes on" });
+            tracing::info!(locked, "{}", if locked { format!("{LOCKS} is locked: VR pauses") } else { format!("{LOCKS} is unlocked: VR goes on") });
             was_locked = locked;
         }
         // Idle devices.
@@ -168,7 +165,6 @@ fn work(daemon: &Weak<Daemon>, stop: &AtomicBool, real: bool) {
             }
         }
     }
-    #[cfg(windows)]
     if let Some(mut audio) = audio.take() {
         audio.end();
     }
@@ -181,8 +177,7 @@ fn universe(headset: &DeviceEntry) -> Option<Universe> {
     (!system.is_empty()).then_some(Universe { system, id })
 }
 
-/// What Windows' sound should be like.
-#[cfg(windows)]
+/// What the system's sound should be like.
 fn sound(config: &RuntimeConfig, headset: Option<&DeviceEntry>) -> openvrx_audio::Wanted {
     let id = |property| headset.and_then(|h| h.property(property)).and_then(|v| v.as_str().map(str::to_owned));
     let audio = &config.audio;

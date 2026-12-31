@@ -6,6 +6,8 @@ use std::sync::atomic::Ordering;
 use super::{serve, text, Call};
 use crate::device;
 use crate::display::{dirty, Overrides};
+#[cfg(not(windows))]
+use crate::openvr::host_side::MatrixByValue;
 use crate::openvr::host_side::{ServerDriverHost005Vtable, ServerDriverHost006Vtable, This};
 use crate::openvr::numbers::{event, tracking_result};
 use crate::openvr::types::Matrix34;
@@ -36,7 +38,10 @@ pub(super) static TABLE_005: ServerDriverHost005Vtable = ServerDriverHost005Vtab
     is_exiting: is_exiting::<5>,
     poll_next_event: poll_next_event::<5>,
     get_raw_tracked_device_poses: get_raw_tracked_device_poses::<5>,
+    #[cfg(windows)]
     tracked_device_display_transform_updated: set_display_eye_to_head::<5>,
+    #[cfg(not(windows))]
+    tracked_device_display_transform_updated,
     request_restart: request_restart::<5>,
     get_frame_timings: get_frame_timings::<5>,
 };
@@ -247,6 +252,13 @@ unsafe extern "system" fn set_display_eye_to_head<const VERSION: u32>(
         }
         change_display(call, index, |display| display.eye_to_head = Some(eyes));
     });
+}
+
+/// The same with the matrices themselves as arguments, which is how version 5
+/// has it.  On Windows that is the same as pointers to them.
+#[cfg(not(windows))]
+unsafe extern "system" fn tracked_device_display_transform_updated(this: This, index: u32, left: MatrixByValue, right: MatrixByValue) {
+    set_display_eye_to_head::<5>(this, index, &left.0, &right.0);
 }
 
 unsafe extern "system" fn set_display_projection_raw(this: This, index: u32, left: *const Rect2, right: *const Rect2) {

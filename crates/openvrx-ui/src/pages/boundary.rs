@@ -345,9 +345,11 @@ fn warning_card(ui: &mut Ui, boundary: &mut BoundaryConfig) {
         if outside.recolor || boundary.warning_distance > 0.0 {
             color_row(ui, "Warning color", "", "boundary-warning-color", &mut outside.color);
         }
-        widgets::setting_row(ui, "Sound", "Windows' warning sound as you leave", |ui| widgets::toggle(ui, &mut outside.sound));
+        let sound = if cfg!(windows) { "Windows' warning sound as you leave" } else { "The desktop's warning sound as you leave" };
+        widgets::setting_row(ui, "Sound", sound, |ui| widgets::toggle(ui, &mut outside.sound));
         if outside.sound {
-            note(ui, "The sound plays on Windows' default speakers; with Audio > Follow the headset that is the headset.");
+            let speakers = if cfg!(windows) { "Windows' default speakers" } else { "the default speakers" };
+            note(ui, &format!("The sound plays on {speakers}; with Audio > Follow the headset that is the headset."));
         }
     });
 }

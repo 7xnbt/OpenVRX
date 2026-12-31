@@ -5,6 +5,7 @@ use openvrx_brand::theme::ThemeOptions;
 use super::*;
 use crate::app::{RuntimeView, WindowKind};
 use crate::model::test_device;
+use crate::skin::{Border, FillKind, Rgba8};
 use openvrx_core::device::DeviceClass;
 use openvrx_core::DeviceSnapshot;
 
@@ -50,6 +51,64 @@ fn the_main_menu_has_steamvrs_height_and_explains_itself() {
     }
     // A device that went away has no menu.
     assert!(device_menu(&env(RuntimeView::Running, &devices), 99).is_empty());
+}
+
+/// What the box of a menu is painted of, from below, without its shadow.
+fn boxes(prefs: &Prefs) -> Vec<egui::epaint::RectShape> {
+    let mut background = BackgroundCache::default();
+    let output = context().run(egui::RawInput::default(), |ctx| {
+        let paper = Paper::new(ctx, prefs, Element::Menu, &mut background, 0.0);
+        paper.paint(&ctx.layer_painter(egui::LayerId::background()), &mut background, Rect::from_min_size(Pos2::ZERO, vec2(210.0, 385.0)));
+    });
+    let boxes = output.shapes.into_iter().filter_map(|shape| if let egui::Shape::Rect(rect) = shape.shape { Some(rect) } else { None });
+    boxes.filter(|rect| rect.blur_width == 0.0).collect()
+}
+
+#[test]
+fn menus_have_the_windows_background_unless_that_is_switched_off() {
+    let mut prefs = Prefs::default();
+    prefs.skin.background.kind = FillKind::Solid;
+    prefs.skin.background.gradient.stops = vec![Rgba8([12, 80, 40, 255])];
+    let has = |prefs: &Prefs, color| boxes(prefs).iter().any(|rect| rect.fill == color);
+    assert!(has(&prefs, Color32::from_rgb(12, 80, 40)));
+    // A gradient is painted as one.
+    prefs.skin.background.kind = FillKind::Linear;
+    assert!(boxes(&prefs).iter().any(|rect| rect.brush.is_some()));
+    prefs.surfaces.menus = false;
+    let plain = boxes(&prefs);
+    assert!(plain.iter().all(|rect| rect.brush.is_none()) && plain[0].fill == openvrx_brand::theme::palette().surface_top);
+}
+
+#[test]
+fn the_windows_corners_and_border_are_made_to_fit_a_menu() {
+    let mut prefs = Prefs::default();
+    prefs.skin.border = Border { enabled: true, width: 6.0, color: Rgba8([200, 0, 0, 255]) };
+    for (round, fits) in [(0.0, 0), (5.0, 5), (30.0, 8)] {
+        prefs.skin.corner_radius = round;
+        let boxes = boxes(&prefs);
+        assert!(boxes.iter().all(|rect| rect.corner_radius == CornerRadius::same(fits)), "{round}");
+        let border = boxes.last().unwrap().stroke;
+        assert_eq!((border.width, border.color), (2.0, Color32::from_rgb(200, 0, 0)));
+    }
+    // Over the window, whose background is the same, a line is always there.
+    let lines = [Border { enabled: false, ..prefs.skin.border.clone() }, Border { color: prefs.skin.background.gradient.stops[0], ..prefs.skin.border.clone() }];
+    for line in lines {
+        prefs.skin.border = line;
+        let border = boxes(&prefs).last().unwrap().stroke;
+        assert!(border.width == BORDER && border.color.a() > 40, "{border:?}");
+    }
+}
+
+#[test]
+fn what_lies_behind_a_menu_doesnt_get_in_between_its_words() {
+    let mut prefs = Prefs::default();
+    prefs.skin.background.kind = FillKind::Solid;
+    for (opacity, color) in [(1.0, [240, 240, 240, 255]), (0.2, [240, 240, 240, 255]), (0.9, [240, 240, 240, 30]), (1.0, [0, 0, 0, 0])] {
+        prefs.skin.opacity = opacity;
+        prefs.skin.background.gradient.stops = vec![Rgba8(color)];
+        let through = boxes(&prefs).iter().fold(1.0, |through, rect| through * (1.0 - f32::from(rect.fill.a()) / 255.0));
+        assert!(through <= 0.13, "{through} of it at {opacity} and {color:?}");
+    }
 }
 
 #[test]

@@ -6,7 +6,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::win::StandBack;
+use crate::system::StandBack;
 
 /// Threads that work at once.  Few, because a search also runs while the
 /// user is in VR.
@@ -64,6 +64,7 @@ mod tests {
         });
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_search_lets_tracking_go_first_and_leaves_its_thread_as_it_was() {
         use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_LOWEST, THREAD_PRIORITY_NORMAL};

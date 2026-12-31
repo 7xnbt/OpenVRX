@@ -7,6 +7,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::Duration;
 
+#[cfg(windows)]
 use windows_sys::Win32::System::Memory::{VirtualProtect, PAGE_READWRITE};
 
 use crate::sdk::{Host, Object, Pose};
@@ -24,6 +25,28 @@ static POSES: AtomicU32 = AtomicU32::new(0);
 
 /// Put another function into the table of `IVRServerDriverHost`.  Returns
 /// the one that was there.
+#[cfg(not(windows))]
+fn replace(host: &Host, place: usize, function: usize) -> usize {
+    // SAFETY: the object begins with the address of its table, which has
+    // that many functions; the page is made writable first.
+    unsafe {
+        let entry = (*host.server.cast::<*mut usize>()).add(place);
+        let page = libc::sysconf(libc::_SC_PAGESIZE) as usize;
+        let start = entry as usize / page * page;
+        // It stays writable: nothing else says how it was before.
+        if libc::mprotect(start as *mut c_void, page, libc::PROT_READ | libc::PROT_WRITE) != 0 {
+            host.log("wrong: the host's table can't be changed");
+            return 0;
+        }
+        let old = entry.read_volatile();
+        entry.write_volatile(function);
+        old
+    }
+}
+
+/// Put another function into the table of `IVRServerDriverHost`.  Returns
+/// the one that was there.
+#[cfg(windows)]
 fn replace(host: &Host, place: usize, function: usize) -> usize {
     // SAFETY: the object begins with the address of its table, which has
     // that many functions; the page is made writable first.

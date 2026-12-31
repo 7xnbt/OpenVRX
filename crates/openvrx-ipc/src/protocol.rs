@@ -144,6 +144,9 @@ pub enum Request {
         /// Take it from somebody else.
         #[serde(default)]
         take_over: bool,
+        /// The user has only left it, and can go on with it for some minutes.
+        #[serde(default)]
+        left: bool,
     },
     /// Describe the running runtime: providers, clients, paths, rates.
     GetRuntimeInfo,
@@ -758,10 +761,10 @@ mod tests {
         let line = read(r#"{"request":"draw_room","line":[[0.0,1.0]],"wrong":false}"#);
         assert_eq!(line, Request::DrawRoom { line: vec![[0.0, 1.0]], floor: None, wrong: false, by: None });
         let begun = read(r#"{"request":"set_up_room","by":"headset","under_way":true}"#);
-        assert_eq!(begun, Request::SetUpRoom { by: SetupPlace::Headset, under_way: true, take_over: false });
+        assert_eq!(begun, Request::SetUpRoom { by: SetupPlace::Headset, under_way: true, take_over: false, left: false });
         let room: Response = serde_json::from_str(r#"{"response":"room_setup","toml":"x = 1"}"#).unwrap();
         assert_eq!(room, Response::RoomSetup { toml: "x = 1".into(), status: RoomStatus::default() });
-        let status = RoomStatus { set_up_by: Some(SetupPlace::Pc), space: Some("lighthouse:7".into()), dashboard: true };
+        let status = RoomStatus { set_up_by: Some(SetupPlace::Pc), left: true, space: Some("lighthouse:7".into()), dashboard: true };
         let room = Response::RoomSetup { toml: String::new(), status };
         assert_eq!(serde_json::from_str::<Response>(&serde_json::to_string(&room).unwrap()).unwrap(), room);
     }
@@ -810,7 +813,7 @@ mod tests {
     fn endpoint_matches_platform_convention() {
         let endpoint = endpoint();
         match endpoint {
-            Endpoint::Unix(path) => {
+            Endpoint::Unix(ref path) => {
                 assert!(path.ends_with("openvrx-runtime.sock"));
                 assert_eq!(endpoint.to_string(), format!("unix:{}", path.display()));
             }

@@ -14,7 +14,20 @@ use std::path::Path;
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
 use openvrx_client::AppIdentity;
+
+/// What OpenVRX's library in a program calls it.
+#[cfg(windows)]
+fn key() -> String {
+    AppIdentity::current().app_key
+}
+
+/// The key that it was told.  The library isn't there for Linux yet.
+#[cfg(not(windows))]
+fn key() -> Option<String> {
+    std::env::var("OPENVRX_APP_KEY").ok()
+}
 
 // Nobody waits for what `--start` starts: Steam doesn't either.
 #[allow(clippy::zombie_processes)]
@@ -29,7 +42,7 @@ fn main() -> ExitCode {
         "pid": std::process::id(),
         "arguments": &arguments[1..],
         "folder": text(&std::env::current_dir().expect("a working folder")),
-        "key": AppIdentity::current().app_key,
+        "key": key(),
         "variables": variables,
     });
     // Nobody sees half of it this way.

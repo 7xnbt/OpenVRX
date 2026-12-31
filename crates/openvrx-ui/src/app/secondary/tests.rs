@@ -49,7 +49,7 @@ fn the_vr_view_opens_again_unless_the_user_closed_it() {
     app.prefs.vr_view.eyes = EyeMode::Left;
     let (mut app, ctx) = started(app.prefs.clone());
     assert!(app.is_open(WindowKind::VrView));
-    assert_eq!(app.prefs.vr_view, VrViewPrefs { eyes: EyeMode::Left, open: true });
+    assert_eq!(app.prefs.vr_view, VrViewPrefs { eyes: EyeMode::Left, open: true, ..VrViewPrefs::default() });
     frame(&mut app, &ctx, Some(WindowKind::VrView));
     assert!(!app.prefs.vr_view.open);
     assert_eq!(app.prefs.vr_view.eyes, EyeMode::Left);
@@ -117,17 +117,31 @@ fn a_remembered_vr_view_waits_for_the_minimized_status_window() {
 
 #[test]
 fn devices_are_only_asked_for_often_when_something_shows_them_move() {
-    let rate = |eyes, minimized| {
-        let (mut app, ctx) = started(Prefs { vr_view: VrViewPrefs { open: true, eyes }, status_graph: true, ..Prefs::default() });
+    let rate = |window, eyes, minimized| {
+        let (mut app, ctx) = started(Prefs { vr_view: VrViewPrefs { eyes, ..VrViewPrefs::default() }, status_graph: true, ..Prefs::default() });
+        app.add_window(window);
         let mut input = RawInput::default();
         input.viewports.insert(ViewportId::ROOT, ViewportInfo { minimized: Some(minimized), ..ViewportInfo::default() });
         let _ = ctx.run(input, |ctx| app.poll_rates(ctx));
         (app.rate.expect("one was chosen"), app.watch.frames)
     };
-    // The headset's picture comes by another way.
-    assert_eq!(rate(EyeMode::Right, false), (PollRate::Normal, true));
-    assert_eq!(rate(EyeMode::Right, true), (PollRate::Background, false));
-    assert_eq!(rate(EyeMode::Spectator, false), (PollRate::Live, true));
+    // The headset's picture comes by another way, and so does its camera's.
+    for window in [WindowKind::VrView, WindowKind::Camera] {
+        assert_eq!(rate(window, EyeMode::Right, false), (PollRate::Normal, true), "{window:?}");
+        assert_eq!(rate(window, EyeMode::Right, true), (PollRate::Background, false), "{window:?}");
+    }
+    assert_eq!(rate(WindowKind::VrView, EyeMode::Spectator, false), (PollRate::Live, true));
+}
+
+/// Each frame draws all the windows, and takes the graphics card's time from a
+/// game.
+#[test]
+fn windows_with_pictures_have_nothing_drawn_without_a_reason_beside_a_game() {
+    let (mut app, _) = started(Prefs::default());
+    for window in [WindowKind::VrView, WindowKind::Camera] {
+        app.add_window(window);
+        assert_eq!(app.frame_wait(RuntimeView::Running), Some(Duration::from_secs(1)), "{window:?}");
+    }
 }
 
 #[test]
@@ -195,7 +209,6 @@ fn minimized_and_back() {
             ctx.show_viewport_immediate(ViewportId::from_hash_of("second"), window(TITLES[1]), |_, _| {
                 let minimized = |change| self.minimized.lock().expect("no panic before").extend(platform::own_window_is_minimized(TITLES[1], change));
                 match (self.frame, self.lifted) {
-                    (5, _) => _ = platform::own_window_is_minimized(TITLES[1], Some(true)),
                     // Programs that change how windows are minimized may let
                     // it take a moment, and longer on a busy PC.
                     (10.., None) if self.frame == 500 || platform::own_window_is_minimized(TITLES[1], None) == Some(true) => {
@@ -203,6 +216,10 @@ fn minimized_and_back() {
                         minimized(Some(false));
                         self.lifted = Some(self.frame);
                     }
+                    // And one that animates how a window opens shows it again
+                    // at the end, also when it was minimized meanwhile.  So
+                    // it is asked for more than once.
+                    (frame, None) if frame % 50 == 5 => _ = platform::own_window_is_minimized(TITLES[1], Some(true)),
                     (frame, Some(lifted)) if frame == lifted + 5 => minimized(None),
                     _ => {}
                 }

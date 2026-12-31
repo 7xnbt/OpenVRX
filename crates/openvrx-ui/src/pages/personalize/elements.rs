@@ -14,14 +14,22 @@ use openvrx_brand::{icons, metrics, styled};
 
 use super::PageCtx;
 use crate::prefs::Prefs;
+use crate::skin::BackgroundCache;
 
 mod preview;
 
 /// What the element list remembers.
-#[derive(Default)]
 pub struct State {
     /// The element whose settings are open.
     pub(super) open: Option<Element>,
+    /// The status window's background behind the example of a menu.
+    background: BackgroundCache,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        State { open: None, background: BackgroundCache::small() }
+    }
 }
 
 impl State {
@@ -163,7 +171,7 @@ fn editor(ui: &mut Ui, ctx: &mut PageCtx<'_>, element: Element) {
     ui.add_space(4.0);
     // Without a runtime to ask, the dashboard's colors are the stock choice.
     let colors = ctx.config().map(|config| config.dashboard.colors).unwrap_or_default();
-    preview::show(ui, element, &ctx.prefs.look, colors);
+    preview::show(ui, element, ctx.prefs, colors, &mut ctx.state.personalize.elements.background, ctx.now);
     ui.add_space(4.0);
 
     let mut style = ctx.prefs.look.elements.get(element);

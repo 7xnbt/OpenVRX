@@ -3,9 +3,10 @@
 use std::time::Duration;
 
 use egui::{Frame, Margin, RichText, ViewportCommand, ViewportId};
+use openvrx_brand::motion;
 use openvrx_brand::theme::{self, palette};
 
-use super::{App, AppAction};
+use super::{App, AppAction, RuntimeView};
 use crate::backend::{Command, PollRate, Watch};
 use crate::page::Page;
 use crate::pages::{self, PageCtx};
@@ -61,17 +62,33 @@ impl App {
         }
     }
 
+    /// Whether nothing is open beside the status window but windows with
+    /// pictures from the runtime.  Those come without asking, and have the
+    /// windows drawn when there is a new one.
+    fn only_pictures(&self) -> bool {
+        self.open.values().all(|(kind, _)| matches!(kind, WindowKind::VrView | WindowKind::Camera))
+    }
+
+    /// How long the windows wait for their next frame when nothing asks for
+    /// one.  While the runtime runs, whatever arrives or moves in the status
+    /// window and in those with pictures does; they are open beside a game.
+    pub(super) fn frame_wait(&self, view: RuntimeView) -> Option<Duration> {
+        let beside = view == RuntimeView::Running && self.only_pictures();
+        if view != RuntimeView::Stopped && !beside && !motion::reduce_motion() {
+            return Some(Duration::from_millis(100));
+        }
+        (view == RuntimeView::Running).then_some(Duration::from_secs(1))
+    }
+
     pub(super) fn poll_rates(&mut self, ctx: &egui::Context) {
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         let live = (self.is_open(WindowKind::VrView) && self.vrview.follows_devices(&self.prefs))
-            || self.is_open(WindowKind::Camera)
             || self.is_open(WindowKind::RoomSetup)
             || self.is_open(WindowKind::Performance)
             || (self.is_open(WindowKind::Settings) && self.settings.page.live());
         let rate = if live {
             PollRate::Live
-        } else if minimized && self.open.keys().all(|open| *open == WindowKind::VrView.key()) {
-            // The headset's picture comes without asking.
+        } else if minimized && self.only_pictures() {
             PollRate::Background
         } else {
             PollRate::Normal
@@ -196,6 +213,9 @@ impl App {
             self.open.remove(kind.key());
             if *kind == WindowKind::Camera {
                 self.camera.close();
+            }
+            if *kind == WindowKind::VrView {
+                self.vrview.close();
             }
             if *kind == WindowKind::Guide {
                 self.prefs.guide_seen = true;

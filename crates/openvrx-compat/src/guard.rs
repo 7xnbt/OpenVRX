@@ -14,15 +14,22 @@
 //! What doesn't: Steam can't replace the files, so an update of SteamVR waits.
 //!
 //! [`Gate`] decides when to hold them, and closes a SteamVR that got through
-//! in a moment in which nobody did.
+//! in a moment in which nobody did.  On Linux that is all there is: nothing
+//! can be held, so SteamVR starts, and is closed at the next look.
 
-use std::fs::{File, OpenOptions};
-use std::io::{self, ErrorKind};
-use std::os::windows::fs::OpenOptionsExt;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod linux;
+#[cfg(windows)]
+mod windows;
+
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use linux::StartGuard;
+#[cfg(windows)]
+pub use windows::StartGuard;
 
 use crate::lock::lock;
 use crate::place::{closing_lock_name, same_folder, steamvr_folders, SteamVrFolders};
@@ -31,68 +38,17 @@ use crate::steamvr::{self, Closed, SteamVrProcess};
 /// The programs in SteamVR's `bin\win64` that it starts with: `vrstartup.exe`
 /// for Steam and shortcuts, `vrmonitor.exe` for links, `vrserver.exe` for
 /// programs that use OpenVR, `vrcompositor.exe` for vrserver.
+#[cfg(windows)]
 pub const START_PROGRAMS: [&str; 4] = ["vrstartup.exe", "vrmonitor.exe", "vrserver.exe", "vrcompositor.exe"];
+/// The programs in SteamVR's `bin/linux64` that it starts with.  macOS has no
+/// SteamVR.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub const START_PROGRAMS: [&str; 4] = ["vrstartup", "vrmonitor", "vrserver", "vrcompositor"];
 
 /// How long a SteamVR that got through may take to close by itself.
 const GRACE: Duration = Duration::from_secs(3);
 /// How often it is looked up where SteamVR is installed.
 const LOOK_UP: Duration = Duration::from_secs(30);
-
-/// SteamVR's start programs, held open so that Windows can't start them.
-/// Dropping it lets go.
-#[derive(Debug, Default)]
-pub struct StartGuard {
-    held: Vec<(PathBuf, File)>,
-    /// Files that can't be held, each logged once.
-    problems: Vec<PathBuf>,
-}
-
-impl StartGuard {
-    /// Hold what can be held of the SteamVRs in `installs`, on top of what is
-    /// held already.  Returns true when every start program that exists is
-    /// held here; otherwise another part of OpenVRX may have it.
-    pub fn hold(&mut self, installs: &[PathBuf]) -> bool {
-        let mut all = true;
-        for install in installs {
-            for name in START_PROGRAMS {
-                let file = install.join("bin").join("win64").join(name);
-                if self.held.iter().any(|(held, _)| same_folder(held, &file)) {
-                    continue;
-                }
-                match OpenOptions::new().read(true).share_mode(0).open(&file) {
-                    Ok(open) => {
-                        tracing::info!(file = %file.display(), "SteamVR can't be started with this program for now");
-                        self.held.push((file, open));
-                    }
-                    Err(error) if error.kind() == ErrorKind::NotFound => {}
-                    Err(error) => {
-                        all = false;
-                        // The other part of OpenVRX has it, or it is just being read.
-                        let in_use = error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32);
-                        if !in_use && !self.problems.contains(&file) {
-                            tracing::warn!(file = %file.display(), %error, "SteamVR can't be kept from starting with this program");
-                            self.problems.push(file);
-                        }
-                    }
-                }
-            }
-        }
-        all
-    }
-
-    /// Let go of all of them.
-    pub fn release(&mut self) {
-        if !self.held.is_empty() {
-            tracing::info!(files = self.held.len(), "SteamVR can be started again");
-            self.held.clear();
-        }
-    }
-
-    /// The programs held here.
-    pub fn held(&self) -> impl Iterator<Item = &Path> {
-        self.held.iter().map(|(file, _)| file.as_path())
-    }
-}
 
 /// What a look at SteamVR came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -202,7 +158,7 @@ impl Gate {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 
@@ -270,5 +226,43 @@ mod tests {
         drop(gate);
         std::fs::remove_dir_all(&ours).unwrap();
         std::fs::remove_dir_all(&other).unwrap();
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests_linux {
+    use super::*;
+    use crate::place::server_in;
+
+    fn install(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("openvrx-compat-guard-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(server_in(&folder).parent().unwrap()).unwrap();
+        std::fs::write(server_in(&folder), b"a program").unwrap();
+        folder
+    }
+
+    #[test]
+    fn nothing_is_held_and_nobody_is_told_otherwise() {
+        let steamvr = install("none");
+        let mut guard = StartGuard::default();
+        assert!(!guard.hold(std::slice::from_ref(&steamvr)));
+        assert_eq!(guard.held().count(), 0);
+        assert!(guard.hold(&[]), "without a SteamVR there is nothing to hold");
+        guard.release();
+        std::fs::remove_dir_all(&steamvr).unwrap();
+    }
+
+    #[test]
+    fn only_a_steamvr_that_started_while_it_shouldnt_is_closed() {
+        let steamvr = install("gate");
+        let running = [SteamVrProcess { pid: 0, name: "vrserver".into(), program: server_in(&steamvr) }];
+        let mut gate = Gate::of_test(steamvr.clone());
+        gate.close_in = |_, _| Ok(Closed::default());
+        assert_eq!(gate.look(true, &running).unwrap(), Look::Nothing, "it ran before");
+        assert_eq!(gate.look(true, &[]).unwrap(), Look::Nothing);
+        assert!(matches!(gate.look(true, &running).unwrap(), Look::Closed(_)));
+        assert_eq!(gate.look(false, &running).unwrap(), Look::Nothing, "the user has turned it off");
+        assert_eq!(gate.look(true, &running).unwrap(), Look::Nothing, "it was allowed to start");
+        std::fs::remove_dir_all(&steamvr).unwrap();
     }
 }

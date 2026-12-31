@@ -286,7 +286,7 @@ impl FrameLoop {
         if machine.output.is_none() && !watched {
             return nothing;
         }
-        if machine.progress.submitted() - machine.progress.done() >= MOST_PENDING {
+        if machine.progress.pictures_pending() >= MOST_PENDING {
             self.without += 1;
             return Outcome { left_out: true, ..nothing };
         }
@@ -298,9 +298,13 @@ impl FrameLoop {
         let shown = machine.draw(&self.picture, &Moment { vsync, lights_up_ns, head: head.placement, under_way });
         let work = Some(machine.progress.submitted());
         let handed_ns = shared_now_ns();
+        let passed_on = if watched || !matches!(shown, Ok(Some(Shown::Yes))) {
+            machine.pass_on(&mut self.picture, head.placement.rotation(), viewer, now_ns, refresh_ns)
+        } else {
+            Ok(())
+        };
         // The picture mustn't keep images of programs alive.
         self.picture.clear();
-        let passed_on = if watched || !matches!(shown, Ok(Some(Shown::Yes))) { machine.pass_on(viewer, now_ns, refresh_ns) } else { Ok(()) };
         let left_out = matches!(shown, Ok(Some(Shown::Busy)));
         match shown {
             Ok(Some(Shown::Yes)) => self.reached = true,

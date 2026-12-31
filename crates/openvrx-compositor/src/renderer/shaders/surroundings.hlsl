@@ -10,6 +10,7 @@ cbuffer Place : register(b1) {
     float4 horizon;          // w: brightness of everything
     float4 ground;           // w: how fast it turns into the horizon's colour
     float4 grid;             // w: 1 with lines on the ground
+    float4 dome;             // x: its radius, y: height of its middle
 };
 
 float3 direction(float2 pixel) {
@@ -49,5 +50,45 @@ float4 panorama_ps(Full input) : SV_Target {
     // The picture's edges meet behind the viewer.
     dx.x -= round(dx.x);
     dy.x -= round(dy.x);
+    return float4(dithered(panorama.SampleGrad(panorama_sampler, float3(at, 0.0), dx, dy).rgb * horizon.w, input.position.xy), 1.0);
+}
+
+// Where in a picture that has a size the eye sees what lies in direction `d`:
+// on the floor, as far as the dome around the middle of the room reaches, and
+// everywhere else on the dome's far side.  `direction` in `openvrx_config::dome`
+// is the same for the processor.
+float3 seen_in_dome(float3 eye, float3 d) {
+    // Never below the floor, as with the plain ground.
+    float height = max(eye.y, 0.05);
+    float3 from = float3(eye.x, height - dome.y, eye.z);
+    float along = dot(from, d);
+    float inside = along * along - dot(from, from) + dome.x * dome.x;
+    float to_middle = sqrt(max(inside, 0.0));
+    float near = -along - to_middle, far = -along + to_middle;
+    float ground_at = height / max(-d.y, 1e-6);
+    bool on_floor = d.y < 0.0 && ground_at >= near && ground_at <= far;
+    float3 seen = normalize(from + d * (on_floor ? ground_at : far));
+    // Past the dome, for who is outside, the picture is endlessly far away.
+    return inside < 0.0 || far < 0.0 ? d : seen;
+}
+
+// How far a place in the picture moves along with its direction.  The place
+// itself would jump where the picture's edges meet.
+float2 shift(float3 d, float3 by) {
+    float beside = length(d.xz);
+    float2 ahead = d.xz / max(beside, 1e-4);
+    // At the feet a pixel sees much of a row, but all of that is nearly the
+    // same direction.  With more than the filter can stretch, it would blur.
+    float across = (by.z * ahead.x - by.x * ahead.y) / (2.0 * 3.14159265 * max(beside, 0.125));
+    float down = (d.y * dot(by.xz, ahead) - by.y * beside) / 3.14159265;
+    return float2(across, down);
+}
+
+// The same picture with a size.
+float4 dome_ps(Full input) : SV_Target {
+    float3 eye = float3(place_from_eye._m03, place_from_eye._m13, place_from_eye._m23);
+    float3 d = seen_in_dome(eye, direction(input.position.xy));
+    float2 at = float2(atan2(d.x, -d.z) / (2.0 * 3.14159265) + 0.5, acos(clamp(d.y, -1.0, 1.0)) / 3.14159265);
+    float2 dx = shift(d, ddx(d)), dy = shift(d, ddy(d));
     return float4(dithered(panorama.SampleGrad(panorama_sampler, float3(at, 0.0), dx, dy).rgb * horizon.w, input.position.xy), 1.0);
 }

@@ -265,12 +265,13 @@ fn rank(mut found: Vec<PathBuf>) -> Vec<PathBuf> {
 
 /// Where a program's list of actions is looked for: the folder of its
 /// program, and the one above, which holds the game's data when the program
-/// is in a folder such as `Binaries\Win64`.
+/// is in a folder such as `Binaries\Win64` or `bin/linux64`.
 fn search_start(executable: &Path) -> Option<PathBuf> {
     let folder = executable.parent()?;
     let deep = folder.file_name().is_some_and(|name| {
         let name = name.to_string_lossy().to_lowercase();
-        matches!(name.as_str(), "win64" | "win32" | "bin" | "x64" | "binaries")
+        let of_linux = cfg!(target_os = "linux") && matches!(name.as_str(), "linux64" | "linux");
+        of_linux || matches!(name.as_str(), "win64" | "win32" | "bin" | "x64" | "binaries")
     });
     let mut start = folder;
     for _ in 0..if deep { 2 } else { 0 } {
@@ -635,19 +636,24 @@ mod tests {
     #[test]
     fn the_list_of_actions_is_found_in_the_programs_folder() {
         let root = Folder::new("search");
-        let data = root.0.join(r"Game\Game_Data\StreamingAssets\SteamVR");
+        let data = root.0.join("Game/Game_Data/StreamingAssets/SteamVR");
         std::fs::create_dir_all(&data).unwrap();
         std::fs::write(data.join("actions.json"), ACTIONS).unwrap();
         std::fs::write(data.join("bindings_knuckles.json"), "{}").unwrap();
         std::fs::write(data.join("action_notes.json"), "{ not json").unwrap();
-        std::fs::write(root.0.join(r"Game\Game.exe"), "").unwrap();
-        let start = search_start(&root.0.join(r"Game\Game.exe")).unwrap();
+        std::fs::write(root.0.join("Game/Game.exe"), "").unwrap();
+        let start = search_start(&root.0.join("Game/Game.exe")).unwrap();
         assert_eq!(find_manifests(&start), [data.join("actions.json")]);
         // Unreal keeps its program two folders down.
-        assert_eq!(search_start(Path::new(r"C:\Games\Cube\Binaries\Win64\Cube.exe")).unwrap(), Path::new(r"C:\Games\Cube"));
-        assert_eq!(search_start(Path::new(r"C:\Steam\steamapps\common\Win64\x.exe")).unwrap(), Path::new(r"C:\Steam\steamapps\common\Win64"));
-        assert_eq!(search_start(Path::new(r"C:\Steam\steamapps\common\Cube\bin\x.exe")).unwrap(), Path::new(r"C:\Steam\steamapps\common\Cube"));
-        assert_eq!(search_start(Path::new(r"C:\x64\x.exe")).unwrap(), Path::new(r"C:\x64"));
+        for (program, folder) in [
+            ("/Games/Cube/Binaries/Win64/Cube.exe", "/Games/Cube"),
+            ("/Steam/steamapps/common/Win64/x.exe", "/Steam/steamapps/common/Win64"),
+            ("/Steam/steamapps/common/Cube/bin/x.exe", "/Steam/steamapps/common/Cube"),
+            ("/x64/x.exe", "/x64"),
+        ] {
+            let path = |text: &str| if cfg!(windows) { PathBuf::from(format!("C:{}", text.replace('/', "\\"))) } else { text.into() };
+            assert_eq!(search_start(&path(program)).unwrap(), path(folder));
+        }
 
         let manifest = read_manifest(&data.join("actions.json")).unwrap();
         assert_eq!(own_binding(&manifest, "knuckles").unwrap(), data.join("bindings/index.json"));

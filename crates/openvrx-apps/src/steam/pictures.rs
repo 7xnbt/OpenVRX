@@ -72,7 +72,7 @@ pub(crate) fn find(steam: &Path, id: u32, info: Option<&Node>) -> Option<PathBuf
 
     NAMES.iter().find_map(|name| {
         let named = NAMED.iter().find(|(named, _)| named == name).and_then(|(_, path)| info?.at(path)?.as_text());
-        let named = named.map(|file| folder.join(file.replace('/', "\\")));
+        let named = named.map(|file| folder.join(file.replace('/', std::path::MAIN_SEPARATOR_STR)));
         // Versions of Steam before 2024 had no folders at all.
         let old = cache.join(format!("{id}_{name}"));
         named
@@ -94,7 +94,7 @@ mod tests {
     fn wide_pictures_are_preferred_wherever_they_are() {
         let steam = TempFolder::new("pictures");
         let cache = r"appcache\librarycache";
-        let found = |id| find(steam.path(), id, None).map(|path| path.strip_prefix(steam.path().join(cache)).unwrap().to_string_lossy().into_owned());
+        let found = |id| find(steam.path(), id, None).map(|path| path.strip_prefix(steam.at(cache)).unwrap().to_string_lossy().replace('/', "\\"));
         assert_eq!(found(1), None);
         steam.write(&format!(r"{cache}\1\0123abcd.jpg"), b"an icon");
         assert_eq!(found(1), None);
@@ -106,7 +106,7 @@ mod tests {
         steam.write(&format!(r"{cache}\1\bb\library_hero.jpg"), b"hero");
         steam.write(&format!(r"{cache}\1\logo.png"), b"logo");
         let art = artwork(steam.path(), 1);
-        assert!(art.hero.as_deref().is_some_and(|p| p.ends_with(r"bb\library_hero.jpg")));
+        assert!(art.hero.as_deref().is_some_and(|p| p.ends_with("bb/library_hero.jpg")));
         assert!(art.poster.as_deref().is_some_and(|p| p.ends_with("library_600x900.jpg")));
         assert!(art.logo.as_deref().is_some_and(|p| p.ends_with("logo.png")));
         assert_eq!(artwork(steam.path(), 3), Artwork::default());

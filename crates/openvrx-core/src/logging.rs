@@ -5,8 +5,12 @@
 //!
 //! * Windows: `%LOCALAPPDATA%\OpenVRX\`
 //! * Linux: `$XDG_STATE_HOME/openvrx` or `~/.local/state/openvrx`
+//! * macOS: `~/Library/Application Support/OpenVRX`
 //!
 //! Configuration lives next to the logs; the `openvrxctl` tool exposes both.
+
+#[cfg(not(any(windows, target_os = "macos")))]
+mod linux;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -22,7 +26,7 @@ const RECENT_APP_LOG: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Directory OpenVRX keeps state, logs and config in for the current user.
 pub fn runtime_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("OPENVRX_HOME") {
+    if let Some(dir) = std::env::var_os("OPENVRX_HOME").filter(|dir| cfg!(windows) || !dir.is_empty()) {
         return PathBuf::from(dir);
     }
     #[cfg(windows)]
@@ -31,7 +35,13 @@ pub fn runtime_dir() -> PathBuf {
             return PathBuf::from(local).join("OpenVRX");
         }
     }
-    if let Some(state) = std::env::var_os("XDG_STATE_HOME") {
+    #[cfg(target_os = "macos")]
+    if let Some(home) = std::env::var_os("HOME").filter(|home| Path::new(home).is_absolute()) {
+        return PathBuf::from(home).join("Library/Application Support/OpenVRX");
+    }
+    // Any other than a full path has to be ignored: it would mean another
+    // folder for every program.
+    if let Some(state) = std::env::var_os("XDG_STATE_HOME").filter(|state| cfg!(windows) || Path::new(state).is_absolute()) {
         return PathBuf::from(state).join("openvrx");
     }
     if let Some(home) = std::env::var_os("HOME") {
@@ -89,16 +99,23 @@ pub fn tidy_app_logs(folder: &Path, now: SystemTime) -> usize {
 
 /// Whether a program has the file open: one that has been running for days
 /// may not have written anything for as long.
+#[cfg(windows)]
 pub fn in_use(path: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
     let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        // Fails if anybody else has it open.
-        options.share_mode(0);
-    }
+    // Fails if anybody else has it open.
+    options.read(true).share_mode(0);
     options.open(path).is_err()
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub use linux::in_use;
+
+/// Always false: macOS isn't asked.  Renaming or removing a file takes it from
+/// nobody who has it open there, and no VR programs start a runtime.
+#[cfg(target_os = "macos")]
+pub fn in_use(_path: &Path) -> bool {
+    false
 }
 
 /// The support report; each new one replaces the last.
@@ -240,9 +257,9 @@ mod tests {
         if std::env::var_os("OPENVRX_HOME").is_some() {
             return;
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         assert!(dir.ends_with("OpenVRX"), "{}", dir.display());
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         assert!(dir.ends_with("openvrx"));
     }
 

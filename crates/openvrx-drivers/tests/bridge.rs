@@ -2,7 +2,7 @@
 //! itself, from one end to the other: two drivers that know nothing of each
 //! other, one with the headset and one with the lighthouse devices.
 
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "linux"))]
 
 mod common;
 

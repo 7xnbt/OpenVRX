@@ -21,6 +21,7 @@ struct Constants {
     horizon: [f32; 4],
     ground: [f32; 4],
     grid: [f32; 4],
+    dome: [f32; 4],
 }
 
 /// Part of the ground's colour that is left after a metre is `exp(-HAZE)`;
@@ -50,8 +51,13 @@ pub fn cube_faces() -> [Quat; 6] {
 /// Draw the surroundings as an eye sees them.  They cover everything.
 pub fn draw(tools: &Tools, eye: usize, view: &EyeView, place: &Surroundings) -> Result<()> {
     let place_from_eye = place.origin.inverse().then(&view.pose);
-    let mut constants =
-        Constants { place_from_eye: place_from_eye.matrix().to_cols_array(), horizon: [0.0, 0.0, 0.0, place.brightness], ground: [0.0; 4], grid: [0.0; 4] };
+    let mut constants = Constants {
+        place_from_eye: place_from_eye.matrix().to_cols_array(),
+        horizon: [0.0, 0.0, 0.0, place.brightness],
+        ground: [0.0; 4],
+        grid: [0.0; 4],
+        dome: [0.0; 4],
+    };
     let full = |program: Program, constants: &Constants| {
         tools.constants(constants)?;
         tools.programs(Program::FullVs, program, Mix::Replace, Depth::Flat);
@@ -73,6 +79,14 @@ pub fn draw(tools: &Tools, eye: usize, view: &EyeView, place: &Surroundings) -> 
             tools.image(&eyes[eye].view);
             tools.beyond(Edges::Repeat);
             let drawn = full(Program::PanoramaPs, &constants);
+            tools.beyond(Edges::Same);
+            drawn
+        }
+        Backdrop::Dome(image, dome) => {
+            constants.dome = [dome.radius, dome.camera_height, 0.0, 0.0];
+            tools.image(&image.view);
+            tools.beyond(Edges::Repeat);
+            let drawn = full(Program::DomePs, &constants);
             tools.beyond(Edges::Same);
             drawn
         }

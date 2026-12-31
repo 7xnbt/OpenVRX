@@ -10,6 +10,7 @@
 //! * [`OldDevice`]: buttons and axes for programs that know no actions.
 //! * [`nearest_binding`]: which binding to take when a program has none for a
 //!   controller.
+//! * [`unsupported`]: what OpenVRX doesn't do of what a file asks for.
 //! * [`editing`]: making and changing bindings by hand, and writing them.
 //! * [`skeleton`]: calculations with the bones of a hand.
 //!
@@ -26,6 +27,7 @@ mod manifest;
 mod modes;
 mod parts;
 pub mod skeleton;
+mod support;
 
 pub use binding::{nearest_binding, Binding, Chord, Link, Mode, Parameters, SetBindings, Source};
 pub use engine::{
@@ -35,6 +37,7 @@ pub use json::{parse as parse_json, JsonError};
 pub use legacy::{OldButtons, OldDevice};
 pub use manifest::{Action, ActionKind, ActionManifest, ActionSet, DefaultBinding};
 pub use parts::{Reading, EMPTY_READING};
+pub use support::{unsupported, Unsupported};
 
 /// Why a file can't be used.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

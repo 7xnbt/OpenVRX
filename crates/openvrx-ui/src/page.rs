@@ -19,13 +19,14 @@ pub enum Page {
     Apps,
     Personalize,
     Developer,
+    SteamVr,
     Startup,
     About,
 }
 
 impl Page {
     /// Every category, in sidebar order.
-    pub const ALL: [Page; 15] = [
+    pub const ALL: [Page; 16] = [
         Page::General,
         Page::Room,
         Page::Devices,
@@ -36,6 +37,7 @@ impl Page {
         Page::Camera,
         Page::Dashboard,
         Page::Apps,
+        Page::SteamVr,
         Page::Startup,
         Page::Personalize,
         Page::Drivers,
@@ -59,6 +61,7 @@ impl Page {
             Page::Apps => "apps",
             Page::Personalize => "personalize",
             Page::Developer => "developer",
+            Page::SteamVr => "steamvr",
             Page::Startup => "startup",
             Page::About => "about",
         }
@@ -86,6 +89,7 @@ impl Page {
             Page::Apps => "Apps",
             Page::Personalize => "Personalize",
             Page::Developer => "Developer",
+            Page::SteamVr => "SteamVR",
             Page::Startup => "Startup / Shutdown",
             Page::About => "About",
         }
@@ -94,7 +98,7 @@ impl Page {
     /// One line under the title.
     pub fn subtitle(self) -> &'static str {
         match self {
-            Page::General => "Hardware, the default environment and notifications",
+            Page::General => "Picture, play area, power, appearance and updates",
             Page::Video => "Where the picture goes, refresh rate and render resolution",
             Page::Audio => "Headset speakers and microphone",
             Page::Camera => "The headset's camera in the headset or in a window, and how it looks",
@@ -107,8 +111,9 @@ impl Page {
             Page::Apps => "Your VR applications and their settings",
             Page::Personalize => "Themes, colors, text, the status window and notifications",
             Page::Developer => "Logs, events, connection and tools",
-            Page::Startup => "What happens when OpenVRX and Windows start",
-            Page::About => "Version, source code, folders and where device art comes from",
+            Page::SteamVr => "Import the boundary, controller bindings and settings you have in SteamVR",
+            Page::Startup => if cfg!(windows) { "What happens when OpenVRX and Windows start" } else { "What happens when OpenVRX and the PC start" },
+            Page::About => "Version, updates, source code, folders and where device art comes from",
         }
     }
 
@@ -128,6 +133,7 @@ impl Page {
             Page::Apps => IconPlace::PageApps,
             Page::Personalize => IconPlace::PagePersonalize,
             Page::Developer => IconPlace::PageDeveloper,
+            Page::SteamVr => IconPlace::PageSteamVr,
             Page::Startup => IconPlace::PageStartup,
             Page::About => IconPlace::PageAbout,
         }

@@ -274,6 +274,49 @@ pub struct TrackingQualityInfo {
     pub observation_rate_hz: f32,
     /// Overall confidence (0..1).
     pub confidence: f32,
+    /// What the user's tracking filter does to the device, while it has one
+    /// that has been running for a moment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<FilterEffect>,
+}
+
+/// What a tracking filter does to the poses of a device, measured by
+/// comparing every pose the driver reported with the one that was published
+/// for it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FilterEffect {
+    /// How much the device shook while it was last held still.
+    pub jitter: Option<JitterChange>,
+    /// How far the published position trailed behind the driver's while the
+    /// device last moved, in milliseconds.  Without `ahead_ms`.
+    pub position_delay_ms: Option<f32>,
+    /// The same for rotation.
+    pub rotation_delay_ms: Option<f32>,
+    /// So much farther ahead the poses are predicted.
+    pub ahead_ms: f32,
+    /// The device is quiet enough now to measure its jitter.
+    pub still: bool,
+    /// It rests, and the filter holds it where it is.
+    pub holding: bool,
+    /// Its tracking is lost at the moment, and the filter goes on without it.
+    pub bridging: bool,
+    /// Losses of tracking that were bridged so far.
+    pub bridged: u32,
+    /// Poses left out as jumps so far.
+    pub jumps: u32,
+}
+
+/// Jitter as it came from the driver and as it was published: how far the
+/// poses are from an even movement over a fraction of a second, RMS.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct JitterChange {
+    /// Millimetres.
+    pub position_before_mm: f32,
+    pub position_after_mm: f32,
+    /// Degrees.
+    pub rotation_before_deg: f32,
+    pub rotation_after_deg: f32,
 }
 
 /// Helper: a reference counted handle to a device descriptor.
@@ -317,6 +360,14 @@ impl DisplayMode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_quality_without_a_filter_is_written_and_read_as_before() {
+        let quality = TrackingQualityInfo { latency_ms: 2.0, ..Default::default() };
+        let text = serde_json::to_string(&quality).unwrap();
+        assert!(!text.contains("filter"), "{text}");
+        assert_eq!(serde_json::from_str::<TrackingQualityInfo>(&text).unwrap(), quality);
+    }
 
     fn descriptor() -> DeviceDescriptor {
         DeviceDescriptor {

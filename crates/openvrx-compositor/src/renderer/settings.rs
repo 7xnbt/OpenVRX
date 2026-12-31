@@ -1,14 +1,15 @@
 //! The user's settings, as far as the picture depends on them.
 
-use std::path::PathBuf;
-
+use openvrx_assets::backgrounds::Picture;
 use openvrx_config::headset::{
     BoundaryConfig, FloorLine, BOUNDARY_HEIGHT_RANGE, BRIGHTNESS_RANGE, FADE_DISTANCE_RANGE, FLOOR_LINE_WIDTH_RANGE, FULL_DISTANCE_RANGE,
     FILL_RANGE, GRID_SIZE_RANGE, LINE_WIDTH_RANGE, OPACITY_RANGE, PATTERN_SPEED_RANGE, POST_SPACING_RANGE, REACH_RANGE, TOP_FADE_RANGE, WARNING_DISTANCE_RANGE,
 };
 use openvrx_config::models::{MODEL_OPACITY_RANGE, MODEL_REFLECTIONS_RANGE, MODEL_TINT_RANGE};
 use openvrx_config::camera as cam;
-use openvrx_config::{BoundaryStyle, CameraConfig, CompositorConfig, DeviceModelsConfig, HexColor, OutputChoice, RuntimeConfig, SMOOTHING_STRENGTH_RANGE};
+use openvrx_config::{
+    BoundaryStyle, CameraConfig, CompositorConfig, DeviceModelsConfig, Dome, HexColor, OutputChoice, RuntimeConfig, SMOOTHING_STRENGTH_RANGE,
+};
 
 use super::picture::{FloorLineKind, ModelLook, PlaceColors, Walls};
 
@@ -199,8 +200,10 @@ pub struct Settings {
     pub grid: bool,
     /// Brightness of the surroundings, 1 is normal.
     pub brightness: f32,
-    /// The picture all around: the user's own, or SteamVR's background.
-    pub panorama: Option<PathBuf>,
+    /// The picture all around: the user's own, or one of OpenVRX's.
+    pub panorama: Option<Picture>,
+    /// The size it has; without one it is endlessly far away.
+    pub dome: Option<Dome>,
     /// The boundary.
     pub walls: WallSettings,
     /// Which device models are drawn, and how.
@@ -244,7 +247,8 @@ impl From<&RuntimeConfig> for Settings {
             colors: PlaceColors { horizon: place.horizon.linear(), ground: place.ground.linear(), grid: place.grid.linear() },
             grid: place.floor_grid,
             brightness: within(place.brightness, BRIGHTNESS_RANGE, 1.0),
-            panorama: place.picture(openvrx_assets::backgrounds::steamvr_background),
+            panorama: place.picture(Picture::included),
+            dome: place.dome.dome(),
             walls: WallSettings::from(&config.boundary),
             models: ModelSettings::from(&config.device_models),
             dim: within(config.dashboard.dim, 0.0..=1.0, 0.35),
@@ -380,5 +384,29 @@ mod tests {
         assert!(Settings::from(&config).panorama.is_some());
         config.environment.enabled = false;
         assert!(Settings::from(&config).panorama.is_none());
+    }
+
+    #[test]
+    fn the_picture_has_a_size_only_when_the_user_wants_one() {
+        let mut config = RuntimeConfig::default();
+        assert_eq!(Settings::from(&config).dome, None);
+        let dome = &mut config.environment.dome;
+        (dome.enabled, dome.size, dome.camera_height) = (true, 8.0, 1.2);
+        assert_eq!(Settings::from(&config).dome, Some(Dome { radius: 8.0, camera_height: 1.2 }));
+        config.environment.dome.size = f32::NAN;
+        assert_eq!(Settings::from(&config).dome, Some(Dome { radius: 10.0, camera_height: 1.2 }));
+    }
+
+    #[test]
+    fn every_background_in_the_settings_has_a_picture() {
+        let mut config = RuntimeConfig::default();
+        assert_eq!(openvrx_assets::backgrounds::BACKGROUNDS.each_ref().map(|b| b.name), openvrx_config::headset::BACKGROUNDS);
+        assert_eq!(Settings::from(&config).panorama, Picture::included("aurora"));
+        for name in openvrx_config::headset::BACKGROUNDS {
+            config.environment.background = name.to_owned();
+            assert!(matches!(Settings::from(&config).panorama, Some(Picture::Included(b)) if b.name == name), "{name}");
+        }
+        config.environment.background.clear();
+        assert_eq!(Settings::from(&config).panorama, None, "plain colours");
     }
 }

@@ -1,19 +1,14 @@
 //! Operating-system integration: single instance, launch at login, window
-//! chrome and opening files.  Windows gets the full treatment; elsewhere the
-//! functions degrade to no-ops that say so.
+//! chrome and opening files.  Linux and macOS have files of their own for it.
 
 use std::path::Path;
 
 /// Opens a folder or file with the system shell.
 pub fn open_path(path: &Path) -> Result<(), String> {
-    let program = if cfg!(windows) {
-        "explorer"
-    } else if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    std::process::Command::new(program).arg(path).spawn().map(|_| ()).map_err(|e| format!("could not open {}: {e}", path.display()))
+    #[cfg(windows)]
+    return std::process::Command::new("explorer").arg(path).spawn().map(|_| ()).map_err(|e| format!("could not open {}: {e}", path.display()));
+    #[cfg(not(windows))]
+    imp::open(path)
 }
 
 /// Shows a file selected in its folder.
@@ -30,13 +25,16 @@ pub fn reveal_path(path: &Path) -> Result<(), String> {
             .map_err(|e| format!("could not reveal {}: {e}", path.display()))
     }
     #[cfg(not(windows))]
-    open_path(path.parent().unwrap_or(path))
+    imp::reveal(path)
 }
+
+mod view;
+pub use view::{date_for_a_name, pictures_folder, refresh_rate};
 
 /// A monitor the desktop is on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Monitor {
-    /// Device name, `\\.\DISPLAY2`.
+    /// Device name: `\\.\DISPLAY2`, or `DP-2` on Linux.
     pub name: String,
     /// In pixels.
     pub size: [u32; 2],
@@ -50,7 +48,9 @@ mod imp {
     use std::path::Path;
 
     use openvrx_brand::color::Mode;
-    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, BOOL, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, HANDLE, HWND, LPARAM, POINT, RECT};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GetLastError, BOOL, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HANDLE, HWND, LPARAM, POINT, RECT,
+    };
     use windows_sys::Win32::Graphics::Dwm::{
         DwmEnableBlurBehindWindow, DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_TRANSITIONS_FORCEDISABLED, DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND,
     };
@@ -59,7 +59,7 @@ mod imp {
         MONITOR_DEFAULTTONEAREST, RGN_ERROR,
     };
     use windows_sys::Win32::System::Registry::{
-        RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+        RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
     };
     use windows_sys::Win32::System::SystemInformation::GetLocalTime;
     use windows_sys::Win32::System::Threading::{
@@ -81,6 +81,9 @@ mod imp {
     const EVENT_NAME: &str = "Local\\OpenVRX.ControlCenter.Activate";
     const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
     const RUN_VALUE: &str = "OpenVRX";
+    /// Where Windows marks the entries under the Run key that the user has
+    /// switched off, in Task Manager or in Windows' settings.
+    const APPROVED_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -489,16 +492,38 @@ mod imp {
         }
     }
 
-    /// Whether OpenVRX is registered to start at login.
+    /// The command that starts `exe` at login.
+    pub(super) fn login_command(exe: &Path) -> String {
+        format!("\"{}\" --background", exe.display())
+    }
+
+    /// Whether Windows starts `exe` at login, by the `command` under the Run
+    /// key and the `mark` that belongs to it.  The command may still name
+    /// another copy of OpenVRX.
+    pub(super) fn starts_at_login(command: Option<&str>, mark: Option<&[u8]>, exe: &Path) -> bool {
+        let program = command.and_then(|command| command.strip_prefix('"')?.split('"').next());
+        let is_ours = program.is_some_and(|program| program.to_lowercase() == exe.to_string_lossy().to_lowercase());
+        // The first byte of the mark is odd while the entry is switched off.
+        is_ours && mark.and_then(|mark| mark.first()).is_none_or(|state| state % 2 == 0)
+    }
+
+    /// Whether Windows starts this program at login.
     pub fn autostart_enabled() -> bool {
-        let key = wide(RUN_KEY);
-        let value = wide(RUN_VALUE);
-        let mut size = 0u32;
-        // SAFETY: querying the size only (null data pointer).
-        let r = unsafe {
-            RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), std::ptr::null_mut(), &mut size)
-        };
-        r == ERROR_SUCCESS
+        let Ok(exe) = std::env::current_exe() else { return false };
+        starts_at_login(read_hkcu_string(RUN_KEY, RUN_VALUE).as_deref(), login_mark().as_deref(), &exe)
+    }
+
+    /// The mark Windows has made for the entry, if it has made one.
+    fn login_mark() -> Option<Vec<u8>> {
+        let (key, value) = (wide(APPROVED_KEY), wide(RUN_VALUE));
+        // It has 12 bytes.
+        let mut mark = vec![0u8; 64];
+        let mut size = mark.len() as u32;
+        let data = mark.as_mut_ptr().cast();
+        // SAFETY: `mark` holds `size` bytes.
+        let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), RRF_RT_REG_BINARY, std::ptr::null_mut(), data, &mut size) };
+        mark.truncate(size as usize);
+        (r == ERROR_SUCCESS).then_some(mark)
     }
 
     /// Register or unregister start at login for `exe` (started with
@@ -507,7 +532,7 @@ mod imp {
         let key = wide(RUN_KEY);
         let value = wide(RUN_VALUE);
         if enabled {
-            let command = wide(&format!("\"{}\" --background", exe.display()));
+            let command = wide(&login_command(exe));
             // SAFETY: data is a NUL-terminated UTF-16 buffer of the given size.
             let r = unsafe {
                 RegSetKeyValueW(
@@ -522,10 +547,17 @@ mod imp {
             if r != ERROR_SUCCESS {
                 return Err(format!("could not write the Run key (error {r})"));
             }
+            // With the mark that it is switched off, Windows wouldn't start it.
+            let approved = wide(APPROVED_KEY);
+            // SAFETY: valid key/value names.
+            let r = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, approved.as_ptr(), value.as_ptr()) };
+            if r != ERROR_SUCCESS && r != ERROR_FILE_NOT_FOUND {
+                return Err(format!("Windows has it switched off among its startup apps, which could not be changed (error {r})"));
+            }
         } else {
             // SAFETY: valid key/value names.
             let r = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr()) };
-            if r != ERROR_SUCCESS && r != 2 {
+            if r != ERROR_SUCCESS && r != ERROR_FILE_NOT_FOUND {
                 return Err(format!("could not remove the Run key (error {r})"));
             }
         }
@@ -695,7 +727,9 @@ mod tests {
         WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
     };
 
-    use super::imp::{bring_to_front, finish_windows, hide_windows, lift, own_window, own_window_is_covered, show_popup, SingleInstance};
+    use super::imp::{
+        bring_to_front, finish_windows, hide_windows, lift, login_command, own_window, own_window_is_covered, show_popup, starts_at_login, SingleInstance,
+    };
     use super::only_windows;
 
     /// A hidden one-pixel window, destroyed when dropped.
@@ -780,6 +814,21 @@ mod tests {
         assert_eq!(own_window("OpenVRX test"), None);
         drop(window);
         assert_eq!(own_window("OpenVRX test window"), None);
+    }
+
+    /// Only what is decided: no test touches the registry.
+    #[test]
+    fn launch_at_login_is_on_only_when_windows_starts_this_very_program() {
+        let exe = std::path::Path::new(r"C:\Programs\OpenVRX\openvrx.exe");
+        let starts = |command: &str, mark: Option<&[u8]>| starts_at_login(Some(command), mark, exe);
+        let ours = login_command(exe);
+        assert_eq!(ours, r#""C:\Programs\OpenVRX\openvrx.exe" --background"#);
+        assert!(starts(&ours, None) && starts(&ours.to_uppercase(), Some(&[2, 0, 0, 0])) && starts(&ours, Some(&[6, 0, 0, 0])));
+        assert!(!starts(&ours, Some(&[3, 0, 0, 0, 1, 2, 3, 4])) && !starts(&ours, Some(&[7, 0, 0, 0])), "switched off in Task Manager");
+        for other in [r#""C:\Downloads\openvrx.exe" --background"#, r#""C:\Programs\OpenVRX\openvrx.exe.old""#, "\"", ""] {
+            assert!(!starts(other, None), "{other}");
+        }
+        assert!(!starts_at_login(None, None, exe), "there is no entry");
     }
 
     #[test]
@@ -898,109 +947,14 @@ mod tests {
     }
 }
 
-#[cfg(not(windows))]
-mod imp {
-    use std::path::Path;
-
-    /// Single-instance guard (not enforced on this platform).
-    pub struct SingleInstance;
-
-    impl SingleInstance {
-        pub fn acquire() -> Option<SingleInstance> {
-            Some(SingleInstance)
-        }
-        pub fn listen(&mut self, _on_activate: impl Fn() + Send + 'static) {}
-    }
-
-    /// Another process (not looked at on this platform).
-    pub struct OtherProcess(u32);
-
-    impl OtherProcess {
-        pub fn open(_pid: u32, _terminate: bool) -> Option<OtherProcess> {
-            None
-        }
-        pub fn pid(&self) -> u32 {
-            self.0
-        }
-        pub fn is_running(&self) -> bool {
-            false
-        }
-        pub fn program(&self) -> Option<std::path::PathBuf> {
-            None
-        }
-        pub fn terminate(&self) -> std::io::Result<()> {
-            Err(std::io::ErrorKind::Unsupported.into())
-        }
-    }
-
-    /// Nothing to do: the windows go with the event loop.
-    pub fn hide_windows() {}
-
-    /// Nothing to do: the windows go with the event loop.
-    pub fn finish_windows() {}
-
-    /// Nobody knows here.
-    pub fn own_window_is_covered(_title: &str) -> bool {
-        false
-    }
-
-    pub fn end_process(code: i32) -> ! {
-        std::process::exit(code)
-    }
-
-    /// Not known here.
-    pub fn work_area(_point: egui::Pos2) -> Option<egui::Rect> {
-        None
-    }
-
-    /// Not known here.
-    pub fn monitors() -> Vec<super::Monitor> {
-        Vec::new()
-    }
-
-    /// Ask the window system to show this viewport's window in front.
-    pub fn bring_to_front(ctx: &egui::Context, _title: &str) -> bool {
-        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-        true
-    }
-
-    /// Nothing to do: the window system shows pop-ups as they were built.
-    pub fn show_popup(_title: &str, _activate: bool) {}
-
-    pub fn autostart_enabled() -> bool {
-        false
-    }
-
-    pub fn set_autostart(_enabled: bool, _exe: &Path) -> Result<(), String> {
-        Err("launch at login is only implemented on Windows so far".into())
-    }
-
-    /// Not known here.
-    pub fn system_mode() -> Option<openvrx_brand::color::Mode> {
-        None
-    }
-
-    /// Not known here: the standard library has no local time.
-    pub fn time_of_day() -> Option<crate::prefs::TimeOfDay> {
-        None
-    }
-
-    /// File dialogs aren't implemented here; the receiver reports no choice
-    /// (type the path instead).
-    pub fn pick_file(_title: &str, _filters: &[(&str, &str)], _save_as: Option<&str>) -> std::sync::mpsc::Receiver<Option<std::path::PathBuf>> {
-        let (tx, rx) = std::sync::mpsc::channel();
-        // The receiver is right here.
-        let _ = tx.send(None);
-        rx
-    }
-
-    /// The Steam installation folder.
-    pub fn steam_dir() -> Option<std::path::PathBuf> {
-        let home = std::path::PathBuf::from(std::env::var_os("HOME")?);
-        [home.join(".steam/steam"), home.join(".local/share/Steam")].into_iter().find(|p| p.is_dir())
-    }
-}
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "linux")]
+use linux as imp;
+#[cfg(target_os = "macos")]
+use macos as imp;
 
 pub use imp::*;
 
@@ -1023,7 +977,20 @@ pub fn popup_builder(title: &str, activate: bool) -> egui::ViewportBuilder {
 }
 
 /// Whether launch at login can be configured on this platform.
-pub const AUTOSTART_SUPPORTED: bool = cfg!(windows);
+pub const AUTOSTART_SUPPORTED: bool = cfg!(any(windows, target_os = "linux"));
 
 /// Whether light and dark can follow the system or the time on this platform.
-pub const AUTO_MODE_SUPPORTED: bool = cfg!(windows);
+pub const AUTO_MODE_SUPPORTED: bool = cfg!(any(windows, target_os = "linux", target_os = "macos"));
+
+/// Whether this is only a preview with simulated devices: macOS has neither
+/// headset drivers nor VR games.
+pub const PREVIEW: bool = cfg!(target_os = "macos");
+
+/// What texts for the user call the program that shows folders.
+pub const FILE_MANAGER: &str = if cfg!(windows) {
+    "Explorer"
+} else if cfg!(target_os = "macos") {
+    "Finder"
+} else {
+    "the file manager"
+};

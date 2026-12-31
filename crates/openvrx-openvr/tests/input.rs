@@ -8,6 +8,7 @@ mod common;
 
 use std::ffi::{c_void, CString};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{written, Form, Game, Interface, Library, OVERLAY, SCENE};
@@ -16,7 +17,8 @@ use openvrx_core::components::{BoneTransform, ComponentKind, BONE_COUNT};
 use openvrx_core::pose::Pose;
 use openvrx_core::properties::{id as prop, PropertyValue};
 use openvrx_ipc::protocol::ClientKind;
-use openvrx_ipc::session::{AppApi, AppKind, OverlayPurpose, RegisteredApplication};
+use openvrx_ipc::session::{AppApi, AppKind, AppRequest, OverlayPurpose, RegisteredApplication};
+use openvrx_ipc::shared::component_bit;
 use openvrx_openvr::types::input::{
     unfixed, ActiveActionSet, AnalogAction, Bone, DigitalAction, EyeTracking, InputBinding, InputOrigin, PoseAction, SkeletalAction,
     SkeletalActionUntil4, SkeletalSummary,
@@ -652,6 +654,121 @@ fn old_programs_hear_about_buttons() {
     assert_eq!(next_button(), (201, RIGHT, 1));
 }
 
+/// The connection of a program like the dashboard, which may do more than
+/// others.
+fn connect_dashboard() -> Arc<RuntimeLink> {
+    let mut options = ConnectOptions::application(AppIdentity { app_key: "dashboard".into(), ..AppIdentity::current() }, false);
+    options.client = ClientKind::ControlPanel;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match RuntimeLink::connect(&options) {
+            Err(ClientError::NotRunning) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+            other => break other.unwrap(),
+        }
+    }
+}
+
+/// The user points at a screen in the room with the right hand: its trigger
+/// is for that, and everything else for the game.
+#[test]
+fn a_trigger_the_dashboard_took_is_at_rest_for_the_game_only() {
+    const TRIGGER: u64 = 1 << 33;
+    const GRIP: u64 = 1 << 2;
+    let library = Library::load();
+    let test = TestRuntime::start();
+    let files = Files::new("input-taken");
+    let dashboard = connect_dashboard();
+    let part = |path: &str| component_bit(test.component(RIGHT, path) as usize);
+    let trigger = part("/input/trigger/click") | part("/input/trigger/value") | part("/input/trigger/touch");
+    let take = |taken: &[(u32, u64)]| dashboard.tell(AppRequest::TakeInputs { taken: taken.to_vec() }).unwrap();
+    let pull = |device: u32, value: f32| {
+        for part in ["touch", "value", "click"] {
+            test.set_input(device, &format!("/input/trigger/{part}"), value);
+        }
+        test.set_input(device, "/input/a/click", value);
+    };
+    let old = |system: &Interface, device: u32| {
+        let (mut state, mut same, mut pose) = (ControllerState::default(), ControllerState::default(), TrackedPose::NONE);
+        assert!(call!(system, GetControllerState(device, &mut state, 64u32) -> bool));
+        assert!(call!(system, GetControllerStateWithPose(1i32, device, &mut same, 64u32, &mut pose) -> bool));
+        assert_eq!((same.pressed, same.touched, same.axes[1].x), (state.pressed, state.touched, state.axes[1].x), "both forms agree");
+        assert!(pose.valid, "where it is, the game always knows");
+        (state.pressed, state.touched, state.axes[1].x)
+    };
+    let heard = |system: &Interface| {
+        let (mut event, mut heard) = (Event::default(), Vec::new());
+        while call!(system, PollNextEvent(&mut event, size_of::<Event>() as u32) -> bool) {
+            if (200..=203).contains(&event.kind) {
+                heard.push((event.kind, event.device, event.data[0]));
+            }
+        }
+        heard
+    };
+    for device in [LEFT, RIGHT] {
+        test.set_pose(device, Pose::identity_valid());
+    }
+
+    let game = library.start(SCENE).unwrap();
+    let (input, system) = (game.object(CURRENT), game.object("IVRSystem_022"));
+    take(&[(RIGHT, trigger)]);
+    let rest = old(&system, RIGHT);
+    assert_eq!((rest, heard(&system)), ((0, 0, 0.0), Vec::new()), "taken before anything was pressed");
+    pull(LEFT, 1.0);
+    pull(RIGHT, 1.0);
+    assert_eq!(old(&system, RIGHT), (GRIP, 0, 0.0));
+    let (pressed, _, pulled) = old(&system, LEFT);
+    assert_eq!((pressed, pulled), (GRIP | TRIGGER, 1.0));
+    let events = heard(&system);
+    assert!(events.contains(&(200, LEFT, 33)) && events.contains(&(200, RIGHT, 2)), "{events:?}");
+    assert!(!events.iter().any(|(_, device, button)| (*device, *button) == (RIGHT, 33)), "{events:?}");
+    // Given back while it is held, it is pressed; taken then, it lets go.
+    take(&[]);
+    assert_eq!((old(&system, RIGHT).0, heard(&system)[..].contains(&(200, RIGHT, 33))), (GRIP | TRIGGER, true));
+    take(&[(RIGHT, trigger)]);
+    assert_eq!((old(&system, RIGHT).0, heard(&system)[..].contains(&(201, RIGHT, 33))), (GRIP, true));
+
+    // The same for actions.
+    use_actions(&input, &files);
+    let [left, right] = ["/user/hand/left", "/user/hand/right"];
+    let fire = |place: &str| {
+        assert_eq!(update(&input, &[("/actions/main", 0)]), 0);
+        let (code, data) = digital(&input, FIRE, place);
+        assert_eq!((code, data.active), (0, true));
+        (data.state, data.changed)
+    };
+    assert_eq!(fire(right), (false, false));
+    let since = digital(&input, FIRE, right).1.time;
+    pull(RIGHT, 0.0);
+    pull(RIGHT, 1.0);
+    assert_eq!(fire(right), (false, false));
+    assert!(digital(&input, FIRE, right).1.time <= since, "nothing says that it was pulled again");
+    assert!(fire(left).0 && fire("").0, "the other hand goes on");
+    let mut pose = PoseAction { active: false, origin: 0, pose: TrackedPose::NONE };
+    let hand = (handle(&input, "/actions/main/in/hand"), handle(&input, right));
+    assert_eq!(call!(input, GetPoseActionDataRelativeToNow(hand.0, 1i32, 0.0f32, &mut pose, size_of::<PoseAction>() as u32, hand.1) -> i32), 0);
+    assert!(pose.active && pose.pose.valid);
+    take(&[]);
+    assert_eq!(fire(right), (true, true));
+    assert_eq!(fire(right), (true, false));
+    take(&[(RIGHT, trigger)]);
+    assert_eq!(fire(right), (false, true));
+
+    // A program that only shows something in the room hears everything.
+    drop(game);
+    let tool = library.start(OVERLAY).unwrap();
+    assert_eq!(old(&tool.object("IVRSystem_022"), RIGHT).0, GRIP | TRIGGER);
+    drop(tool);
+    // The dashboard ends without a word.
+    let game = library.start(SCENE).unwrap();
+    let system = game.object("IVRSystem_022");
+    assert_eq!(old(&system, RIGHT).0, GRIP);
+    drop(dashboard);
+    // Asked in both forms, it could be given back between the two questions.
+    let mut state = ControllerState::default();
+    wait_until("it is given back", || call!(system, GetControllerState(RIGHT, &mut state, 64u32) -> bool) && state.pressed == GRIP | TRIGGER);
+    assert_eq!(old(&system, RIGHT).0, GRIP | TRIGGER);
+}
+
 #[test]
 fn nothing_is_pressed_behind_the_dashboard() {
     let library = Library::load();
@@ -664,16 +781,7 @@ fn nothing_is_pressed_behind_the_dashboard() {
         assert!(call!(system, GetControllerState(LEFT, &mut state, 64u32) -> bool));
         state.pressed
     };
-    let mut options = ConnectOptions::application(AppIdentity { app_key: "dashboard".into(), ..AppIdentity::current() }, false);
-    options.client = ClientKind::ControlPanel;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let link = loop {
-        match RuntimeLink::connect(&options) {
-            Err(ClientError::NotRunning) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
-            other => break other.unwrap(),
-        }
-    };
-    let session = link.open_session(AppApi::OpenXr, AppKind::Overlay, None).unwrap();
+    let session = connect_dashboard().open_session(AppApi::OpenXr, AppKind::Overlay, None).unwrap();
     let _panel = session.create_overlay("openvrx.dashboard", "Dashboard", OverlayPurpose::Dashboard).unwrap();
 
     test.set_input(LEFT, "/input/trigger/click", 1.0);

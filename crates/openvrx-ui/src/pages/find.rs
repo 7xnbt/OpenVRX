@@ -37,10 +37,13 @@ const fn lines(page: Page, title: &'static str, advanced: bool, rows: &'static [
 /// Every setting outside Personalize.  Lines that only show up once another
 /// setting is on are found by the words of that one.
 static CARDS: &[Card] = &[
-    card(Page::General, "Hardware", "devices drivers plugged in", &[]),
-    card(Page::General, "Surroundings", "environment home background void", &[("Show them", "surroundings environment home backdrop off")]),
-    card(Page::General, "Notifications", "messages toast popup errors warnings quiet", &[]),
-    card(Page::General, "Import from SteamVR", "settings copy take over vrsettings", &[]),
+    // Its lines are those of other pages, and each is found there.
+    card(Page::General, "Picture", "refresh rate render resolution motion smoothing", &[]),
+    card(Page::General, "Play area", "recenter set up", &[]),
+    card(Page::General, "Starting", "launch at login start the runtime with openvrx open minimized", &[]),
+    card(Page::General, "Power", "turn base stations on and off turn devices off when openvrx ends turn unused devices off", &[]),
+    card(Page::General, "Appearance", "light or dark automatic theme text size", &[]),
+    card(Page::General, "Updates", "check for updates automatically newer version outdated download install", &[]),
     card(Page::Room, "Your play area", "room setup set up again roomscale standing seated floor height calibrate center guardian chaperone", &[]),
     card(
         Page::Room,
@@ -163,7 +166,10 @@ static CARDS: &[Card] = &[
         Page::Tracking,
         "Filtering",
         "jitter smoothing outliers noise",
-        &[("Filter tracking", "smoothing jitter shake prediction latency lookahead cutoff noise outliers jump")],
+        &[(
+            "Filter tracking",
+            "smoothing jitter shake prediction latency lookahead cutoff noise outliers jump strong light tremor hold still steady aim bridge lost dropouts full body per device",
+        )],
     ),
     card(Page::Tracking, "Live quality", "tracking jitter latency measure", &[]),
     card(Page::Tracking, "Benchmarks", "filter accuracy latency test", &[]),
@@ -187,6 +193,7 @@ static CARDS: &[Card] = &[
         "eye distance interpupillary pupil lenses",
         &[("IPD adjustment", "eye distance interpupillary override manual millimetres mm offset")],
     ),
+    card(Page::Video, "VR View", "mirror window monitor desktop both eyes", &[("Combine eyes", "vr view both one picture wide field of view fov side by side")]),
     card(
         Page::Video,
         "Frame timing",
@@ -207,7 +214,7 @@ static CARDS: &[Card] = &[
         "audio sound switch",
         &[
             ("Follow the headset", "audio sound switch default speakers microphone automatically"),
-            ("Give Windows its devices back", "audio sound restore default exit"),
+            (super::audio::GIVE_BACK, "audio sound restore default exit"),
             ("Mirror to desktop", "audio sound play also on speakers stream second device"),
         ],
     ),
@@ -291,6 +298,41 @@ static CARDS: &[Card] = &[
         ],
     ),
     card(
+        Page::Dashboard,
+        "Pointer",
+        "dashboard laser beam mouse aim",
+        &[
+            ("Pointer steadiness", "dashboard laser shaky jitter tremble smoothing stabilization aim"),
+            ("Scrolling speed", "dashboard stick trackpad wheel faster slower"),
+            ("Reverse scrolling", "dashboard natural scroll direction invert"),
+        ],
+    ),
+    card(
+        Page::Dashboard,
+        "Detached desktop",
+        "monitor screen move float window",
+        &[
+            ("Detached width", "desktop monitor size bigger smaller"),
+            ("Detached curvature", "desktop monitor curved flat"),
+            ("Come along when I turn away", "desktop monitor follow me pin world"),
+            ("Desktop opacity", "monitor transparent see through"),
+            ("Keep in view", "desktop monitor pin stay in game overlay"),
+            ("Use it while the dashboard is closed", "desktop monitor click point select in game overlay while playing"),
+        ],
+    ),
+    card(
+        Page::Dashboard,
+        "Theater and hand",
+        "desktop monitor cinema big screen wrist controller",
+        &[
+            ("Theater distance", "desktop cinema near far"),
+            ("Theater width", "desktop cinema size bigger"),
+            ("Theater curvature", "desktop cinema curved flat"),
+            ("Width on a hand", "desktop controller wrist size"),
+            ("Lean on a hand", "desktop controller wrist tilt angle"),
+        ],
+    ),
+    card(
         Page::Apps,
         "Running",
         "games now quit",
@@ -298,8 +340,17 @@ static CARDS: &[Card] = &[
     ),
     card(Page::Apps, "Library", "games start launch add program", &[]),
     card(Page::Apps, "Applications with their own settings", "per game resolution frame rate profile bindings controller", &[]),
-    card(Page::Apps, "Import from SteamVR", "per game settings copy", &[]),
+    card(Page::Apps, "Import from SteamVR", "per game settings copy bindings", &[]),
     card(Page::Apps, "Games started elsewhere", "steam shortcut openvr openxr", &[]),
+    card(Page::SteamVr, "Import boundary", "chaperone guardian walls play area room setup copy take over from steamvr", &[]),
+    card(Page::SteamVr, "Import controller bindings", "input buttons profiles workshop copy take over from steamvr", &[]),
+    card(
+        Page::SteamVr,
+        "Import settings",
+        "copy take over vrsettings from steamvr",
+        &[("For everything", "import resolution motion smoothing"), ("For single applications", "import per game settings")],
+    ),
+    card(Page::SteamVr, "OpenVRX and SteamVR", "act as replace drivers", &[]),
     card(
         Page::Startup,
         "Startup",
@@ -317,9 +368,7 @@ static CARDS: &[Card] = &[
         "exit quit close",
         &[("Stop the runtime on exit", "quit close shutdown keep running")],
     ),
-    #[cfg(windows)]
     lines(Page::Startup, "Startup", false, &[("Launch at login", "autostart boot windows sign in automatically")]),
-    #[cfg(windows)]
     card(
         Page::Startup,
         "Games made for SteamVR",
@@ -472,4 +521,4 @@ pub fn found(query: &str) -> Vec<Hit> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

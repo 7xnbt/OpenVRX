@@ -7,7 +7,6 @@ pub const DASHBOARD: &str = "dashboard";
 
 /// A part of OpenVRX.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(windows), allow(dead_code))]
 pub enum Mode {
     App,
     Daemon,
@@ -38,15 +37,17 @@ pub fn of(arguments: &[String]) -> (Mode, &[String]) {
         "ctl" => (Mode::Ctl, &arguments[1..]),
         "setup" => (Mode::Setup, &arguments[1..]),
         "compat" => (Mode::Compat, &arguments[1..]),
-        // Installers are called like this.
-        "/s" | "--silent" | "/uninstall" | "--uninstall" => (Mode::Setup, arguments),
+        // Installers are called like this; the last by an OpenVRX that updates
+        // itself to this version (openvrx-update's `handover.rs`).
+        "/s" | "--silent" | "/uninstall" | "--uninstall" | "--update" => (Mode::Setup, arguments),
         _ => (Mode::App, arguments),
     }
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
 impl Mode {
-    /// Whether it writes to the terminal it was started from.
+    /// Whether it writes to the terminal it was started from, which Windows
+    /// has to be asked for.
+    #[cfg(windows)]
     pub fn talks(self, arguments: &[String]) -> bool {
         match self {
             Mode::Ctl => true,
@@ -80,6 +81,8 @@ mod tests {
         assert_eq!(of_program("openvrx-0.1.2-setup", "--desktop /S"), (Mode::Setup, vec!["--desktop".into(), "/S".into()]));
         assert_eq!(of_program("openvrx-0.1.2-setup", "setup /S"), (Mode::Setup, vec!["/S".into()]));
         assert_eq!(of_program("openvrx-0.1.2-setup", "ctl status"), (Mode::Ctl, vec!["status".into()]));
+        let update = "--update --exe C:\\OpenVRX\\openvrx.exe --wait-pid 4711";
+        assert_eq!(of_program("openvrx-0.1.4-setup", update), (Mode::Setup, update.split(' ').map(String::from).collect()));
         assert_eq!(of_program("openvrx", ""), (Mode::App, vec![]));
         assert_eq!(of_program("openvrx", "--background"), (Mode::App, vec!["--background".into()]));
     }
@@ -94,5 +97,6 @@ mod tests {
         assert_eq!(mode("setup"), (Mode::Setup, vec![]));
         assert_eq!(mode("compat openxr-default on"), (Mode::Compat, vec!["openxr-default".into(), "on".into()]));
         assert_eq!(mode("/uninstall /S"), (Mode::Setup, vec!["/uninstall".into(), "/S".into()]));
+        assert_eq!(mode("--update --exe x"), (Mode::Setup, vec!["--update".into(), "--exe".into(), "x".into()]), "whatever its file is called");
     }
 }

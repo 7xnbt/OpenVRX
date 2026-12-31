@@ -131,7 +131,8 @@ fn the_bar_shows_what_the_user_wants_and_the_quick_settings_always() {
     let left = bench.places(&nothing);
     let mut names: Vec<&str> = left.keys().map(String::as_str).collect();
     names.sort_unstable();
-    assert_eq!(names, ["handle", "home", "quick"]);
+    assert_eq!(names, [BAR_PLACE, "handle", "home", "quick"]);
+    assert!(left[BAR_PLACE].width() < all[BAR_PLACE].width() && all[BAR_PLACE].width() < BAR.x, "nobody clicks where nothing is");
     assert!(left["quick"].width() >= 36.0 && left["quick"].left() > left["home"].right());
     assert!(matches!(bench.click(&nothing, "quick").first(), Some(Action::Toggle(Popover::Quick, _))));
 }

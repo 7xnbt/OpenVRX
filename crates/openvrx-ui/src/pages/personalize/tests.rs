@@ -7,6 +7,8 @@ use openvrx_brand::elements::Element;
 use openvrx_brand::look::{Corners, Density, FontChoice, StatusColors};
 use openvrx_brand::own_icon::{IconPlace, OwnIcon};
 
+use crate::pages::find::tests::{place_of, Shown};
+
 fn found(query: &str) -> Vec<&'static str> {
     GROUPS.iter().filter(|group| group.matches(&query.to_lowercase())).map(|group| group.title).collect()
 }
@@ -23,6 +25,8 @@ fn settings_are_found_by_what_people_call_them() {
         ("rounded", "Shape and spacing"),
         ("sound", "Sound"),
         ("panorama", "Scene"),
+        ("scale surroundings", "Scene"),
+        ("dome headset", "In the headset"),
         ("notifications corner", "Notifications"),
         ("export", "Your themes"),
         ("laser", "Dashboard in the headset"),
@@ -67,6 +71,7 @@ fn changed() -> Prefs {
     prefs.notices.seconds = 12.0;
     prefs.notices.sound = crate::prefs::NoticeSound::All;
     prefs.environment.brightness = 0.6;
+    prefs.environment.dome = openvrx_config::DomeConfig { enabled: true, size: 9.0, camera_height: 1.2 };
     prefs.environment.horizon = Rgb(1, 2, 3);
     prefs.environment.grid_spacing = 0.5;
     prefs.look.elements.edit(Element::Card, |s| s.corner = Some(3.0));
@@ -88,6 +93,23 @@ fn every_group_notices_changes_and_resets_them() {
     }
     assert_eq!(prefs, Prefs::default(), "together the groups reset everything");
     assert_eq!(prefs.look.swatches, Swatches::COASTAL);
+}
+
+#[test]
+fn the_hint_about_the_colors_of_device_icons_leads_to_them() {
+    let mut shown = Shown::new("personalize-hint");
+    shown.size = egui::vec2(1300.0, 3000.0);
+    shown.window.page = crate::app::Page::Personalize;
+    let mut finds = |section, text: &str| {
+        shown.state.personalize.go(section);
+        let output = (0..5).map(|_| shown.frame(Vec::new(), |_, _| {})).last().unwrap();
+        assert!(!place_of(&output, text).is_empty(), "{text}");
+    };
+    let icons = GROUPS.iter().find(|group| group.title == "All device icons").unwrap();
+    let place = format!("{} → {} → By device", icons.section.label(), icons.title);
+    finds(Section::Colors, &format!("The device icons can have these colors too: {place}."));
+    finds(icons.section, icons.title);
+    finds(icons.section, "By device");
 }
 
 #[test]

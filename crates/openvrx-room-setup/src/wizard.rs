@@ -299,7 +299,7 @@ impl Wizard {
             return false;
         }
         if self.gave_way {
-            return is_same_area(saved, &self.last);
+            return saved.is_same_area(&self.last);
         }
         if *saved != self.last {
             self.last = saved.clone();
@@ -733,18 +733,14 @@ impl Wizard {
         if self.stage != Stage::Check || self.floor.is_none() || !self.has_edge() {
             return None;
         }
-        let room = RoomSetup { origin_mode: saved.origin_mode, seated_origin: saved.seated_origin, ..self.preview() };
+        // It was measured here, whatever the one before was.
+        let room = RoomSetup { origin_mode: saved.origin_mode, seated_origin: saved.seated_origin, measured_in: None, ..self.preview() };
         (self.stage, self.before) = (Stage::Done, room.clone());
         Some(room)
     }
 }
 
-/// Whether two rooms have their play area at the same place.  How people
-/// sit or stand in it doesn't count.
-fn is_same_area(a: &RoomSetup, b: &RoomSetup) -> bool {
-    let place = |room: &RoomSetup| (room.floor_height, room.play_area_center, room.play_area_size, room.play_area_yaw, room.calibration_quality);
-    place(a) == place(b) && a.chaperone == b.chaperone
-}
+
 
 /// The rectangle whose front edge goes from `first` to `second` and that
 /// reaches as far back as `third`.

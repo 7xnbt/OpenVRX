@@ -20,8 +20,8 @@ use openvrx_core::device::Handedness;
 use openvrx_core::pose::{Pose, TrackingResult};
 use openvrx_core::registry::DeviceEntry;
 use openvrx_ipc::protocol::{ClientKind, INSTANCE_VARIABLE};
-use openvrx_ipc::session::{AppApi, AppKind, OverlayPurpose};
-use openvrx_ipc::shared::ImageRef;
+use openvrx_ipc::session::{AppApi, AppKind, AppRequest, OverlayPurpose};
+use openvrx_ipc::shared::{component_bit, ImageRef};
 use openvrx_openxr::manifest;
 use openvrx_room_setup::SeatedOrigin;
 use openvrx_sessions::testing::{wait_until, NoRuntime, TestOptions, TestRuntime};
@@ -240,7 +240,7 @@ struct Report {
 
 /// What opens the dashboard: the test runtime has none of its own.
 struct Dashboard {
-    _overlay: Overlay,
+    overlay: Overlay,
 }
 
 /// The runtime and what belongs to it.
@@ -404,10 +404,25 @@ impl Host {
                 });
             }
             "dashboard" => {
-                if self.dashboard.is_none() {
-                    self.dashboard = Some(Dashboard::start());
-                }
+                self.dashboard.get_or_insert_with(Dashboard::start);
                 self.test()?.manager.show_dashboard(yes("visible"))?;
+            }
+            "take" => {
+                let device = self.device(wish)?.0;
+                let all = device.components().all();
+                let mut components = 0;
+                for path in wish["paths"].as_array().ok_or("paths are missing")? {
+                    let index = all.iter().position(|component| *path == component.path).ok_or_else(|| format!("there is no {path}"))?;
+                    components |= component_bit(index);
+                }
+                let taken = vec![(device.tracked_index().ok_or("the device is gone")?, components)];
+                let dashboard = self.dashboard.get_or_insert_with(Dashboard::start);
+                dashboard.overlay.session().link().tell(AppRequest::TakeInputs { taken }).map_err(|error| error.to_string())?;
+            }
+            "end_dashboard" => {
+                self.dashboard = None;
+                let devices = &self.test()?.manager.publisher().block().devices;
+                wait_until("everything is given back", || devices.iter().all(|device| device.taken.load(Ordering::Acquire) == 0));
             }
             "quit" => {
                 let test = self.test()?;
@@ -527,7 +542,7 @@ impl Dashboard {
             }
         };
         let session = link.open_session(AppApi::OpenXr, AppKind::Overlay, None).expect("a session for the dashboard");
-        Self { _overlay: session.create_overlay("test.dashboard", "Dashboard", OverlayPurpose::Dashboard).expect("the dashboard") }
+        Self { overlay: session.create_overlay("test.dashboard", "Dashboard", OverlayPurpose::Dashboard).expect("the dashboard") }
     }
 }
 

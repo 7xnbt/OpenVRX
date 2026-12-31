@@ -2,11 +2,11 @@
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
-    KEYEVENTF_SCANCODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
-    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY,
+    KEYEVENTF_SCANCODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
+    MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY,
 };
 
-use super::{DesktopInput, InputEvent};
+use super::{DesktopInput, InputEvent, MouseButton};
 
 /// What the wheel of a mouse sends for one step.
 const STEP: i32 = 120;
@@ -36,12 +36,14 @@ fn translate([left, top, right, bottom]: [i32; 4], event: InputEvent) -> INPUT {
             let flags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
             mouse(absolute(x, left, right), absolute(y, top, bottom), 0, flags)
         }
-        InputEvent::Button { right, down } => {
-            let flags = match (right, down) {
-                (false, true) => MOUSEEVENTF_LEFTDOWN,
-                (false, false) => MOUSEEVENTF_LEFTUP,
-                (true, true) => MOUSEEVENTF_RIGHTDOWN,
-                (true, false) => MOUSEEVENTF_RIGHTUP,
+        InputEvent::Button { button, down } => {
+            let flags = match (button, down) {
+                (MouseButton::Left, true) => MOUSEEVENTF_LEFTDOWN,
+                (MouseButton::Left, false) => MOUSEEVENTF_LEFTUP,
+                (MouseButton::Right, true) => MOUSEEVENTF_RIGHTDOWN,
+                (MouseButton::Right, false) => MOUSEEVENTF_RIGHTUP,
+                (MouseButton::Middle, true) => MOUSEEVENTF_MIDDLEDOWN,
+                (MouseButton::Middle, false) => MOUSEEVENTF_MIDDLEUP,
             };
             mouse(0, 0, 0, flags)
         }
@@ -94,7 +96,14 @@ mod tests {
         let desktop = [0, 0, 100, 100];
         // SAFETY: the kind says which part of the union is there.
         let mouse = |event| unsafe { translate(desktop, event).Anonymous.mi };
-        assert_eq!(mouse(InputEvent::Button { right: true, down: false }).dwFlags, MOUSEEVENTF_RIGHTUP);
+        for (button, down, flags) in [
+            (MouseButton::Left, true, MOUSEEVENTF_LEFTDOWN),
+            (MouseButton::Right, false, MOUSEEVENTF_RIGHTUP),
+            (MouseButton::Middle, true, MOUSEEVENTF_MIDDLEDOWN),
+            (MouseButton::Middle, false, MOUSEEVENTF_MIDDLEUP),
+        ] {
+            assert_eq!(mouse(InputEvent::Button { button, down }).dwFlags, flags);
+        }
         let wheel = mouse(InputEvent::Wheel { sideways: false, steps: -2 });
         assert_eq!((wheel.mouseData as i32, wheel.dwFlags), (-240, MOUSEEVENTF_WHEEL));
         // SAFETY: as above.

@@ -23,6 +23,7 @@ const MODELS: &str = include_str!("../shaders/models.hlsl");
 const LENS: &str = include_str!("../shaders/lens.hlsl");
 const CAMERA: &str = include_str!("../shaders/camera.hlsl");
 const MOTION: &str = include_str!("../shaders/motion.hlsl");
+const VIEW: &str = include_str!("../shaders/view.hlsl");
 
 macro_rules! programs {
     ($($(#[$doc:meta])* $name:ident = $source:ident $entry:literal $profile:literal,)*) => {
@@ -64,6 +65,8 @@ programs! {
     EmptyPs = SURROUNDINGS "empty_ps" "ps_5_0",
     /// A picture of all directions.
     PanoramaPs = SURROUNDINGS "panorama_ps" "ps_5_0",
+    /// One that has a size.
+    DomePs = SURROUNDINGS "dome_ps" "ps_5_0",
     /// Walls and floor line of the boundary.
     BoundaryVs = BOUNDARY "boundary_vs" "vs_5_0",
     /// A wall.
@@ -84,6 +87,15 @@ programs! {
     HiddenVs = LENS "hidden_vs" "vs_5_0",
     /// A copy in another size.
     CopyPs = LENS "copy_ps" "ps_5_0",
+    /// An eye image as a camera beside the eye would have it.
+    CameraViewPs = VIEW "camera_view_ps" "ps_5_0",
+    /// Both eyes' images as one.
+    JoinedPs = VIEW "joined_ps" "ps_5_0",
+    /// How far apart these are where they meet, for every guess how close things
+    /// are there.
+    DifferencePs = VIEW "difference_ps" "ps_5_0",
+    /// The best of these guesses.
+    ClosenessPs = VIEW "closeness_ps" "ps_5_0",
     /// An image of the same size with a weight.
     BlendPs = LENS "blend_ps" "ps_5_0",
     /// One colour over everything.

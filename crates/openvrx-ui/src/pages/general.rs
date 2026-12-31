@@ -1,160 +1,142 @@
-//! General: the hardware, the surroundings, notifications and importing
-//! SteamVR settings.  The environment's and the notifications' look is in
-//! Personalize.
+//! General: what people change most.  The lines are those of the pages that
+//! have the rest of it.
 
-use std::path::{Path, PathBuf};
-
-use egui::{RichText, Ui};
+use egui::Ui;
 use openvrx_brand::icons;
-use openvrx_brand::theme::{font, palette, Tone};
 use openvrx_brand::widgets::{self, Btn};
+use openvrx_config::RuntimeConfig;
+use openvrx_core::device::DeviceClass;
+use openvrx_room_setup::{headset_tracking, HeadsetTracking};
 
-use super::personalize::Section;
-use super::{two_columns, PageCtx};
-use crate::app::{AppAction, Page, WindowKind};
-use crate::platform;
-use crate::prefs::NoticeLevel;
-
-/// General page state.
-#[derive(Default)]
-pub struct State {
-    import: Option<Result<String, String>>,
-}
+use super::{bluetooth, display, personalize, power, startup, two_columns, updates, PageCtx};
+use crate::app::{AppAction, RuntimeView, WindowKind};
+use crate::backend::Command;
+use crate::menu::NO_HEADSET;
+use crate::model::Model;
 
 pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
-    let before = ctx.prefs.clone();
+    let prefs = ctx.prefs.clone();
+    // The last one stays known when the runtime ends.
+    let mut config = ctx.config().filter(|_| ctx.model.connected());
+    let before = config.clone();
     two_columns(
         ui,
-        0.55,
-        ctx,
-        |ui, ctx| {
-            hardware_card(ui, ctx);
-            environment_card(ui, ctx);
+        0.5,
+        &mut (&mut *ctx, &mut config),
+        |ui, (ctx, config)| {
+            match config {
+                Some(config) => {
+                    picture_card(ui, ctx.model, config);
+                    play_area_card(ui, ctx);
+                }
+                None => without_runtime(ui, ctx),
+            }
+            widgets::card(ui, |ui| {
+                widgets::card_header(ui, icons::ROCKET_LAUNCH, "Starting", None, |_| {});
+                ui.add_space(4.0);
+                startup::starting(ui, ctx);
+            });
         },
-        |ui, ctx| {
-            notifications_card(ui, ctx);
-            import_card(ui, ctx);
+        |ui, (ctx, config)| {
+            if let Some(config) = config {
+                widgets::card(ui, |ui| {
+                    widgets::card_header(ui, icons::POWER, "Power", None, |_| {});
+                    ui.add_space(4.0);
+                    bluetooth::managed(ui, &mut config.power.base_stations, ctx.state.base_stations_rest);
+                    power::devices_off(ui, &mut config.power);
+                });
+            }
+            widgets::card(ui, |ui| {
+                widgets::card_header(ui, icons::PALETTE, "Appearance", None, |_| {});
+                ui.add_space(4.0);
+                personalize::lines(ui, ctx);
+            });
+            widgets::card(ui, |ui| {
+                widgets::card_header(ui, icons::DOWNLOAD_SIMPLE, "Updates", None, |_| {});
+                ui.add_space(4.0);
+                updates::rows(ui, ctx);
+            });
         },
     );
-    if *ctx.prefs != before {
+    if let Some(config) = config.filter(|config| before.as_ref() != Some(config)) {
+        ctx.set_config(config);
+    }
+    if *ctx.prefs != prefs {
         ctx.actions.push(AppAction::SavePrefs);
     }
 }
 
-fn hardware_card(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
-    let p = palette();
-    widgets::card(ui, |ui| {
-        widgets::card_header(ui, icons::VIRTUAL_REALITY, "Hardware", Some("What the runtime drives when it starts"), |_| {});
-        ui.add_space(8.0);
-        ui.label(
-            RichText::new(
-                "OpenVRX uses the headsets, controllers, trackers and base stations that are plugged in, through SteamVR's \
-                    drivers, which run inside OpenVRX.",
-            )
-            .color(p.text_dim),
-        );
-        ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            if ui.add(Btn::secondary("Devices").icon(icons::VIRTUAL_REALITY).small()).clicked() {
-                ctx.actions.push(AppAction::Navigate(Page::Devices));
-            }
-            if ui.add(Btn::secondary("Drivers").icon(icons::PUZZLE_PIECE).small()).clicked() {
-                ctx.actions.push(AppAction::Navigate(Page::Drivers));
-            }
-        });
-    });
-}
-
-fn environment_card(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
-    let p = palette();
-    widgets::card(ui, |ui| {
-        widgets::card_header(ui, icons::MOUNTAINS, "Surroundings", Some("What is around you when no application runs"), |_| {});
-        ui.add_space(8.0);
-        let env = &mut ctx.prefs.environment;
-        widgets::setting_row(ui, "Show them", "Off: a plain backdrop in the theme's colors", |ui| widgets::toggle(ui, &mut env.enabled));
-        ui.horizontal_wrapped(|ui| {
-            if ui.add(Btn::secondary("Change its look").icon(icons::SLIDERS).small()).clicked() {
-                ctx.actions.push(AppAction::Personalize(Section::Surroundings));
-            }
-            if ui.add(Btn::secondary("Display VR View").icon(icons::EYE).small()).clicked() {
-                ctx.actions.push(AppAction::Open(WindowKind::VrView));
-            }
-        });
-        ui.add_space(6.0);
-        ui.label(
-            RichText::new("Shown in the VR View and, unless you choose others for it, in the headset.").font(font::regular(12.0)).color(p.text_faint),
-        );
-    });
-}
-
-fn notifications_card(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
-    widgets::card(ui, |ui| {
-        widgets::card_header(ui, icons::BELL, "Notifications", Some("Problems and low batteries; with \u{201C}Everything\u{201D}, devices that come and go too"), |_| {});
-        ui.add_space(8.0);
-        let levels: Vec<(NoticeLevel, &str)> = NoticeLevel::ALL.iter().map(|level| (*level, level.label())).collect();
-        widgets::segmented(ui, "notice-level-general", &mut ctx.prefs.notices.level, &levels);
-        ui.add_space(6.0);
-        if ui.add(Btn::secondary("Place, time and sound").icon(icons::SLIDERS).small()).clicked() {
-            ctx.actions.push(AppAction::Personalize(Section::Notifications));
-        }
-    });
-}
-
-fn steamvr_settings_path() -> Option<PathBuf> {
-    platform::steam_dir().map(|s| s.join("config").join("steamvr.vrsettings")).filter(|p| p.is_file())
-}
-
-fn import_card(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
-    let p = palette();
-    widgets::card(ui, |ui| {
-        widgets::card_header(ui, icons::DOWNLOAD_SIMPLE, "Import from SteamVR", Some("Bring over settings OpenVRX understands"), |_| {});
-        ui.add_space(8.0);
-        let path = steamvr_settings_path();
-        match &path {
-            Some(path) => {
-                ui.add(egui::Label::new(RichText::new(path.display().to_string()).font(font::mono(12.0)).color(p.text_dim)).truncate());
-            }
-            None => {
-                ui.label(RichText::new("No steamvr.vrsettings found in your Steam folder.").color(p.text_dim));
-            }
-        }
-        ui.add_space(6.0);
-        let enabled = path.is_some() && ctx.model.connected();
-        let r = ui.add_enabled(enabled, Btn::secondary("Import settings").icon(icons::DOWNLOAD_SIMPLE).small());
-        if !ctx.model.connected() {
-            r.on_disabled_hover_text("Start the runtime first; it stores the imported settings.");
-        } else if r.clicked() {
-            if let Some(path) = path {
-                ctx.state.general.import = Some(import(ctx, &path));
-            }
-        }
-        match &ctx.state.general.import {
-            Some(Ok(msg)) => widgets::callout(ui, icons::CHECK_CIRCLE, Tone::Ok, msg),
-            Some(Err(msg)) => widgets::callout(ui, icons::WARNING_CIRCLE, Tone::Bad, msg),
-            None => {}
-        }
-    });
-}
-
-fn import(ctx: &mut PageCtx<'_>, path: &Path) -> Result<String, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
-    let imported = openvrx_config::import_steamvr_settings(&text).map_err(|e| format!("Couldn't parse the SteamVR settings: {e}"))?;
-    let Some(mut config) = ctx.config() else {
-        return Err("The runtime's configuration isn't loaded yet.".into());
+/// What stands in place of the settings that only the runtime has.
+fn without_runtime(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
+    let (title, help) = match ctx.view {
+        _ if ctx.model.connected() => ("Waiting for the runtime…", ctx.model.config_error.as_deref().unwrap_or_default()),
+        RuntimeView::Starting => ("Starting the runtime…", ""),
+        RuntimeView::Stopping => ("Stopping the runtime…", ""),
+        _ => ("The runtime isn't running", "Picture, play area and power show while it runs"),
     };
-    if imported.mapped.is_empty() {
-        return Ok(format!("Nothing to import: none of the {} SteamVR settings have an OpenVRX equivalent yet.", imported.unsupported.len()));
-    }
-    for setting in &imported.mapped {
-        setting.apply(&imported.config, &mut config);
-    }
-    config.validate().map_err(|e| format!("The imported values aren't valid: {e}"))?;
-    ctx.set_config(config);
-    let names: Vec<&str> = imported.mapped.iter().map(|s| s.label()).collect();
-    Ok(format!(
-        "Imported {}. {} other SteamVR setting{} have no OpenVRX equivalent yet.",
-        names.join(" and "),
-        imported.unsupported.len(),
-        if imported.unsupported.len() == 1 { "" } else { "s" }
-    ))
+    widgets::card(ui, |ui| {
+        widgets::setting_row(ui, title, help, |ui| {
+            if ctx.view == RuntimeView::Stopped && !ctx.model.connected() {
+                if ui.add(Btn::primary("Start").icon(icons::PLAY)).clicked() {
+                    ctx.actions.push(AppAction::StartRuntime);
+                }
+            } else {
+                widgets::spinner(ui, 18.0);
+            }
+        });
+    });
 }
+
+fn picture_card(ui: &mut Ui, model: &Model, config: &mut RuntimeConfig) {
+    let headset = model.devices.iter().find(|d| d.descriptor.class == DeviceClass::HeadMountedDisplay);
+    let compositor = &mut config.compositor;
+    widgets::card(ui, |ui| {
+        widgets::card_header(ui, icons::MONITOR, "Picture", headset.map(|h| h.descriptor.model.as_str()), |_| {});
+        ui.add_space(4.0);
+        // Close below their title: a headset may have many.
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            widgets::setting_row(ui, "Refresh rate", "", |_| {});
+            display::refresh_rate(ui, model, &mut compositor.forced_refresh_hz);
+        });
+        let pixels = display::eye_size(model, compositor.render_scale).map(|[w, h]| format!("{w:.0} × {h:.0} pixels per eye"));
+        widgets::setting_row(ui, "Render resolution", pixels.as_deref().unwrap_or_default(), |ui| display::render_scale(ui, &mut compositor.render_scale));
+        let mut smoothing = compositor.smoothing();
+        widgets::setting_row(ui, "Motion smoothing", "Moves the picture on when a game has no new frame", |ui| {
+            if display::smoothing_control(ui, "smoothing", &mut smoothing) {
+                compositor.set_smoothing(smoothing);
+            }
+        });
+    });
+}
+
+fn play_area_card(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
+    let model = ctx.model;
+    let itself = headset_tracking(&model.devices) == HeadsetTracking::Itself;
+    let state = match &model.room {
+        None => model.room_error.clone().unwrap_or_else(|| "Waiting for the runtime…".into()),
+        Some(room) if room.has_play_area() => format!("{} · {}", room.kind_name(), room.shape_text()),
+        Some(_) if itself => "The headset has its own".into(),
+        Some(room) => room.kind_name().into(),
+    };
+    let tracked = model.devices.iter().any(|d| d.descriptor.class == DeviceClass::HeadMountedDisplay && d.pose.result.is_valid());
+    widgets::card(ui, |ui| {
+        widgets::card_header(ui, icons::BOUNDING_BOX, "Play area", None, |_| {});
+        ui.add_space(4.0);
+        widgets::setting_row(ui, &state, "", |ui| {
+            widgets::control_line(ui, |ui| {
+                if ui.add(Btn::secondary("Set up").icon(icons::FOOTPRINTS)).clicked() {
+                    ctx.actions.push(AppAction::Open(WindowKind::RoomSetup));
+                }
+                let recenter = ui.add_enabled(tracked, Btn::secondary("Recenter").icon(icons::CROSSHAIR));
+                let help = "Resets the seated position: in seated games, forward is where the headset faces now";
+                if recenter.on_hover_text(help).on_disabled_hover_text(NO_HEADSET).clicked() {
+                    ctx.actions.push(AppAction::Send(Command::ResetSeated));
+                }
+            });
+        });
+    });
+}
+
+#[cfg(test)]
+mod tests;

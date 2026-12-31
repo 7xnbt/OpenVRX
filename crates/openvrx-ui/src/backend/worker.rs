@@ -330,7 +330,8 @@ impl Session {
                 Ok(())
             }
             Command::SetUpRoom(Told { under_way, take_over }) => {
-                let request = Request::SetUpRoom { by: SetupPlace::Pc, under_way: *under_way, take_over: *take_over };
+                // Only this program waits for a setup that was left here.
+                let request = Request::SetUpRoom { by: SetupPlace::Pc, under_way: *under_way, take_over: *take_over, left: false };
                 if let Err(error) = yes(self.client.request(request).await) {
                     tracing::warn!(error, "the headset doesn't know that the room is set up here");
                 }

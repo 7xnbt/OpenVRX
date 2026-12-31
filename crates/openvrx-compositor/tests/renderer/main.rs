@@ -9,3 +9,4 @@ mod loading;
 mod places;
 mod programs;
 mod trouble;
+mod view;

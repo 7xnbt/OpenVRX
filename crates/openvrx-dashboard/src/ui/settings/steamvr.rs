@@ -103,6 +103,7 @@ pub(super) fn steamvr(ui: &mut Ui, state: &State, act: &mut Vec<Action>) {
         let detail = "Both use the headset and get in each other's way";
         switch!(ui, rows, state, act, "compat-warn", "Warn when SteamVR runs too", detail, compat.warn_about_steamvr);
     });
+    note(ui, "SteamVR's boundary and bindings are imported on the PC, in Settings, SteamVR.");
 }
 
 /// Each driver the runtime found, and whether it may run.

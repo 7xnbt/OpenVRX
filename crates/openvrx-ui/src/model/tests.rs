@@ -87,7 +87,7 @@ fn the_line_of_this_app_is_not_taken_for_the_headsets() {
     assert!(model.room_line.is_none());
     model.apply(line(None));
     assert!(model.room_line.is_some(), "somebody who doesn't say who they are");
-    let status = RoomStatus { set_up_by: Some(SetupPlace::Headset), space: Some("lighthouse:7".into()), dashboard: true };
+    let status = RoomStatus { set_up_by: Some(SetupPlace::Headset), left: true, space: Some("lighthouse:7".into()), dashboard: true };
     model.apply(Update::Room(toml::to_string(&RoomSetup::default()).unwrap(), status.clone()));
     assert!(model.live.dashboard && model.room_status == status && model.room.is_some());
 }

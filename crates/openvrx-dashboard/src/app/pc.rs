@@ -2,18 +2,17 @@
 
 use std::time::{Duration, Instant};
 
-use glam::{Quat, Vec2, Vec3};
-use openvrx_ipc::shared::Placement;
+use glam::Vec2;
 
+use super::screens::OnHand;
 use super::App;
-use crate::desktop::{whole, InputEvent};
-use crate::geometry::Surface;
+use crate::aim::Holding;
+use crate::desktop::{whole, InputEvent, MouseButton};
 use crate::gpu::Canvas;
-use crate::placement::{Arrangement, Stand, heading_of};
 use crate::pointer::{Change, Part, Pointing};
+use crate::screen::{Grip, Screen};
 use crate::stage::{Sheet, Stage, Trouble};
-use crate::state::{DesktopView, Monitor, Page, Role};
-use crate::ui::PAGE_AREA;
+use crate::state::{Click, DesktopView, Monitor, Page};
 
 /// Points to scroll for one step of the wheel.
 const STEP: f32 = 70.0;
@@ -22,49 +21,80 @@ const STEP: f32 = 70.0;
 /// to count as a double click.
 const SETTLE: Duration = Duration::from_millis(450);
 const TREMBLE: i32 = 14;
+/// The same as a part of the monitor's longer side: the pixels of a large
+/// one are smaller to the user.  About half a degree on the dashboard.
+const TREMBLE_PART: f32 = 0.009;
+/// The pointer rests once it has been within this part of the picture for
+/// this many seconds.
+const RESTING: (f32, f32) = (0.05, 0.2);
 /// Time before a capture that failed is tried again.
 const RETRY: Duration = Duration::from_millis(800);
 /// The view moves along when the pointer gets this close to its edge, by at
 /// most this much of the picture per second.
 const EDGE: f32 = 0.14;
 const PAN: f32 = 0.9;
-/// The theater's screen: metres in front of the eye, its width, how far its
-/// middle is above the eye, and how much it is bent around the user.
-const THEATER_DISTANCE: f32 = 3.2;
-const THEATER_WIDTH: f32 = 4.0;
-const THEATER_LIFT: f32 = 0.25;
-const THEATER_CURVATURE: f32 = 0.06;
-/// The desktop on a controller: its width, and where its middle is from the
-/// controller, above it and a little towards the user.
-const ON_HAND_WIDTH: f32 = 0.3;
-const ON_HAND_AT: Vec3 = Vec3::new(0.0, 0.14, 0.04);
-/// It leans back, so that it faces the eye of somebody who holds the
-/// controller in front of them.
-const ON_HAND_LEAN: f32 = -35.0_f32 * std::f32::consts::PI / 180.0;
-
 /// The mouse as Windows knows it.
 pub(super) struct Pc {
     /// Where it was put last.
     at: Option<[i32; 2]>,
-    /// Buttons that are down: left, right.
-    down: [bool; 2],
+    /// Buttons that are down: left, right, middle.
+    down: [bool; 3],
+    /// What the trigger holds down.
+    pulled: Option<MouseButton>,
+    /// The left button stays down until the next pull of the trigger.
+    latched: bool,
+    /// Farther than this many pixels isn't trembling.
+    tremble: i32,
     /// Where a button went down, and when it last did something.
     settled: Option<([i32; 2], Instant)>,
     /// Scrolling that isn't a whole step yet.
     rest: Vec2,
     /// The middle of what is seen of a magnified desktop, in 0..1.
     center: Vec2,
+    /// Where on the picture the pointer rested last, in 0..1.
+    looked: Vec2,
+    /// Where it is resting now, and for how many seconds.
+    dwell: (Vec2, f32),
     /// When to capture again after it didn't work.
-    again: Option<Instant>,
+    pub(super) again: Option<Instant>,
     /// The keyboard layout that was active, and when that was looked at.
     pub(super) layout: Option<(isize, Instant)>,
     /// Where the theater's screen or the detached desktop is in the room.
-    pub(super) out: Option<Surface>,
+    pub(super) out: Option<Screen>,
+    /// Somebody holds that, and the direction it is placed by: where the
+    /// dashboard is, or was.
+    pub(super) grip: Option<(Grip, f32)>,
+    /// The pointer is on it, or on what belongs to it.
+    pub(super) used: bool,
+    /// It was used last, so it is in front of the dashboard.
+    pub(super) front: bool,
+    /// Steadies the controller the desktop is on, and where that is now.
+    pub(super) holding: Option<(u32, Holding)>,
+    pub(super) on_hand: Option<OnHand>,
 }
 
 impl Default for Pc {
     fn default() -> Self {
-        Self { at: None, down: [false; 2], settled: None, rest: Vec2::ZERO, center: Vec2::splat(0.5), again: None, layout: None, out: None }
+        Self {
+            at: None,
+            down: [false; 3],
+            pulled: None,
+            latched: false,
+            tremble: TREMBLE,
+            settled: None,
+            rest: Vec2::ZERO,
+            center: Vec2::splat(0.5),
+            looked: Vec2::splat(0.5),
+            dwell: (Vec2::splat(0.5), 0.0),
+            again: None,
+            layout: None,
+            out: None,
+            grip: None,
+            used: false,
+            front: false,
+            holding: None,
+            on_hand: None,
+        }
     }
 }
 
@@ -92,30 +122,73 @@ impl Pc {
 
     /// Look at the middle of another picture.
     pub(super) fn center(&mut self) {
-        self.center = Vec2::splat(0.5);
+        (self.center, self.looked) = (Vec2::splat(0.5), Vec2::splat(0.5));
         self.again = None;
     }
 
+    /// The pointer is at a place of the picture.  Only where it rests
+    /// counts: on its way to a button it crosses half of the picture.
+    fn look(&mut self, at: Vec2, seconds: f32) {
+        self.dwell = if self.dwell.0.distance(at) > RESTING.0 { (at, 0.0) } else { (self.dwell.0, self.dwell.1 + seconds) };
+        if self.dwell.1 >= RESTING.1 {
+            // Not where it is by now: it may be leaving.
+            self.looked = self.dwell.0;
+        }
+    }
+
+    /// Look at the place the pointer rested on last, before magnifying.
+    pub(super) fn center_on_pointer(&mut self) {
+        self.center = self.looked;
+    }
+
+    /// Turn a pull of the trigger into buttons that go down or up.  `click`
+    /// is what the next pull does.
+    fn pull(&mut self, change: Change, click: &mut Click) -> Option<(MouseButton, bool)> {
+        match change {
+            Change::Pressed if std::mem::take(&mut self.latched) => {
+                *click = Click::Left;
+                Some((MouseButton::Left, false))
+            }
+            Change::Pressed => {
+                let button = match click {
+                    Click::Left => MouseButton::Left,
+                    Click::Right => MouseButton::Right,
+                    Click::Middle => MouseButton::Middle,
+                    Click::Hold => {
+                        self.latched = true;
+                        return Some((MouseButton::Left, true));
+                    }
+                };
+                *click = Click::Left;
+                self.pulled = Some(button);
+                Some((button, true))
+            }
+            Change::Released => self.pulled.take().map(|button| (button, false)),
+        }
+    }
+
     /// Turn what the pointer does at `pixel` into what a mouse would do.
-    fn follow(&mut self, pixel: [i32; 2], pointing: &Pointing, now: Instant) -> Vec<InputEvent> {
+    fn follow(&mut self, pixel: [i32; 2], pointing: &Pointing, click: &mut Click, now: Instant) -> Vec<InputEvent> {
         let mut events = Vec::new();
-        let near = |a: [i32; 2]| (a[0] - pixel[0]).abs().max((a[1] - pixel[1]).abs()) <= TREMBLE;
-        let held = self.down[0] || self.down[1];
-        self.settled = self.settled.filter(|(at, since)| near(*at) && (held || now.duration_since(*since) < SETTLE));
+        let apart = |a: [i32; 2]| (a[0] - pixel[0]).abs().max((a[1] - pixel[1]).abs());
+        let held = self.down.contains(&true);
+        self.settled = self.settled.filter(|(at, since)| apart(*at) <= self.tremble && (held || now.duration_since(*since) < SETTLE));
         if [pointing.primary, pointing.secondary].contains(&Some(Change::Pressed)) {
             self.settled = Some((self.settled.map_or(pixel, |(at, _)| at), now));
         }
-        let at = self.settled.map_or(pixel, |(at, _)| at);
+        // A mouse that flutters between two pixels keeps the desktop, and
+        // whatever is below it, from ever coming to rest.
+        let at = self.settled.map_or(self.at.filter(|at| apart(*at) <= 1).unwrap_or(pixel), |(at, _)| at);
         if self.at != Some(at) {
             self.at = Some(at);
             events.push(InputEvent::Move(at));
         }
-        for (index, change) in [pointing.primary, pointing.secondary].into_iter().enumerate() {
-            let Some(change) = change else { continue };
-            let down = change == Change::Pressed;
-            if down != self.down[index] {
-                self.down[index] = down;
-                events.push(InputEvent::Button { right: index == 1, down });
+        let pulled = pointing.primary.and_then(|change| self.pull(change, click));
+        let second = pointing.secondary.map(|change| (MouseButton::Right, change == Change::Pressed));
+        for (button, down) in pulled.into_iter().chain(second) {
+            if down != self.down[button as usize] {
+                self.down[button as usize] = down;
+                events.push(InputEvent::Button { button, down });
                 if let Some((_, since)) = &mut self.settled {
                     *since = now;
                 }
@@ -136,7 +209,9 @@ impl Pc {
     fn release(&mut self) -> Vec<InputEvent> {
         let down = std::mem::take(&mut self.down);
         (self.at, self.settled, self.rest) = (None, None, Vec2::ZERO);
-        [false, true].into_iter().zip(down).filter(|(_, down)| *down).map(|(right, _)| InputEvent::Button { right, down: false }).collect()
+        (self.pulled, self.latched) = (None, false);
+        let buttons = [MouseButton::Left, MouseButton::Right, MouseButton::Middle];
+        buttons.into_iter().zip(down).filter(|(_, down)| *down).map(|(button, _)| InputEvent::Button { button, down: false }).collect()
     }
 }
 
@@ -171,70 +246,18 @@ impl App {
 
     pub(super) fn release_mouse(&mut self) {
         let events = self.pc.release();
+        if self.state.desktop.click == Click::Hold && !events.is_empty() {
+            (self.state.desktop.click, self.view.dirty) = (Click::Left, true);
+        }
         self.send_input(&events);
     }
 
-    /// Width relative to height of the monitor that is shown.
-    pub(super) fn desktop_aspect(&self) -> Option<f32> {
-        let [width, height] = self.monitor()?.size();
-        (width > 0 && height > 0).then(|| width as f32 / height as f32)
-    }
-
-    /// Another monitor, or another resolution, has another shape: give the
-    /// screen away from the panel that one, where it is.
-    pub(super) fn reshape_desktop(&mut self) {
-        let Some(aspect) = self.desktop_aspect() else { return };
-        let there = Placement::new(Vec3::ZERO, Quat::IDENTITY);
-        let shape = match self.state.desktop.view {
-            DesktopView::Theater => theater(&there, aspect),
-            DesktopView::Detached => Arrangement::new(&Stand::in_front_of(&there), &self.state.config.dashboard, 1.0).page(PAGE_AREA, aspect),
-            DesktopView::Panel | DesktopView::LeftHand | DesktopView::RightHand => return,
-        };
-        if let Some(out) = &mut self.pc.out {
-            (out.size, out.curvature) = (shape.size, shape.curvature);
-        }
-    }
-
-    /// Put the picture of the desktop somewhere else.  The theater is in
-    /// front of the user, and a detached desktop stays where it is over the
-    /// main panel now.
-    pub(super) fn move_desktop(&mut self, view: DesktopView) {
-        let aspect = self.desktop_aspect().unwrap_or(16.0 / 9.0);
-        let out = match view {
-            DesktopView::Theater => self.view.head.map(|head| theater(&head, aspect)),
-            DesktopView::Detached => {
-                let config = &self.state.config.dashboard;
-                self.view.stand.filter(|_| self.view.open).map(|stand| Arrangement::new(&stand, config, 1.0).page(PAGE_AREA, aspect))
-            }
-            DesktopView::Panel | DesktopView::LeftHand | DesktopView::RightHand => None,
-        };
-        if matches!(view, DesktopView::Theater | DesktopView::Detached) && out.is_none() {
-            self.state.problem = Some("The headset isn't tracked at the moment, so nobody knows where to put the desktop.".into());
-            self.view.dirty = true;
-            return;
-        }
-        self.release_mouse();
-        tracing::info!(?view, "the desktop moves");
-        (self.pc.out, self.state.desktop.view) = (out, view);
-        self.view.dirty = true;
-    }
-
-    /// The controller the desktop is on, and where it is relative to it.
-    pub(super) fn desktop_on_hand(&self) -> Option<(u32, Surface)> {
-        let role = match self.state.desktop.view {
-            DesktopView::LeftHand => Role::Left,
-            DesktopView::RightHand => Role::Right,
-            _ => return None,
-        };
-        let device = self.state.device(role)?.id;
-        let aspect = self.desktop_aspect().unwrap_or(16.0 / 9.0);
-        Some((device, on_hand(aspect)))
-    }
-
-    /// The pointer is the desktop's mouse while it is on the page.
+    /// The pointer is the desktop's mouse while it is on the page, or on the
+    /// desktop away from that.  Without the dashboard that has to be selected.
     pub(super) fn point_at_desktop(&mut self, pointing: &Pointing, seconds: f32) {
         let over_panel = |part: Part| part == Part::Page && self.state.page == Page::Desktop && !self.state.desktop.view.is_out();
-        let on = pointing.touch.filter(|t| t.part == Part::Desktop || over_panel(t.part));
+        let usable = self.view.open || self.direct.who.is_selected();
+        let on = pointing.touch.filter(|t| usable && (t.part == Part::Desktop || over_panel(t.part)));
         let Some(touch) = on else {
             if self.pc.at.is_some() {
                 self.release_mouse();
@@ -244,8 +267,18 @@ impl App {
         let zoom = self.state.desktop.zoom;
         self.pc.pan(touch.hit.uv, zoom, seconds);
         let Some(monitor) = self.monitor() else { return };
-        let at = pixel(monitor, self.pc.bounds(zoom), touch.hit.uv);
-        let events = self.pc.follow(at, pointing, Instant::now());
+        let bounds = self.pc.bounds(zoom);
+        let at = pixel(monitor, bounds, touch.hit.uv);
+        let [width, height] = monitor.size();
+        self.pc.tremble = TREMBLE.max((width.max(height) as f32 * TREMBLE_PART / zoom.max(1.0)) as i32);
+        let [left, top, right, bottom] = bounds;
+        let looks = Vec2::new(left, top) + Vec2::new(right - left, bottom - top) * touch.hit.uv;
+        self.pc.look(looks.clamp(Vec2::ZERO, Vec2::ONE), seconds);
+        let mut click = self.state.desktop.click;
+        let events = self.pc.follow(at, pointing, &mut click, Instant::now());
+        if std::mem::replace(&mut self.state.desktop.click, click) != click {
+            self.view.dirty = true;
+        }
         self.send_input(&events);
     }
 
@@ -253,8 +286,8 @@ impl App {
     pub(super) fn draw_desktop(&mut self, stage: &mut Stage) -> Result<(), Trouble> {
         let seen = match self.state.desktop.view {
             DesktopView::Panel => self.state.page == Page::Desktop && self.view.open,
-            DesktopView::Theater | DesktopView::Detached => true,
-            DesktopView::LeftHand | DesktopView::RightHand => self.desktop_on_hand().is_some(),
+            DesktopView::Theater | DesktopView::Detached => self.desktop_is_out(),
+            DesktopView::LeftHand | DesktopView::RightHand => self.desktop_is_out() && self.desktop_hand().is_some(),
         };
         if !seen {
             if self.state.desktop.shown {
@@ -277,7 +310,7 @@ impl App {
         if stage.desktop.as_ref().is_none_or(|(sheet, _)| sheet.size() != size) {
             // The old one goes first, because it has the same name.
             stage.desktop = None;
-            stage.desktop = Some((Sheet::new(&stage.tools, "desktop", size, 3)?, Canvas::new(&stage.tools.gpu, size[0], size[1])?));
+            stage.desktop = Some((Sheet::for_any_size(&stage.tools, "desktop", size, 3)?, Canvas::new(&stage.tools.gpu, size[0], size[1])?));
             self.source.stop();
         }
         let Some((sheet, canvas)) = &mut stage.desktop else { return Ok(()) };
@@ -298,9 +331,6 @@ impl App {
                 (false, Some(problem))
             }
         };
-        if problem.is_some() {
-            self.reshape_desktop();
-        }
         let desktop = &mut self.state.desktop;
         if (desktop.shown, &desktop.problem) != (shown, &problem) {
             (desktop.shown, desktop.problem) = (shown, problem);
@@ -310,43 +340,9 @@ impl App {
     }
 }
 
-/// The theater's screen in front of a user whose head is there, level
-/// whichever way the head is tilted.
-fn theater(head: &Placement, aspect: f32) -> Surface {
-    let turn = Quat::from_rotation_y(heading_of(head));
-    let middle = head.translation() + turn * Vec3::new(0.0, THEATER_LIFT, -THEATER_DISTANCE);
-    Surface { placement: Placement::new(middle, turn), size: Vec2::new(THEATER_WIDTH, THEATER_WIDTH / aspect), curvature: THEATER_CURVATURE }
-}
-
-/// The desktop above a controller, relative to it.
-fn on_hand(aspect: f32) -> Surface {
-    let placement = Placement::new(ON_HAND_AT, Quat::from_rotation_x(ON_HAND_LEAN));
-    Surface { placement, size: Vec2::new(ON_HAND_WIDTH, ON_HAND_WIDTH / aspect), curvature: 0.0 }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_theater_is_far_ahead_and_level() {
-        // Looking along -x, a little down.
-        let head = Placement::new(Vec3::new(1.0, 1.6, 2.0), Quat::from_rotation_y(std::f32::consts::FRAC_PI_2) * Quat::from_rotation_x(-0.3));
-        let screen = theater(&head, 2.0);
-        let middle = screen.placement.translation();
-        assert!((middle - Vec3::new(1.0 - THEATER_DISTANCE, 1.6 + THEATER_LIFT, 2.0)).length() < 1e-4, "{middle}");
-        let facing = screen.placement.rotation() * Vec3::Z;
-        assert!((facing - Vec3::X).length() < 1e-4, "it faces the user: {facing}");
-        assert_eq!(screen.size, Vec2::new(THEATER_WIDTH, THEATER_WIDTH / 2.0));
-    }
-
-    #[test]
-    fn on_a_hand_it_is_above_the_controller_and_faces_up_and_back() {
-        let surface = on_hand(16.0 / 9.0);
-        let facing = surface.placement.rotation() * Vec3::Z;
-        assert!(surface.placement.translation().y > 0.05);
-        assert!(facing.y > 0.4 && facing.z > 0.6, "{facing}");
-    }
 
     fn monitor() -> Monitor {
         Monitor { device: "1".into(), area: [-1080, -555, 0, 1365], primary: false }
@@ -370,21 +366,69 @@ mod tests {
         let at = |ms: u64| start + Duration::from_millis(ms);
         let press = Pointing { primary: Some(Change::Pressed), held: true, ..Pointing::default() };
         let release = Pointing { primary: Some(Change::Released), ..Pointing::default() };
-        let left = |down| InputEvent::Button { right: false, down };
-        assert_eq!(pc.follow([100, 100], &press, at(0)), [InputEvent::Move([100, 100]), left(true)]);
-        assert_eq!(pc.follow([104, 97], &Pointing::default(), at(50)), []);
-        assert_eq!(pc.follow([104, 97], &release, at(100)), [left(false)]);
-        assert_eq!(pc.follow([108, 103], &press, at(300)), [left(true)], "the second click is on the same pixel");
-        assert_eq!(pc.follow([160, 100], &Pointing::default(), at(350)), [InputEvent::Move([160, 100])], "dragging");
+        let left = |down| InputEvent::Button { button: MouseButton::Left, down };
+        assert_eq!(pc.follow([100, 100], &press, &mut Click::Left, at(0)), [InputEvent::Move([100, 100]), left(true)]);
+        assert_eq!(pc.follow([104, 97], &Pointing::default(), &mut Click::Left, at(50)), []);
+        assert_eq!(pc.follow([104, 97], &release, &mut Click::Left, at(100)), [left(false)]);
+        assert_eq!(pc.follow([108, 103], &press, &mut Click::Left, at(300)), [left(true)], "the second click is on the same pixel");
+        assert_eq!(pc.follow([160, 100], &Pointing::default(), &mut Click::Left, at(350)), [InputEvent::Move([160, 100])], "dragging");
         assert_eq!(pc.release(), [left(false)]);
         assert_eq!(pc.release(), []);
+    }
+
+    #[test]
+    fn the_next_click_can_be_another_button_or_last_until_the_one_after() {
+        let mut pc = Pc::default();
+        let now = Instant::now();
+        let press = Pointing { primary: Some(Change::Pressed), held: true, ..Pointing::default() };
+        let release = Pointing { primary: Some(Change::Released), ..Pointing::default() };
+        let mut click = Click::Left;
+        let pull = |pc: &mut Pc, click: &mut Click| {
+            let events = [pc.follow([9, 9], &press, click, now), pc.follow([9, 9], &release, click, now)].concat();
+            events.into_iter().filter(|event| !matches!(event, InputEvent::Move(_))).collect::<Vec<_>>()
+        };
+        let both = |button| [InputEvent::Button { button, down: true }, InputEvent::Button { button, down: false }];
+        for (next, button) in [(Click::Right, MouseButton::Right), (Click::Middle, MouseButton::Middle)] {
+            click = next;
+            assert_eq!(pull(&mut pc, &mut click), both(button));
+            assert_eq!(click, Click::Left, "only once");
+        }
+        assert_eq!(pull(&mut pc, &mut click), both(MouseButton::Left));
+        click = Click::Hold;
+        assert_eq!(pull(&mut pc, &mut click), both(MouseButton::Left)[..1], "it goes down and stays down");
+        assert_eq!(click, Click::Hold);
+        assert_eq!(pull(&mut pc, &mut click), both(MouseButton::Left)[1..], "until the next pull");
+        assert_eq!(click, Click::Left);
+        click = Click::Hold;
+        pull(&mut pc, &mut click);
+        assert_eq!(pc.release(), both(MouseButton::Left)[1..], "nothing stays down when the pointer leaves");
+    }
+
+    #[test]
+    fn a_mouse_at_rest_does_not_flutter_between_pixels() {
+        let mut pc = Pc::default();
+        let mut at = |x: i32| pc.follow([x, 50], &Pointing::default(), &mut Click::Left, Instant::now());
+        assert_eq!(at(100).len(), 1);
+        assert!([101, 100, 99, 101].into_iter().all(|x| at(x).is_empty()));
+        assert_eq!(at(102), [InputEvent::Move([102, 50])]);
+    }
+
+    #[test]
+    fn magnifying_shows_what_was_pointed_at() {
+        let mut pc = Pc::default();
+        (0..30).for_each(|_| pc.look(Vec2::new(0.7, 0.4), 0.011));
+        // Then it goes down to the button, across the picture.
+        (0..20).for_each(|step| pc.look(Vec2::new(0.7, 0.4 + 0.03 * step as f32), 0.011));
+        pc.center_on_pointer();
+        let [left, top, right, bottom] = pc.bounds(2.0);
+        assert!(((left + right) / 2.0 - 0.7).abs() < 1e-5 && ((top + bottom) / 2.0 - 0.4).abs() < 1e-5);
     }
 
     #[test]
     fn scrolling_adds_up_to_whole_steps() {
         let mut pc = Pc::default();
         let scroll = Pointing { scroll: Vec2::new(0.0, STEP * 0.4), ..Pointing::default() };
-        let events: Vec<InputEvent> = (0..6).flat_map(|_| pc.follow([1, 1], &scroll, Instant::now())).collect();
+        let events: Vec<InputEvent> = (0..6).flat_map(|_| pc.follow([1, 1], &scroll, &mut Click::Left, Instant::now())).collect();
         let step = InputEvent::Wheel { sideways: false, steps: 1 };
         assert_eq!(events, [InputEvent::Move([1, 1]), step, step]);
     }

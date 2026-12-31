@@ -34,6 +34,14 @@ struct Value {
     text: String,
 }
 
+/// Where the default is: the registry's part for the whole PC.
+pub(super) type Place = Root;
+
+/// The one of this PC.
+pub(super) fn of_this_pc() -> Option<Place> {
+    Some(Root::LocalMachine)
+}
+
 /// The default runtime's manifest.
 pub(super) fn present(machine: &Root, key: &str) -> Option<PathBuf> {
     machine.read_text(key, VALUE).map(PathBuf::from)
@@ -67,9 +75,9 @@ pub(super) fn plan(machine: &Root, ours: &Path, earlier: Option<&Saved>) -> Resu
     Ok(Some(Saved { ours: ours.to_owned(), before }))
 }
 
-/// Make `ours` the default.
-pub(super) fn write(machine: &Root, ours: &Path) -> Result<(), DefaultError> {
-    machine.write(KEY, VALUE, &RegistryValue::string(ours.as_os_str())).map_err(refused)
+/// Make our manifest the default.
+pub(super) fn write(machine: &Root, saved: &Saved) -> Result<(), DefaultError> {
+    machine.write(KEY, VALUE, &RegistryValue::string(saved.ours.as_os_str())).map_err(refused)
 }
 
 /// Put back what was there.

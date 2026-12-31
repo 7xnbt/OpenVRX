@@ -89,7 +89,7 @@ impl Ink {
 }
 
 /// What a see-through window is taken to be in front of: mid-gray.
-const DESKTOP: [f32; 3] = [0.2; 3];
+pub(super) const DESKTOP: [f32; 3] = [0.2; 3];
 
 /// Linear luminance of a linear color.
 fn luminance(c: [f32; 3]) -> f32 {

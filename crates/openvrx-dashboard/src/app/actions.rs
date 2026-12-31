@@ -7,8 +7,9 @@ use openvrx_ipc::session::AppRequest;
 use openvrx_room_setup::{RoomSetup, TOO_CLOSE_TO_CENTER};
 
 use super::{typing, App};
+use crate::desktop::InputEvent;
 use crate::placement::heading_of;
-use crate::state::{Action, Direction, Edit, Page, Popover, SoundChange, Starting};
+use crate::state::{Action, DesktopView, Direction, Edit, Page, Popover, SoundChange, Starting};
 use crate::worker::Order;
 
 /// Pages that are remembered to go back to.
@@ -71,11 +72,31 @@ impl App {
                 self.pc.center();
                 let desktop = &mut self.state.desktop;
                 (desktop.selected, desktop.shown, desktop.problem) = (monitor, false, None);
-                self.reshape_desktop();
             }
-            Action::Zoom(zoom) => self.state.desktop.zoom = zoom,
-            Action::DesktopView(view) => self.move_desktop(view),
+            Action::Zoom(zoom) => {
+                self.pc.center_on_pointer();
+                self.state.desktop.zoom = zoom;
+            }
+            Action::DesktopView(view) => {
+                self.move_desktop(view);
+                // It is on that page, and nowhere to be seen on another one.
+                if view == DesktopView::Panel && self.view.open {
+                    self.show_page(Page::Desktop);
+                }
+            }
+            Action::BringDesktop => self.bring_desktop(),
+            Action::NextClick(click) => {
+                // Nothing that is held down stays so for ever.
+                self.release_mouse();
+                self.state.desktop.click = click;
+            }
+            Action::Hotkey(hotkey) => {
+                self.refresh_layout();
+                let strokes: Vec<InputEvent> = hotkey.strokes(&self.state.keys.layout).into_iter().map(InputEvent::Key).collect();
+                self.send_input(&strokes);
+            }
             Action::Keyboard(open) => self.switch_keyboard(open),
+            Action::DesktopKeyboard(open) => self.switch_desktop_keyboard(open),
             Action::Key(key) => self.press(key),
             Action::Sound(change) => self.change_sound(change),
             Action::Identify(device) => self.worker.order(Order::Identify(device)),
@@ -178,12 +199,14 @@ impl App {
             return;
         }
         (self.view.stand, self.view.moved) = (None, (0.0, 0.0));
+        self.let_go_of_screen();
+        self.place_screen_again();
         self.state.popover = None;
     }
 
     /// Change the settings.  They count here at once, and the worker saves
     /// them.
-    fn configure(&mut self, edit: Edit) {
+    pub(super) fn configure(&mut self, edit: Edit) {
         self.change_config(|config| edit.apply(config));
         self.edit += 1;
         self.edits.retain(|(_, e)| e.name != edit.name);

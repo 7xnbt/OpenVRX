@@ -96,7 +96,8 @@ impl ApplicationType {
         }
     }
 
-    fn kind(self) -> AppKind {
+    /// What that is to the runtime.
+    pub fn kind(self) -> AppKind {
         match self {
             Self::Scene => AppKind::Scene,
             Self::Overlay => AppKind::Overlay,

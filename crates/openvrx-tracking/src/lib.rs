@@ -22,6 +22,7 @@
 
 pub mod bench;
 pub mod bridge;
+pub mod filters;
 pub mod fusion;
 pub mod history;
 pub mod kalman;

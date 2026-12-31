@@ -35,7 +35,7 @@ pub const RAIL: Points = Points::new(210.0, PANEL.y);
 const RAIL_GAP: f32 = 14.0;
 /// Size of the space for the buttons below the main panel, in points, with
 /// their names under them.
-pub const CONTROLS: Points = Points::new(560.0, 70.0);
+pub const CONTROLS: Points = Points::new(900.0, 70.0);
 /// Space between those and the main panel in points.
 const CONTROLS_GAP: f32 = 8.0;
 /// Size of the space for menus above the bar in points.
@@ -62,6 +62,9 @@ const KEYBOARD_BELOW_PANEL: f32 = 0.072;
 const KEYBOARD_TILT: f32 = 42.0_f32 * std::f32::consts::PI / 180.0;
 /// How much closer than the bar a menu is, in points.
 const CLEARANCE: f32 = 80.0;
+/// How much lower than on the dashboard the keyboard is at the most, to leave
+/// a screen in view, in metres.
+const KEYBOARD_LOWER: f32 = 0.35;
 /// The distances the dashboard can be dragged to, in metres.
 const REACH: (f32, f32) = (0.35, 4.0);
 /// How far it can be dragged up and down.
@@ -75,12 +78,12 @@ pub const METRES_PER_POINT: f32 = PANEL_WIDTH / PANEL.x;
 
 /// The heading (rotation about the vertical axis) of a direction; 0 is
 /// along the negative z axis.
-fn heading(direction: Vec3) -> f32 {
+pub(crate) fn heading(direction: Vec3) -> f32 {
     (-direction.x).atan2(-direction.z)
 }
 
 /// The smallest turn from one heading to another.
-fn turn(from: f32, to: f32) -> f32 {
+pub(crate) fn turn(from: f32, to: f32) -> f32 {
     let difference = (to - from).rem_euclid(std::f32::consts::TAU);
     if difference > std::f32::consts::PI {
         difference - std::f32::consts::TAU
@@ -119,6 +122,17 @@ impl Stand {
     /// In front of a user whose head is there.
     pub fn in_front_of(head: &Placement) -> Self {
         Self { eye: head.translation(), heading: heading_of(head), reach: 0.0, lift: 0.0 }
+    }
+
+    /// Before a screen in the room, for a keyboard that types on it: the
+    /// `middle` of the screen is above the keyboard, and what belongs to it
+    /// stays in view down to its `end`.
+    pub fn to_type_on(middle: Vec3, end: Vec3, head: &Placement, config: &DashboardConfig) -> Self {
+        let eye = head.translation();
+        let stand = Self { heading: heading(middle - eye), ..Self::in_front_of(head) };
+        let level = |way: Vec3| Vec2::new(way.x, way.z).length().max(0.1);
+        let (end, top) = (end - eye, Arrangement::new(&stand, config, 1.0).keyboard.point(Vec2::new(0.5, 0.0)) - eye);
+        Self { lift: (end.y / level(end) * level(top) - top.y).clamp(-KEYBOARD_LOWER, 0.0), ..stand }
     }
 
     /// The eye, turned towards the dashboard.
@@ -310,6 +324,24 @@ impl Arrangement {
         let fitted = fit(area, aspect);
         let corner = |p: egui::Pos2| Vec2::new(p.x / PANEL.x, p.y / PANEL.y);
         self.panel.part(corner(fitted.min), corner(fitted.max), 0.002)
+    }
+
+    /// Whether some of it is in the same direction from an eye as `surface`
+    /// is, or as what is `around` that, in parts of its size.
+    pub fn is_in_line_with(&self, surface: &Surface, eye: Vec3, around: f32) -> bool {
+        let across = [-around, 0.25, 0.5, 0.75, 1.0 + around];
+        let mut rays = across.into_iter().flat_map(|x| across.map(|y| Vec2::new(x, y))).map(|uv| {
+            let direction = (surface.point(uv) - eye).normalize();
+            Ray { origin: eye, direction }
+        });
+        rays.any(|ray| [&self.panel, &self.rail, &self.controls, &self.bar].iter().any(|panel| panel.hit(&ray).is_some()))
+    }
+
+    /// Whether the middle of `surface` is to the left or to the right of the
+    /// main panel for an eye, and not before, behind, above or below it.
+    pub fn is_beside(&self, surface: &Surface, eye: Vec3) -> bool {
+        let towards = Ray { origin: eye, direction: (surface.point(Vec2::splat(0.5)) - eye).normalize() };
+        !self.panel.meet(&towards).is_some_and(|hit| (0.0..=1.0).contains(&hit.uv.x))
     }
 }
 
@@ -519,6 +551,46 @@ mod tests {
             let wanted = if aspect.is_finite() { aspect } else { area.aspect_ratio() };
             assert!((shown / wanted - 1.0).abs() < 0.01, "{shown} instead of {wanted}");
             assert!(page.size.y <= area.height() * METRES_PER_POINT + 1e-4);
+        }
+    }
+
+    #[test]
+    fn it_is_in_line_with_what_covers_it_however_far_away_that_is() {
+        let stand = Stand::in_front_of(&head(0.7, 0.0));
+        let all = Arrangement::new(&stand, &DashboardConfig::default(), 1.0);
+        // As wide as 10 degrees, turned to the right by so many.
+        let at = |degrees: f32, away: f32| {
+            let turned = Quat::from_rotation_y(stand.heading - degrees.to_radians());
+            let placement = Placement::new(stand.eye + turned * Vec3::NEG_Z * away, turned);
+            Surface { placement, size: Vec2::new(0.175, 0.05) * away, curvature: 0.0 }
+        };
+        let edge = all.panel.point(Vec2::new(1.0, 0.5)) - stand.eye;
+        let edge = turn(heading(edge), stand.heading).to_degrees();
+        for away in [0.4, 3.0] {
+            let is_in_line = |degrees: f32, around: f32| all.is_in_line_with(&at(degrees, away), stand.eye, around);
+            assert!(is_in_line(0.0, 0.0) && is_in_line(edge + 4.0, 0.0), "{away}");
+            assert!(!is_in_line(edge + 6.0, 0.0) && is_in_line(edge + 6.0, 0.2) && !is_in_line(edge + 8.0, 0.2), "{away}");
+        }
+    }
+
+    #[test]
+    fn something_is_beside_it_by_its_middle_and_not_by_its_edges() {
+        let stand = Stand::in_front_of(&head(0.7, 0.0));
+        for curvature in [0.0, 0.4, 1.0] {
+            let all = Arrangement::new(&stand, &DashboardConfig { curvature, ..Default::default() }, 1.0);
+            for (width, away) in [(0.3, 0.6), (1.0, 1.15), (1.5, 1.15), (4.0, 3.2)] {
+                // Turned to the right by so many degrees, and that far up.
+                let is_beside = |degrees: f32, up: f32| {
+                    let turned = Quat::from_rotation_y(stand.heading - degrees.to_radians());
+                    let placement = Placement::new(stand.eye + turned * Vec3::new(0.0, up, -away), turned);
+                    all.is_beside(&Surface { placement, size: Vec2::new(width, width * 0.6), curvature: 0.0 }, stand.eye)
+                };
+                for up in [-0.6, 0.0, 1.0] {
+                    let what = format!("{width} m wide, {away} m away and {up} m up at {curvature}");
+                    assert!([-25.0, 0.0, 25.0].iter().all(|degrees| !is_beside(*degrees, up)), "{what}");
+                    assert!([-58.0, 37.0, 58.0, 120.0, 180.0].iter().all(|degrees| is_beside(*degrees, up)), "{what}");
+                }
+            }
         }
     }
 

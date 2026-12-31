@@ -1,4 +1,4 @@
-//! The sounds of notifications: Windows' own, or a `.wav` file.
+//! The sounds of notifications: the system's own, or a `.wav` file.
 
 use std::path::Path;
 
@@ -8,7 +8,7 @@ use crate::prefs::Notices;
 
 /// Play the sound for a notification, if the settings want one.  It plays
 /// in the background.  When the chosen file can't be played, that is logged
-/// and Windows' own sound is heard instead.
+/// and the system's own sound is heard instead.
 pub fn play(settings: &Notices, tone: Tone) {
     if !settings.sound.plays(tone) {
         return;
@@ -32,7 +32,7 @@ pub fn play(settings: &Notices, tone: Tone) {
     }
 }
 
-/// Whether Windows can play this file, as far as its beginning tells.
+/// Whether the system can play this file, as far as its beginning tells.
 /// (Windows itself only plays `.wav` files this way.)
 pub fn check(file: &Path) -> Result<(), String> {
     use std::io::Read;
@@ -79,14 +79,23 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod imp {
     use std::path::Path;
 
+    use openvrx_audio::sounds::{self, Event};
     use openvrx_brand::theme::Tone;
 
-    pub fn play(_file: Option<&Path>, _tone: Tone) -> Result<(), String> {
-        Err("notification sounds are only implemented on Windows so far".to_owned())
+    /// Plays until the end.
+    pub fn play(file: Option<&Path>, tone: Tone) -> Result<(), String> {
+        match file {
+            Some(file) => sounds::play_file(file),
+            None => sounds::play_event(match tone {
+                Tone::Bad => Event::Error,
+                Tone::Warn => Event::Warning,
+                _ => Event::Message,
+            }),
+        }
     }
 }
 

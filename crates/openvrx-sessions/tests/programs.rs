@@ -1,19 +1,24 @@
 //! Programs against a whole runtime: real pipe, real shared memory, real
 //! textures (of Microsoft's software renderer), and a compositor that shows
 //! nothing but takes frames like the real one.
+//!
+//! On Linux there are no textures yet, so programs submit frames without a
+//! picture there.
 
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "linux"))]
+
+#[cfg_attr(windows, path = "programs/direct3d.rs")]
+#[cfg_attr(target_os = "linux", path = "programs/linux.rs")]
+mod drawing;
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use drawing::{Program, HAS_PICTURES};
 use glam::{Quat, Vec3};
-use openvrx_client::graphics::d3d11::Direct3D11;
-use openvrx_client::graphics::{GraphicsDevice, OpenSwapchain};
 use openvrx_client::identity::AppIdentity;
 use openvrx_client::runtime::{ConnectOptions, RuntimeLink};
-use openvrx_client::session::Session;
 use openvrx_client::space::{Space, TrackingSpace};
 use openvrx_client::views::ViewSetup;
 use openvrx_client::ClientError;
@@ -27,18 +32,10 @@ use openvrx_ipc::protocol::ClientKind;
 use openvrx_ipc::server::ClientIdentity;
 use openvrx_ipc::session::{
     AppApi, AppErrorCode, AppKind, AppRequest, AppResponse, KeyboardRequest, OverlayAnchor, OverlayPurpose, OverlayState, SceneState, SessionRequest,
-    SwapchainRequest,
 };
-use openvrx_ipc::shared::{FrameSubmission, SessionState, DEVICE_POSE_VALID, RUNTIME_DASHBOARD_OPEN};
+use openvrx_ipc::shared::{SessionState, DEVICE_POSE_VALID, RUNTIME_DASHBOARD_OPEN};
 use openvrx_sessions::testing::{wait_until, TestOptions, TestRuntime, HEADSET, LEFT, RIGHT};
-use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1};
-use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11RenderTargetView, ID3D11Texture2D, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-    D3D11_RENDER_TARGET_VIEW_DESC, D3D11_RTV_DIMENSION_TEXTURE2DARRAY, D3D11_SDK_VERSION, D3D11_TEX2D_ARRAY_RTV,
-};
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
 
-const RGBA8: u32 = 28;
 const SECOND: Duration = Duration::from_secs(1);
 
 fn connect(key: &str, client: ClientKind) -> Arc<RuntimeLink> {
@@ -53,129 +50,6 @@ fn connect(key: &str, client: ClientKind) -> Arc<RuntimeLink> {
             other => return other.expect("a connection"),
         }
     }
-}
-
-/// A program with a Direct3D 11 device.
-struct Program {
-    session: Arc<Session>,
-    graphics: Direct3D11,
-    device: ID3D11Device,
-    context: ID3D11DeviceContext,
-}
-
-impl Program {
-    fn start(key: &str, kind: AppKind) -> Self {
-        Self::on(connect(key, ClientKind::Application), kind)
-    }
-
-    fn on(link: Arc<RuntimeLink>, kind: AppKind) -> Self {
-        let session = link.open_session(AppApi::OpenXr, kind, None).expect("a session");
-        let (mut device, mut context) = (None, None);
-        unsafe {
-            D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_WARP,
-                None,
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                Some(&[D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0]),
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                Some(&mut context),
-            )
-            .expect("the software renderer");
-        }
-        let device = device.unwrap();
-        let graphics = Direct3D11::new(&device).expect("a usable device");
-        graphics.import_fence(session.take_fence().expect("the fence")).expect("the fence opens");
-        Self { session, graphics, device, context: context.unwrap() }
-    }
-
-    fn swapchain(&self, width: u32, height: u32, slices: u32) -> OpenSwapchain {
-        self.session.open_swapchain(&self.graphics, SwapchainRequest::new(width, height, slices, RGBA8)).expect("a swapchain")
-    }
-
-    /// Fill one slice of an image.
-    fn clear(&self, chain: &OpenSwapchain, image: u32, slice: u32, color: [f32; 4]) {
-        unsafe {
-            let raw = chain.images.native()[image as usize] as *mut std::ffi::c_void;
-            let texture = <ID3D11Texture2D as windows::core::Interface>::from_raw_borrowed(&raw).expect("a texture");
-            let desc = D3D11_RENDER_TARGET_VIEW_DESC {
-                Format: DXGI_FORMAT(RGBA8 as i32),
-                ViewDimension: D3D11_RTV_DIMENSION_TEXTURE2DARRAY,
-                Anonymous: windows::Win32::Graphics::Direct3D11::D3D11_RENDER_TARGET_VIEW_DESC_0 {
-                    Texture2DArray: D3D11_TEX2D_ARRAY_RTV { MipSlice: 0, FirstArraySlice: slice, ArraySize: 1 },
-                },
-            };
-            let mut view: Option<ID3D11RenderTargetView> = None;
-            self.device.CreateRenderTargetView(texture, Some(&desc), Some(&mut view)).expect("a view");
-            self.context.ClearRenderTargetView(&view.unwrap(), &color);
-        }
-    }
-
-    /// Draw one frame in two colours.  Returns its number, the index of the
-    /// image and the ticket's display time.
-    fn frame(&self, chain: &OpenSwapchain, left: [f32; 4], right: [f32; 4]) -> Result<(u64, u32, u64), ClientError> {
-        let ticket = self.session.wait_frame(2 * SECOND)?;
-        self.session.begin_frame(ticket.index);
-        let link = self.session.link();
-        let display = link.display().expect("a display");
-        let views = ViewSetup::new(&display.geometry, &self.session.limits());
-        let head = link.device_pose(HEADSET).predict(ticket.display_time_ns);
-        let image = chain.swapchain.next_image(2 * SECOND)?;
-        self.clear(chain, image, 0, left);
-        self.clear(chain, image, 1, right);
-        let fence_value = self.session.signal(&self.graphics)?;
-        let images = [chain.swapchain.image_ref(image, 0), chain.swapchain.image_ref(image, 1)];
-        let mut submission = FrameSubmission { frame: ticket.index, display_time_ns: ticket.display_time_ns, fence_value, ..Default::default() };
-        assert!(submission.push(views.projection_layer(images, [[0.0, 0.0, 1.0, 1.0]; 2], &head, 0)));
-        Ok((self.session.submit(submission), image, ticket.display_time_ns))
-    }
-}
-
-/// Renderers may round a half up or down.
-fn is_shade(byte: u8, shade: f32) -> bool {
-    (f32::from(byte) - shade * 255.0).abs() < 0.51
-}
-
-#[test]
-fn what_a_program_draws_arrives() {
-    let test = TestRuntime::start();
-    let program = Program::start("draws", AppKind::Scene);
-    let session = &program.session;
-    wait_until("the program may begin", || session.state() == SessionState::Ready);
-    session.set_running(true);
-    wait_until("the program has the user's attention", || session.state() == SessionState::Focused);
-    assert_eq!(test.manager.publisher().block().focused_session.load(Ordering::Acquire), session.id());
-    assert_eq!(test.compositor.scene(), Some(session.id()));
-
-    let chain = program.swapchain(64, 48, 2);
-    for n in 1..=20u64 {
-        let shade = n as f32 / 20.0;
-        let (number, image, _) = program.frame(&chain, [shade, 0.0, 0.0, 1.0], [0.0, shade, 0.0, 1.0]).expect("a frame");
-        assert_eq!(number, n);
-        wait_until("the frame is taken over", || test.compositor.last_frame(session.id()).is_some_and(|f| f.number == n));
-        let left = test.compositor.read_pixel(session.id(), chain.swapchain.image_ref(image, 0), 5, 7).unwrap();
-        let right = test.compositor.read_pixel(session.id(), chain.swapchain.image_ref(image, 1), 63, 47).unwrap();
-        assert!(is_shade(left[0], shade) && is_shade(right[1], shade), "{left:?} and {right:?} instead of {shade}");
-        assert_eq!([left[1], left[2], left[3], right[0], right[2], right[3]], [0, 0, 255, 0, 0, 255]);
-    }
-    let frame = test.compositor.last_frame(session.id()).unwrap();
-    assert_eq!(frame.layer_count, 1);
-    let eyes = frame.layers[0].views;
-    let distance = eyes[0].pose.translation().distance(eyes[1].pose.translation());
-    assert!((distance - 0.063).abs() < 1e-4, "{distance} m between the eyes");
-    assert!((eyes[0].pose.position[1] - 1.7).abs() < 1e-3);
-    assert_eq!(session.stats().shown, 20);
-
-    let summary = test.manager.sessions();
-    assert_eq!(summary.len(), 1);
-    assert_eq!((summary[0].app_key.as_str(), summary[0].pid, summary[0].state), ("draws", std::process::id(), SessionState::Focused));
-    let id = session.id();
-    drop((chain, program));
-    wait_until("the session is gone", || test.manager.sessions().is_empty());
-    assert_eq!(test.compositor.scene(), None);
-    assert!(test.compositor.stats(id).is_none());
 }
 
 #[test]
@@ -376,7 +250,7 @@ fn a_game_is_no_longer_being_started_once_it_draws_steadily() {
 }
 
 #[test]
-fn overlays_show_their_images() {
+fn overlays_look_as_their_program_says() {
     let test = TestRuntime::start();
     let program = Program::start("overlay", AppKind::Overlay);
     let overlay = program.session.create_overlay("test.overlay", "Test", OverlayPurpose::World).expect("an overlay");
@@ -392,18 +266,6 @@ fn overlays_show_their_images() {
     state.anchor = OverlayAnchor::Device { index: 64, transform: Default::default() };
     assert_eq!(overlay.set_state(&state).unwrap_err().code(), Some(AppErrorCode::Invalid));
 
-    // Far more pictures than there are images.
-    let chain = program.swapchain(16, 16, 1);
-    for n in 0..30u32 {
-        let image = chain.swapchain.next_image(SECOND).expect("an image is free again");
-        let shade = n as f32 / 30.0;
-        program.clear(&chain, image, 0, [0.0, 0.0, shade, 1.0]);
-        let fence = program.session.signal(&program.graphics).unwrap();
-        overlay.set_image(&chain.swapchain, image, 0, fence).unwrap();
-        wait_until("the picture is taken over", || test.compositor.overlays()[0].image.is_some_and(|i| i.update == u64::from(n) + 1));
-        let pixel = test.compositor.read_pixel(program.session.id(), chain.swapchain.image_ref(image, 0), 3, 3).unwrap();
-        assert!(is_shade(pixel[2], shade), "{pixel:?} instead of {shade}");
-    }
     drop(overlay);
     assert!(test.compositor.overlays().is_empty());
 }
@@ -429,12 +291,9 @@ fn the_dashboard_shows_the_pages_of_programs() {
     let AppResponse::DashboardPages { pages } = dashboard.session.link().app(AppRequest::GetDashboardPages).unwrap() else { panic!() };
     assert_eq!(pages.len(), 1);
     assert_eq!((pages[0].overlay, pages[0].name.as_str(), pages[0].icon), (page.id(), "Music", None), "its icon is still empty");
-    let chain = other.swapchain(8, 8, 1);
-    let image = chain.swapchain.next_image(SECOND).unwrap();
-    other.clear(&chain, image, 0, [1.0; 4]);
-    icon.set_image(&chain.swapchain, image, 0, other.session.signal(&other.graphics).unwrap()).unwrap();
+    let chain = other.fill(&icon);
     let AppResponse::DashboardPages { pages } = dashboard.session.link().app(AppRequest::GetDashboardPages).unwrap() else { panic!() };
-    assert_eq!(pages[0].icon, Some(icon.id()));
+    assert_eq!(pages[0].icon, HAS_PICTURES.then(|| icon.id()));
 
     // The dashboard places the page; its program keeps its looks.
     let placed = OverlayState { visible: true, width_m: 1.2, color: [1.0, 1.0, 1.0, 0.8], ..OverlayState::default() };
@@ -633,9 +492,11 @@ fn a_crash_leaves_nothing_behind() {
     };
     assert_eq!(session.pid, child.id());
     wait_until("the child draws", || test.compositor.last_frame(session.session).is_some_and(|f| f.number > 10));
-    // Its textures belong to another process, and yet its pixels are here.
-    let image = test.compositor.last_frame(session.session).unwrap().layers[0].views[0].image;
-    assert_eq!(test.compositor.read_pixel(session.session, image, 1, 1).unwrap(), [64, 128, 191, 255]);
+    if HAS_PICTURES {
+        // Its textures belong to another process, and yet its pixels are here.
+        let image = test.compositor.last_frame(session.session).unwrap().layers[0].views[0].image;
+        assert_eq!(test.compositor.read_pixel(session.session, image, 1, 1).unwrap(), [64, 128, 191, 255]);
+    }
 
     child.kill().unwrap();
     child.wait().unwrap();
@@ -648,6 +509,93 @@ fn a_crash_leaves_nothing_behind() {
     let chain = program.swapchain(32, 32, 2);
     let (number, ..) = program.frame(&chain, [1.0; 4], [1.0; 4]).unwrap();
     wait_until("its frame is shown", || test.compositor.last_frame(program.session.id()).is_some_and(|f| f.number == number));
+}
+
+/// Not a test of its own: [`a_dashboard_that_crashes_gives_back_what_it_took`]
+/// runs it in another process and kills that.
+#[test]
+fn child_dashboard() {
+    if std::env::var_os(CHILD).is_none() {
+        return;
+    }
+    let dashboard = Program::on(connect("dashboard", ClientKind::ControlPanel), AppKind::Overlay);
+    let _panel = dashboard.session.create_overlay("openvrx.dashboard", "Dashboard", OverlayPurpose::Dashboard).unwrap();
+    dashboard.session.link().tell(AppRequest::TakeInputs { taken: vec![(RIGHT, TAKEN)] }).unwrap();
+    std::thread::sleep(20 * SECOND);
+}
+
+const TAKEN: u64 = 0b1100;
+
+#[test]
+fn a_dashboard_that_crashes_gives_back_what_it_took() {
+    let test = TestRuntime::start();
+    let game = Program::start("game", AppKind::Scene);
+    game.session.set_running(true);
+    wait_until("the game runs", || game.session.state() == SessionState::Focused);
+    let taken = || game.session.link().block().devices[RIGHT as usize].taken.load(Ordering::Acquire);
+    let mut events = game.session.link().newest_event();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "child_dashboard"])
+        .env(CHILD, "1")
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let started = Instant::now();
+    while taken() == 0 {
+        assert!(started.elapsed() < 10 * SECOND, "the child never came");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(taken(), TAKEN);
+    // Nothing else is different for the game.
+    let ticks = test.runtime.tick_count() + 3;
+    wait_until("the runtime has looked again", || test.runtime.tick_count() >= ticks);
+    assert_eq!(game.session.state(), SessionState::Focused);
+    assert_eq!(game.session.link().block().focused_session.load(Ordering::Acquire), game.session.id());
+
+    child.kill().unwrap();
+    child.wait().unwrap();
+    wait_until("it is given back", || taken() == 0);
+    assert_eq!(game.session.state(), SessionState::Focused);
+    let heard = std::iter::from_fn(|| game.session.link().next_event(&mut events, game.session.id()));
+    assert!(!heard.map(|event| event.kind).any(|kind| kind == events::INPUT_FOCUS_CHANGED), "its input was never elsewhere");
+}
+
+#[test]
+fn a_trigger_held_for_the_dashboard_does_not_reach_the_game_while_that_opens() {
+    let _test = TestRuntime::start();
+    let game = Program::start("game", AppKind::Scene);
+    game.session.set_running(true);
+    let dashboard = Program::on(connect("dashboard", ClientKind::ControlPanel), AppKind::Overlay);
+    let _panel = dashboard.session.create_overlay("openvrx.dashboard", "Dashboard", OverlayPurpose::Dashboard).unwrap();
+    let link = dashboard.session.link();
+    let is_taken = || link.block().devices[RIGHT as usize].taken.load(Ordering::Acquire) != 0;
+    for round in 0..20 {
+        wait_until("the game has its input", || game.session.state() == SessionState::Focused);
+        link.tell(AppRequest::TakeInputs { taken: vec![(RIGHT, TAKEN)] }).unwrap();
+        assert!(is_taken());
+        std::thread::scope(|scope| {
+            let opening = scope.spawn(|| {
+                link.tell(AppRequest::ShowDashboard { visible: true, page: None }).unwrap();
+                // It gives everything back when it notices that.
+                if round % 2 == 0 {
+                    link.tell(AppRequest::TakeInputs { taken: Vec::new() }).unwrap();
+                }
+            });
+            let since = Instant::now();
+            while is_taken() {
+                assert!(since.elapsed() < 5 * SECOND, "it is never given back");
+            }
+            assert_eq!(game.session.state(), SessionState::Visible, "round {round}");
+            opening.join().unwrap();
+        });
+        link.tell(AppRequest::ShowDashboard { visible: false, page: None }).unwrap();
+    }
+    // Closed again before the game has heard of it, it gives everything back
+    // too.
+    link.tell(AppRequest::TakeInputs { taken: vec![(RIGHT, TAKEN)] }).unwrap();
+    link.tell(AppRequest::ShowDashboard { visible: true, page: None }).unwrap();
+    link.tell(AppRequest::ShowDashboard { visible: false, page: None }).unwrap();
+    assert!(!is_taken());
 }
 
 #[test]

@@ -331,7 +331,7 @@ fn detail(ui: &mut Ui, ctx: &mut PageCtx<'_>, dev: &DeviceSnapshot, slot: usize)
 /// colors, chosen for the status window, are changed as far as it takes to
 /// see it there.  `slot` is its place in the list, and `now` the time for
 /// what moves ([`devicon::time`]).
-fn paint_icon(ui: &Ui, ctx: &mut PageCtx<'_>, dev: &DeviceSnapshot, boxed: Rect, slot: usize, now: Option<f64>) {
+pub(super) fn paint_icon(ui: &Ui, ctx: &mut PageCtx<'_>, dev: &DeviceSnapshot, boxed: Rect, slot: usize, now: Option<f64>) {
     if !ui.is_rect_visible(boxed) {
         return;
     }

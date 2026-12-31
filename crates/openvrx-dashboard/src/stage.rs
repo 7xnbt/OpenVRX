@@ -4,11 +4,12 @@
 //! All of it is lost together, with the compositor or the graphics device,
 //! and is made anew together.
 
+pub mod laser;
+
 use std::ffi::c_void;
 use std::sync::Arc;
 use std::time::Duration;
 
-use glam::{Mat3, Quat, Vec3};
 use openvrx_brand::look::Appearance;
 use openvrx_client::graphics::d3d11::Direct3D11;
 use openvrx_client::graphics::{GraphicsDevice, OpenSwapchain};
@@ -16,19 +17,22 @@ use openvrx_client::space::{Space, TrackingSpace};
 use openvrx_client::{ClientError, Overlay, RuntimeLink, Session};
 use openvrx_ipc::formats::RGBA8_SRGB;
 use openvrx_ipc::session::{AppApi, AppKind, OverlayAnchor, OverlayPurpose, OverlayState, SwapchainRequest};
-use openvrx_ipc::shared::{Placement, RoomOrigins};
+use openvrx_ipc::shared::RoomOrigins;
 use windows::core::Interface;
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
 
 use crate::easel::{Easel, Panel};
-use crate::geometry::{Ray, Surface};
+use crate::geometry::Surface;
 use crate::gpu::{Adapter, Canvas, Gpu, GpuError, Target};
 
 /// What is drawn over what; higher numbers are in front.
 pub mod order {
-    /// The desktop as a screen in the room, behind the dashboard.
+    /// The desktop as a screen in the room, behind the dashboard while that
+    /// was used last ...
     pub const SCREEN: u32 = 5;
+    /// ... and its buttons, its handle and its corner.
+    pub const STRIP: u32 = 6;
     /// The main panel.
     pub const PANEL: u32 = 10;
     /// The desktop and the pages of other programs on it.
@@ -41,6 +45,11 @@ pub mod order {
     pub const BAR: u32 = 30;
     /// Other programs' icons on the bar.
     pub const ICON: u32 = 35;
+    /// The desktop in front of the dashboard, after it was used itself and
+    /// always on a hand ...
+    pub const NEAR_SCREEN: u32 = 37;
+    /// ... and what belongs to it.
+    pub const NEAR_STRIP: u32 = 38;
     /// Menus.
     pub const POPOVER: u32 = 40;
     /// The keyboard.
@@ -53,13 +62,8 @@ pub mod order {
     pub const CURSOR: u32 = 100;
 }
 
-/// Pixels of the pictures of a beam and of the cursor.
-const BEAM: [u32; 2] = [8, 256];
-const CURSOR: u32 = 64;
-/// Width of a beam in metres.
-const BEAM_WIDTH: f32 = 0.005;
-/// A beam starts this far in front of the controller's tip.
-const BEAM_GAP: f32 = 0.02;
+/// Pixels of the corner's picture, each way.
+pub const CORNER: u32 = 96;
 
 /// Why the stage can't go on.
 #[derive(Debug, thiserror::Error)]
@@ -99,9 +103,20 @@ pub struct Sheet {
 impl Sheet {
     /// Make an overlay for pictures of this size.
     pub fn new(tools: &Tools, name: &str, size: [u32; 2], images: u32) -> Result<Self, Trouble> {
-        let overlay = tools.session.create_overlay(&format!("openvrx.dashboard.{name}"), "OpenVRX dashboard", OverlayPurpose::Dashboard)?;
         // Panels are never seen at less than a quarter of their size.
-        let request = SwapchainRequest { mip_count: 3, images, ..SwapchainRequest::new(size[0], size[1], 1, RGBA8_SRGB) };
+        Self::with_levels(tools, name, size, images, 3)
+    }
+
+    /// The same for a picture that may be seen at any size: a monitor has
+    /// many times the pixels that are left of it on a hand, and without
+    /// smaller copies its letters would shimmer with every movement.
+    pub fn for_any_size(tools: &Tools, name: &str, size: [u32; 2], images: u32) -> Result<Self, Trouble> {
+        Self::with_levels(tools, name, size, images, levels_for(size))
+    }
+
+    fn with_levels(tools: &Tools, name: &str, size: [u32; 2], images: u32, levels: u32) -> Result<Self, Trouble> {
+        let overlay = tools.session.create_overlay(&format!("openvrx.dashboard.{name}"), "OpenVRX dashboard", OverlayPurpose::Dashboard)?;
+        let request = SwapchainRequest { mip_count: levels, images, ..SwapchainRequest::new(size[0], size[1], 1, RGBA8_SRGB) };
         let images = tools.session.open_swapchain(&tools.device, request)?;
         let targets = images
             .images
@@ -127,6 +142,29 @@ impl Sheet {
     /// Show what is on the canvas.  While the compositor still holds every
     /// image, the picture stays [`Sheet::is_waiting`].
     pub fn publish(&mut self, tools: &Tools, canvas: &Canvas) -> Result<(), Trouble> {
+        self.hand_over(tools, |target| {
+            tools.gpu.publish(canvas, target);
+            Ok(())
+        })
+    }
+
+    /// Show a picture that was made for each size this has.
+    fn fill(&mut self, tools: &Tools, sizes: &laser::Sizes) -> Result<(), Trouble> {
+        self.hand_over(tools, |target| {
+            for (index, (level, bytes)) in target.levels().iter().zip(sizes).enumerate() {
+                debug_assert_eq!(bytes.len() as u32, level.width * level.height * 4);
+                // SAFETY: plain COM calls; there are four bytes for each pixel
+                // of the level.
+                unsafe {
+                    let texture = level.view.GetResource().map_err(|source| GpuError { what: "find a texture", source })?;
+                    tools.gpu.context.UpdateSubresource(&texture, index as u32, None, bytes.as_ptr().cast(), level.width * 4, 0);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn hand_over(&mut self, tools: &Tools, draw: impl FnOnce(&Target) -> Result<(), Trouble>) -> Result<(), Trouble> {
         let chain = &self.images.swapchain;
         let image = match chain.next_image(Duration::ZERO) {
             Ok(image) => image,
@@ -139,7 +177,7 @@ impl Sheet {
         let Some(target) = self.targets.get(image as usize) else {
             return Err(ClientError::Graphics(format!("there is no image {image}")).into());
         };
-        tools.gpu.publish(canvas, target);
+        draw(target)?;
         let drawn = tools.session.signal(&tools.device)?;
         self.overlay.set_image(chain, image, 0, drawn)?;
         (self.filled, self.waiting) = (true, false);
@@ -175,6 +213,13 @@ impl Sheet {
     }
 }
 
+/// How many smaller copies of a picture there are, itself included: down to
+/// about 200 pixels, which is what the smallest desktop on a hand fills.
+fn levels_for(size: [u32; 2]) -> u32 {
+    let longest = size[0].max(size[1]).max(1);
+    ((longest / 200).max(1).ilog2() + 2).min(longest.ilog2() + 1)
+}
+
 /// The appearance of an overlay that fills `surface` with the part `bounds`
 /// of a picture.
 pub fn lay_on(surface: &Surface, room: &RoomOrigins, size: [u32; 2], bounds: [f32; 4], opacity: f32, sort_order: u32) -> OverlayState {
@@ -201,56 +246,22 @@ pub fn hang_on(device: u32, surface: &Surface, size: [u32; 2], bounds: [f32; 4],
     OverlayState { anchor: OverlayAnchor::Device { index: device, transform: surface.placement.rows() }, ..state }
 }
 
-/// The appearance of a beam `length` metres long.  It hangs on the
-/// controller, so that it moves with the hand without any delay, and its flat
-/// side is turned towards the eye.
-pub fn beam(device: u32, controller: &Placement, ray: &Ray, length: f32, eye: Vec3, color: [f32; 4]) -> OverlayState {
-    let length = (length - BEAM_GAP).max(0.01);
-    let middle = ray.at(BEAM_GAP + length / 2.0);
-    let along = ray.direction;
-    let side = along.cross(eye - middle).try_normalize().unwrap_or_else(|| along.any_orthonormal_vector());
-    let turn = Quat::from_mat3(&Mat3::from_cols(side, along, side.cross(along)));
-    let placement = controller.inverse().then(&Placement::new(middle, turn.normalize()));
-    OverlayState {
-        visible: true,
-        anchor: OverlayAnchor::Device { index: device, transform: placement.rows() },
-        width_m: BEAM_WIDTH,
-        color,
-        texel_aspect: BEAM[1] as f32 * BEAM_WIDTH / (BEAM[0] as f32 * length),
-        sort_order: order::BEAM,
-        premultiplied: true,
-        ..OverlayState::default()
-    }
-}
-
-/// White, bright at the hand, and soft at the sides.
-fn beam_pixels() -> Vec<u8> {
-    let [width, height] = BEAM;
-    let mut pixels = Vec::with_capacity((width * height * 4) as usize);
-    for y in 0..height {
-        // The upper end is the far one.
-        let near = (y as f32 + 0.5) / height as f32;
-        for x in 0..width {
-            let off = ((x as f32 + 0.5) / width as f32 * 2.0 - 1.0).abs();
-            let alpha = (1.0 - off).powf(0.8) * (0.3 + 0.7 * near * near);
-            pixels.extend([(alpha * 255.0).round() as u8; 4]);
-        }
-    }
-    pixels
-}
-
-/// A white dot with a dark rim that can be seen on anything.
-fn cursor_pixels() -> Vec<u8> {
-    let middle = CURSOR as f32 / 2.0;
-    let edge = |distance: f32, radius: f32| (radius - distance + 0.5).clamp(0.0, 1.0);
-    let mut pixels = Vec::with_capacity((CURSOR * CURSOR * 4) as usize);
-    for y in 0..CURSOR {
-        for x in 0..CURSOR {
-            let distance = (x as f32 + 0.5 - middle).hypot(y as f32 + 0.5 - middle);
-            let light = edge(distance, middle * 0.62);
-            let alpha = light.max(edge(distance, middle - 2.0) * 0.7);
-            let light = (light * 255.0).round() as u8;
-            pixels.extend([light, light, light, (alpha * 255.0).round() as u8]);
+/// A light line around a lower right corner, with a dark one around it.
+pub fn corner_pixels() -> Vec<u8> {
+    let size = CORNER as f32;
+    // The distance from a line down the right side and along the bottom.
+    let (low, high, thick) = (size * 0.2, size * 0.72, size * 0.06);
+    let mut pixels = Vec::with_capacity((CORNER * CORNER * 4) as usize);
+    for y in 0..CORNER {
+        for x in 0..CORNER {
+            let at = glam::Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+            let upright = at.distance(glam::Vec2::new(high, at.y.clamp(low, high)));
+            let across = at.distance(glam::Vec2::new(at.x.clamp(low, high), high));
+            let from = upright.min(across);
+            let cover = |radius: f32| (radius - from + 0.5).clamp(0.0, 1.0);
+            let (light, all) = (cover(thick), cover(thick + size * 0.035) * 0.6);
+            let gray = (light * 255.0).round() as u8;
+            pixels.extend([gray, gray, gray, (light.max(all) * 255.0).round() as u8]);
         }
     }
     pixels
@@ -268,8 +279,10 @@ pub struct Stage {
     pub desktop: Option<(Sheet, Canvas)>,
     /// A beam for each hand.
     pub beams: [Sheet; 2],
-    /// Where the pointer is.
-    pub cursor: Sheet,
+    /// Where the pointer is, and where another one goes out.
+    pub cursors: [Sheet; 2],
+    /// The corner a screen in the room is pulled larger and smaller by.
+    pub corner: Sheet,
 }
 
 impl Stage {
@@ -291,16 +304,18 @@ impl Stage {
                 Ok((Sheet::new(&tools, &name, [width, height], 3)?, Canvas::new(&tools.gpu, width, height)?))
             })
             .collect::<Result<Vec<_>, Trouble>>()?;
-        let fixed = |name: &str, [width, height]: [u32; 2], pixels: &[u8]| {
-            let mut sheet = Sheet::new(&tools, name, [width, height], 1)?;
-            sheet.publish(&tools, &Canvas::with_pixels(&tools.gpu, width, height, pixels)?)?;
+        let light = |name: &str, size: [u32; 2], sizes: &laser::Sizes| {
+            let mut sheet = Sheet::with_levels(&tools, name, size, 1, sizes.len() as u32)?;
+            sheet.fill(&tools, sizes)?;
             Ok::<_, Trouble>(sheet)
         };
-        let light = beam_pixels();
-        let beams = [fixed("beam.1", BEAM, &light)?, fixed("beam.2", BEAM, &light)?];
-        let cursor = fixed("cursor", [CURSOR; 2], &cursor_pixels())?;
+        let (rays, spots) = (laser::rays(), laser::cursors());
+        let beams = [light("beam.1", laser::RAYS_SIZE, &rays)?, light("beam.2", laser::RAYS_SIZE, &rays)?];
+        let cursors = [light("cursor", laser::CURSORS_SIZE, &spots)?, light("cursor.2", laser::CURSORS_SIZE, &spots)?];
+        let mut corner = Sheet::new(&tools, "corner", [CORNER; 2], 1)?;
+        corner.publish(&tools, &Canvas::with_pixels(&tools.gpu, CORNER, CORNER, &corner_pixels())?)?;
         tools.session.set_running(true);
-        Ok(Self { easel, panels, desktop: None, beams, cursor, tools })
+        Ok(Self { easel, panels, desktop: None, beams, cursors, corner, tools })
     }
 
     /// The overlay and the canvas of a panel.
@@ -311,47 +326,33 @@ impl Stage {
 
     /// Show nothing at all.
     pub fn hide(&mut self) -> Result<(), Trouble> {
-        self.panels.iter_mut().try_for_each(|(sheet, _)| sheet.hide())?;
+        self.hide_panels()?;
         self.desktop.iter_mut().try_for_each(|(sheet, _)| sheet.hide())?;
-        self.beams.iter_mut().try_for_each(Sheet::hide)?;
-        self.cursor.hide()
+        self.beams.iter_mut().chain(&mut self.cursors).try_for_each(Sheet::hide)
+    }
+
+    /// Show nothing but the light of the hands, which goes out by itself, and
+    /// the desktop, which may stay in the room.
+    pub fn hide_panels(&mut self) -> Result<(), Trouble> {
+        self.panels.iter_mut().try_for_each(|(sheet, _)| sheet.hide())?;
+        self.corner.hide()
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use openvrx_ipc::shared::Placement;
+
     use super::*;
 
-    /// Corners of an overlay in the space of what it hangs on.
-    fn place(state: &OverlayState) -> (Placement, f32) {
-        let rows = match &state.anchor {
-            OverlayAnchor::Room { transform, .. } | OverlayAnchor::Device { transform, .. } => transform,
-        };
-        (Placement::from_rows(rows), state.width_m)
-    }
-
     #[test]
-    fn a_beam_goes_from_the_hand_to_what_it_points_at() {
-        let controller = Placement::new(Vec3::new(0.3, 1.0, -0.2), Quat::from_rotation_y(0.4) * Quat::from_rotation_x(-0.6));
-        let ray = Ray::along(&controller);
-        let eye = Vec3::new(0.0, 1.7, 0.1);
-        let state = beam(2, &controller, &ray, 1.5, eye, [1.0; 4]);
-        let (local, width) = place(&state);
-        let height = width * state.aspect(BEAM).unwrap();
-        let world = controller.then(&local);
-        let end = |sign: f32| world.translation() + world.rotation() * Vec3::Y * height / 2.0 * sign;
-        assert!(end(-1.0).abs_diff_eq(ray.at(BEAM_GAP), 1e-4), "{}", end(-1.0));
-        assert!(end(1.0).abs_diff_eq(ray.at(1.5), 1e-4), "{}", end(1.0));
-        // The eye sees its front.
-        assert!((world.rotation() * Vec3::Z).dot(eye - world.translation()) > 0.0);
-        assert!((world.rotation() * Vec3::X).dot(eye - world.translation()).abs() < 1e-4);
-    }
-
-    #[test]
-    fn a_beam_that_points_at_the_eye_still_has_numbers() {
-        let controller = Placement::new(Vec3::new(0.0, 1.7, -1.0), Quat::from_rotation_y(std::f32::consts::PI));
-        let state = beam(1, &controller, &Ray::along(&controller), 0.0, Vec3::new(0.0, 1.7, 0.0), [1.0; 4]);
-        assert!(place(&state).0.is_finite() && state.texel_aspect.is_finite());
+    fn a_large_monitor_has_copies_small_enough_for_a_hand() {
+        for size in [[3840, 2160], [2560, 1440], [1920, 1080], [1080, 1920], [640, 360]] {
+            let levels = levels_for(size);
+            let (smallest, longest) = (size[0].max(size[1]) >> (levels - 1), size[0].max(size[1]).ilog2() + 1);
+            assert!(smallest <= 200 && levels <= longest, "{size:?}: {levels} levels down to {smallest}");
+        }
+        assert_eq!(levels_for([1, 1]), 1, "there is nothing smaller");
     }
 
     #[test]

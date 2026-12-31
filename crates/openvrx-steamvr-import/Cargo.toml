@@ -1,0 +1,23 @@
+[package]
+name = "openvrx-steamvr-import"
+description = "Reads the boundary and the controller bindings that SteamVR has on this PC, so that OpenVRX can take them over."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+name = "openvrx_steamvr_import"
+
+[dependencies]
+openvrx-input.workspace = true
+openvrx-room-setup.workspace = true
+glam.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell"] }

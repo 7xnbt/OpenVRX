@@ -1,5 +1,5 @@
 //! What trackers are worn for, and the dead zone of thumbsticks.
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "linux"))]
 
 mod common;
 

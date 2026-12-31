@@ -1,10 +1,12 @@
 //! All of this happens in files of the tests, the registry included; nothing
 //! here reaches the PC's own defaults.
 
+#[cfg(windows)]
 use std::ffi::OsStr;
 
 use super::*;
 use crate::testing::TempFolder;
+#[cfg(windows)]
 use crate::win::registry::{private_registry, RegistryValue};
 
 /// The layout that SteamVR writes.
@@ -14,20 +16,23 @@ const STEAMVR: &str = "{\r\n\t\"config\" : \r\n\t[\r\n\t\t\"C:\\\\Steam\\\\confi
 \r\n\t\"runtime\" : \r\n\t[\r\n\t\t\"C:\\\\Steam\\\\SteamVR\",\
 \r\n\t\t\"c:\\\\steam\\\\SteamVR\"\r\n\t],\r\n\t\"version\" : 1\r\n}";
 
-struct Pc {
+pub(super) struct Pc {
     // In this order: the registry's file has to be closed before its folder
     // can be removed.
-    defaults: Defaults,
-    files: RuntimeFiles,
-    folder: TempFolder,
+    pub defaults: Defaults,
+    pub files: RuntimeFiles,
+    pub folder: TempFolder,
 }
 
 impl Pc {
-    fn new(name: &str) -> Self {
+    pub fn new(name: &str) -> Self {
         let folder = TempFolder::new(name);
         let defaults = Defaults {
-            path_file: folder.path().join(r"openvr\openvrpaths.vrpath"),
+            path_file: folder.at(r"openvr\openvrpaths.vrpath"),
+            #[cfg(windows)]
             machine: private_registry(&folder.path().join("registry.dat")).unwrap(),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            machine: openxr::Place { user: folder.at("home/openxr/1"), system: vec![folder.at("etc/openxr/1")] },
             data: folder.path().join("data"),
         };
         let files = files(&folder, "program");
@@ -42,23 +47,30 @@ impl Pc {
         std::fs::read_to_string(&self.defaults.path_file).unwrap()
     }
 
+    #[cfg(windows)]
     fn set_openxr(&self, value: &RegistryValue) {
         self.defaults.machine.write(openxr::KEY, openxr::VALUE, value).unwrap();
     }
 
+    #[cfg(windows)]
     fn openxr(&self) -> Option<RegistryValue> {
         self.defaults.machine.read(openxr::KEY, openxr::VALUE).unwrap()
     }
 
-    fn nothing_is_saved(&self) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn openxr(&self) -> Option<PathBuf> {
+        std::fs::read_link(self.defaults.machine.user.join("active_runtime.json")).ok()
+    }
+
+    pub fn nothing_is_saved(&self) -> bool {
         !self.defaults.data.join(FILE).exists()
     }
 }
 
 /// An installation of OpenVRX.
-fn files(folder: &TempFolder, name: &str) -> RuntimeFiles {
+pub(super) fn files(folder: &TempFolder, name: &str) -> RuntimeFiles {
     folder.write(&format!(r"{name}\openvr\bin\version.txt"), "1");
-    folder.write(&format!(r"{name}\openvr\bin\vrclient_x64.dll"), "");
+    folder.write(&format!(r"{name}\openvr\bin\{}", if cfg!(windows) { "vrclient_x64.dll" } else { r"linux64\vrclient.so" }), "");
     RuntimeFiles {
         openxr_manifest: folder.write(&format!(r"{name}\openxr.json"), "{}"),
         openvr_folder: folder.path().join(name).join("openvr"),
@@ -196,7 +208,7 @@ fn a_file_that_cannot_be_understood_is_never_touched() {
 fn an_incomplete_runtime_never_becomes_the_default() {
     let pc = Pc::new("defaults-incomplete");
     pc.set_paths(STEAMVR);
-    std::fs::remove_file(pc.files.openvr_folder.join(r"bin\version.txt")).unwrap();
+    std::fs::remove_file(pc.files.openvr_folder.join("bin").join("version.txt")).unwrap();
     let error = pc.defaults.make(DefaultOf::OpenVr, &pc.files).unwrap_err();
     assert!(error.to_string().contains("version.txt"), "{error}");
     std::fs::remove_file(&pc.files.openxr_manifest).unwrap();
@@ -205,6 +217,7 @@ fn an_incomplete_runtime_never_becomes_the_default() {
     assert!(pc.nothing_is_saved());
 }
 
+#[cfg(windows)]
 #[test]
 fn openxr_gets_its_value_back_with_its_type() {
     let pc = Pc::new("defaults-openxr");
@@ -233,6 +246,7 @@ fn openxr_without_a_default_has_none_afterwards() {
     assert_eq!(pc.defaults.present(), DefaultRuntimes::default());
 }
 
+#[cfg(windows)]
 #[test]
 fn another_openxr_runtime_that_took_over_stays() {
     let pc = Pc::new("defaults-openxr-others");
@@ -258,6 +272,7 @@ fn the_two_defaults_are_independent() {
     assert!(pc.nothing_is_saved());
 }
 
+#[cfg(windows)]
 #[test]
 fn without_the_rights_the_caller_learns_that_it_needs_them() {
     let mut pc = Pc::new("defaults-rights");
@@ -269,6 +284,7 @@ fn without_the_rights_the_caller_learns_that_it_needs_them() {
     assert!(pc.nothing_is_saved(), "there is nothing to take back");
 }
 
+#[cfg(windows)]
 #[test]
 fn the_defaults_of_this_pc_can_be_read() {
     // Whatever they are, or if there are none: reading works without rights.

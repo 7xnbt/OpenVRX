@@ -1,5 +1,5 @@
 //! What happens after a driver took the whole process down.
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "linux"))]
 
 mod common;
 
@@ -57,7 +57,8 @@ fn who_was_starting_is_to_blame_or_else_whoever_had_just_started() {
     let place = Place::new("who_was_starting_is_to_blame_or_else_whoever_had_just_started");
     let running = place.path().join("data/running");
     std::fs::create_dir_all(&running).unwrap();
-    // The numbers of processes are multiples of 4, so these are none.
+    // The numbers of processes are multiples of 4 on Windows, so these are
+    // none; on Linux they are never the ones that started then.
     for (driver, stage, process) in [("a", "trial", 1), ("b", "trial", 1), ("c", "stop", 1), ("d", "trial", 2), ("e", "start", 2)] {
         place.install_without_library(driver, "");
         let note = format!("{{ \"driver\": \"{driver}\", \"stage\": \"{stage}\", \"process\": {process}, \"process_start\": 1 }}");

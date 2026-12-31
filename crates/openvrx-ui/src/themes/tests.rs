@@ -35,7 +35,7 @@ fn local(name: &str) -> PathBuf {
 }
 
 fn prefs() -> Prefs {
-    let mut prefs = Prefs { surfaces: Surfaces { menus: true, ..Surfaces::default() }, ..Prefs::default() };
+    let mut prefs = Prefs { surfaces: Surfaces { menus: false, ..Surfaces::default() }, ..Prefs::default() };
     prefs.look.accent = Some(Rgb(200, 30, 60));
     prefs.look.corners = Corners::Round;
     prefs.look.font = FontChoice::Family("Verdana".into());
@@ -108,6 +108,20 @@ fn parts_that_are_missing_change_nothing() {
 }
 
 #[test]
+fn themes_exported_by_earlier_versions_leave_the_menus_with_the_window() {
+    let old = "openvrx_theme = 1\nname = \"Mine\"\n[skin]\ncorner_radius = 5.0\n[surfaces]\nmenus = false\nnotifications = false\nsidebar = true\n";
+    let (theme, problems) = Theme::parse(old).unwrap();
+    assert_eq!((&theme.surfaces, problems), (&Some(Surfaces { menus: true, notifications: false, sidebar: true }), vec![]));
+    let mut mine = Prefs::default();
+    theme.apply(&mut mine);
+    assert!(mine.surfaces.menus && theme.is_used(&mine));
+    // One saved with menus of their own brings them.
+    let own = Theme::parse(&Theme::of(&prefs(), "Own").text().unwrap()).unwrap().0;
+    own.apply(&mut mine);
+    assert!(!mine.surfaces.menus);
+}
+
+#[test]
 fn style_files_of_earlier_versions_change_the_status_window_only() {
     // As the first version wrote it, with one size changed by the user.
     let old = "openvrx_skin = 1\nname = \"Mine\"\n[skin]\ncorner_radius = 16.0\n\
@@ -160,7 +174,9 @@ fn other_files_are_refused() {
 
 #[test]
 fn files_on_the_network_are_not_opened_for_a_theme() {
-    for path in ["\\\\server\\share\\a.jpg", "//server/share/a.jpg", "\\\\?\\UNC\\server\\share\\a.jpg", "\\\\.\\pipe\\a", "a.jpg", "..\\a.jpg"] {
+    // To Linux, two slashes at the beginning are one.
+    let share = if cfg!(windows) { "//server/share/a.jpg" } else { "smb://server/share/a.jpg" };
+    for path in ["\\\\server\\share\\a.jpg", share, "\\\\?\\UNC\\server\\share\\a.jpg", "\\\\.\\pipe\\a", "a.jpg", "..\\a.jpg"] {
         let mut prefs = prefs();
         prefs.skin.background.image = Some(path.into());
         prefs.environment.panorama = Some(path.into());
@@ -327,7 +343,7 @@ fn a_theme_carries_the_icons_of_buttons_and_pages() {
     let (read, problems) = Theme::parse(&text).unwrap();
     assert_eq!(read.look.unwrap().icons.get(IconPlace::DashPower), Some(&OwnIcon { scale: 1.0, ..icon("power.png") }));
     assert!(problems.len() == 1 && problems[0].starts_with("look.icons.dash_power.scale"), "{problems:?}");
-    prefs.look.icons.set(IconPlace::DashPower, OwnIcon { picture: Some("//server/share/a.png".into()), ..icon("") });
+    prefs.look.icons.set(IconPlace::DashPower, OwnIcon { picture: Some("\\\\server\\share\\a.png".into()), ..icon("") });
     let (read, problems) = Theme::parse(&Theme::of(&prefs, "Trap").text().unwrap()).unwrap();
     assert_eq!((read.files(), problems.len()), (Vec::<&Path>::new(), 1), "{problems:?}");
     assert_eq!(read.look.unwrap().icons.get(IconPlace::DashPower), Some(&OwnIcon { scale: 1.25, ..OwnIcon::default() }));

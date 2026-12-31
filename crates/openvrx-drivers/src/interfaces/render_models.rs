@@ -67,7 +67,11 @@ fn names(call: &Call) -> Vec<String> {
 /// The address of a file, as a browser wants it.
 fn file_url(path: &Path) -> String {
     let mut url = String::from("file:///");
-    for byte in path.to_string_lossy().replace('\\', "/").bytes() {
+    let path = path.to_string_lossy();
+    // On Linux the path brings its first slash itself, and a backslash is a
+    // letter like any other.
+    let path = if cfg!(windows) { path.replace('\\', "/") } else { path.trim_start_matches('/').to_owned() };
+    for byte in path.bytes() {
         match byte {
             b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'/' | b':' | b'.' | b'-' | b'_' | b'~' => url.push(char::from(byte)),
             other => url.push_str(&format!("%{other:02X}")),
@@ -279,7 +283,10 @@ mod tests {
         let found = original_path(&install, "vr_controller_vive_1_5").expect("found");
         assert!(found.ends_with("vr_controller_vive_1_5.obj"), "{found}");
         assert_eq!(original_path(&install, "nothing_here"), None);
+        #[cfg(windows)]
         assert!(file_url(Path::new(r"C:\a b\c.png")).starts_with("file:///C:/a%20b/c.png"));
+        #[cfg(not(windows))]
+        assert_eq!(file_url(Path::new("/a b/c.png")), "file:///a%20b/c.png");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

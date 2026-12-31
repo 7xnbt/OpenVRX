@@ -231,6 +231,7 @@ fn script(look: &Look) -> Vec<Step> {
         (Page::Apps, "17-settings-apps"),
         (Page::Personalize, "18-settings-personalize"),
         (Page::Developer, "19-settings-developer"),
+        (Page::SteamVr, "19a-settings-steamvr"),
         (Page::Startup, "20-settings-startup"),
         (Page::About, "21-settings-about"),
     ];

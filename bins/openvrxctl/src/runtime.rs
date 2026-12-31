@@ -165,7 +165,7 @@ async fn hardware(client: &Client) -> Done {
         return Err("the runtime answered something else".into());
     };
     if report.items.is_empty() {
-        println!("no VR hardware is plugged in");
+        println!("{}", if cfg!(target_os = "macos") { "VR hardware can't be looked for on macOS" } else { "no VR hardware is plugged in" });
     }
     for item in &report.items {
         println!("{} ({:?})", item.name, item.kind);
@@ -174,7 +174,7 @@ async fn hardware(client: &Client) -> Done {
             PanelState::NotNeeded => None,
             PanelState::Missing => Some("not connected".to_owned()),
             PanelState::Desktop { monitor, refresh_hz, .. } => Some(format!("an ordinary monitor, {monitor} at {refresh_hz:.0} Hz")),
-            PanelState::Reserved { .. } => Some("kept off the desktop by Windows".to_owned()),
+            PanelState::Reserved { .. } => Some(if cfg!(windows) { "kept off the desktop by Windows" } else { "kept off the desktop" }.to_owned()),
             PanelState::DirectMode { vendor } => Some(format!("in {vendor}'s direct mode")),
         };
         if let Some(panel) = panel {

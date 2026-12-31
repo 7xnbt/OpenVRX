@@ -11,6 +11,9 @@ pub struct RoomStatus {
     /// Where it is being set up at the moment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set_up_by: Option<SetupPlace>,
+    /// The user has left a setup in the headset and can still go on with it.
+    #[serde(default)]
+    pub left: bool,
     /// The tracking space the room belongs to, once that is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space: Option<String>,

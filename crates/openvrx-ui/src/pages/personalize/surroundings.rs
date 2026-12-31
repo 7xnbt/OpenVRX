@@ -7,13 +7,12 @@ use openvrx_brand::theme::{font, palette, Tone};
 use openvrx_brand::widgets::{self, Btn};
 use openvrx_brand::{icons, metrics, motion};
 
-use super::backgrounds;
 use super::editors::{self, Pick};
-use super::PageCtx;
+use super::{backgrounds, dome, PageCtx};
 use crate::app::{AppAction, WindowKind};
 use crate::prefs::{EnvironmentPrefs, Prefs};
 use crate::render::{Renderer, Scene, SceneColors};
-use crate::windows::vrview::{area, objects, reflections, Orbit};
+use crate::windows::vrview::{area, objects, origin, reflections, Orbit};
 
 /// Height of the picture.
 const HEIGHT: f32 = 220.0;
@@ -49,13 +48,16 @@ pub fn preview(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
         let orbit = &mut ctx.state.personalize.surroundings.orbit;
         orbit.turn(response.drag_delta());
         let env = ctx.prefs.environment.clone();
+        let origin = origin(ctx.model);
+        let (view, eye) = orbit.in_room(origin);
         let scene = Scene {
-            view: orbit.view(),
+            view,
             proj: Mat4::perspective_rh_gl(50f32.to_radians(), rect.width() / rect.height(), 0.03, 400.0),
-            eye: orbit.eye(),
+            eye,
             time: if motion::reduce_motion() { 0.0 } else { ctx.now as f32 },
             colors: SceneColors::of(&env, &ctx.prefs.look.swatches),
             area: area(ctx.model),
+            origin,
             objects: objects(ctx.model, None),
             reflections: reflections(ctx.model),
             env,
@@ -78,9 +80,9 @@ pub fn preview(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
 // Scene
 
 pub fn reset_scene(prefs: &mut Prefs) {
-    let EnvironmentPrefs { enabled, brightness, panorama, steamvr_background, .. } = EnvironmentPrefs::default();
+    let EnvironmentPrefs { enabled, brightness, panorama, background, dome, .. } = EnvironmentPrefs::default();
     let now = prefs.environment.clone();
-    prefs.environment = EnvironmentPrefs { enabled, brightness, panorama, steamvr_background, ..now };
+    prefs.environment = EnvironmentPrefs { enabled, brightness, panorama, background, dome, ..now };
 }
 
 pub fn show_scene(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
@@ -94,19 +96,23 @@ pub fn show_scene(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     }
     ui.label(RichText::new("Background").font(font::regular(14.0)).color(palette().text_strong));
     ui.label(
-        RichText::new("One of SteamVR's, or a picture of yours all around you.").font(font::regular(12.5)).color(palette().text_dim),
+        RichText::new("A place all around you, a picture of yours, or plain colors.").font(font::regular(12.5)).color(palette().text_dim),
     );
-    if let Some(name) = backgrounds::tiles(ui, env.panorama.is_none().then_some(env.steamvr_background.as_str())) {
-        (env.panorama, env.steamvr_background) = (None, name);
+    if let Some(name) = backgrounds::tiles(ui, env.panorama.is_none().then_some(env.background.as_str())) {
+        (env.panorama, env.background) = (None, name);
     }
     if let Some(path) = env.panorama.clone() {
-        if editors::chosen_file(ui, &path, "Show SteamVR's background again") {
+        if editors::chosen_file(ui, &path, "Show the background again") {
             env.panorama = None;
         }
     }
     let p = palette();
     ui.label(RichText::new("Pictures twice as wide as high fit without distortion.").font(font::regular(12.5)).color(p.text_dim));
     editors::pick_button(ui, ctx, "Choose a picture of yours…", icons::PANORAMA, Pick::Panorama);
+    if ctx.prefs.environment.picture().is_some() {
+        let in_headset = ctx.prefs.headset_environment.follow && dome::lacks_floor(ctx.model);
+        dome::show(ui, &mut ctx.prefs.environment.dome, in_headset);
+    }
 }
 
 // ---------------------------------------------------------------------------

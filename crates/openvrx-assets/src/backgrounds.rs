@@ -1,128 +1,84 @@
-//! SteamVR's backgrounds: the pictures all around the user that SteamVR
-//! shows while no application draws a world, in `resources/backgrounds` of
-//! the user's SteamVR.
+//! The backgrounds: pictures of a place all around the user, shown while no
+//! application draws a world.
 //!
-//! As with icons and models, nothing is copied: the files are read where
-//! SteamVR keeps them.  Without SteamVR there are none, and plain colours
-//! are all around instead.
+//! They are OpenVRX's own, made by the scripts in `assets/surroundings/make`,
+//! and part of the program, so they are there on every PC, with or without
+//! SteamVR.  Instead of them the user can choose a picture of their own.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
 
-/// How long where SteamVR is stays known: pictures are asked for at every
-/// frame, and SteamVR may be installed or moved while OpenVRX runs.
-const KNOWN_FOR: Duration = Duration::from_secs(10);
+use crate::{AssetError, Rgba};
 
-/// The background SteamVR shows when its `background` setting is empty,
-/// which it is unless the user chose another.
-pub const DEFAULT_BACKGROUND: &str = "aurorasky.png";
-
-/// One of SteamVR's backgrounds.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One of OpenVRX's backgrounds.
+#[derive(Debug, PartialEq, Eq)]
 pub struct Background {
-    /// Its file name, such as `aurorasky.png`: what the settings keep.
-    pub name: String,
-    /// A name to show, such as "Aurora sky".
-    pub title: String,
-    /// The picture, twice as wide as high.
-    pub picture: PathBuf,
-    /// SteamVR's small picture of it, if there is one.
-    pub thumbnail: Option<PathBuf>,
+    /// Its name, such as `aurora`: what the settings keep
+    /// (`openvrx_config::headset::BACKGROUNDS`).
+    pub name: &'static str,
+    /// A name to show, such as "Aurora".
+    pub title: &'static str,
+    /// The picture, twice as wide as high: a JPEG file.
+    pub picture: &'static [u8],
+    /// A small picture of what is ahead in it, 4:3: a JPEG file.
+    pub thumbnail: &'static [u8],
 }
 
-/// The SteamVR folder, as programs find it: through `openvrpaths.vrpath`
-/// (whose first runtime may be OpenVRX's own while it acts as SteamVR, which
-/// isn't SteamVR), then where Steam puts it.
-pub fn steamvr_folder() -> Option<PathBuf> {
-    static KNOWN: Mutex<Option<(Instant, Option<PathBuf>)>> = Mutex::new(None);
-    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
-    match &*known {
-        Some((when, folder)) if when.elapsed() < KNOWN_FOR => folder.clone(),
-        _ => {
-            let folder = crate::steamvr::steamvr_runtime_folder(None);
-            *known = Some((Instant::now(), folder.clone()));
-            folder
+/// The background `name` with its files.
+macro_rules! background {
+    ($name:literal, $title:literal) => {
+        Background {
+            name: $name,
+            title: $title,
+            picture: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/surroundings/", $name, ".jpg")),
+            thumbnail: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/surroundings/", $name, "_small.jpg")),
         }
-    }
-}
-
-/// The folder with SteamVR's backgrounds.
-pub fn folder() -> Option<PathBuf> {
-    steamvr_folder().map(|steamvr| steamvr.join("resources").join("backgrounds")).filter(|folder| folder.is_dir())
-}
-
-/// Every background of this SteamVR, SteamVR's default first, then by name.
-pub fn steamvr_backgrounds() -> Vec<Background> {
-    folder().map(|folder| backgrounds_in(&folder)).unwrap_or_default()
-}
-
-/// The picture of the background `name`, or SteamVR's default one when it
-/// has none of that name (any more).  No name is no background.
-pub fn steamvr_background(name: &str) -> Option<PathBuf> {
-    background_in(&folder()?, name)
-}
-
-fn background_in(folder: &Path, name: &str) -> Option<PathBuf> {
-    let name = Path::new(name.trim()).file_name()?;
-    [folder.join(name), folder.join(DEFAULT_BACKGROUND)].into_iter().find(|picture| picture.is_file())
-}
-
-/// Which of `found` is shown for the setting `name`, as
-/// [`steamvr_background`] decides it.
-pub fn shown(found: &[Background], name: &str) -> Option<usize> {
-    let is = |wanted: &str| found.iter().position(|b| b.name.eq_ignore_ascii_case(wanted));
-    is(name.trim()).or_else(|| is(DEFAULT_BACKGROUND)).filter(|_| !name.trim().is_empty())
-}
-
-/// The backgrounds in a folder laid out like SteamVR's.  Small pictures
-/// (`*_thumbnail`) and the gradients of the sky dome (`skybox_*`) aren't
-/// backgrounds of their own.
-pub fn backgrounds_in(folder: &Path) -> Vec<Background> {
-    let Ok(entries) = std::fs::read_dir(folder) else { return Vec::new() };
-    let mut found: Vec<Background> = entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.is_file())
-        .filter_map(|path| {
-            let extension = path.extension()?.to_str()?.to_ascii_lowercase();
-            if !matches!(extension.as_str(), "png" | "jpg" | "jpeg") {
-                return None;
-            }
-            let stem = path.file_stem()?.to_str()?.to_owned();
-            let lower = stem.to_ascii_lowercase();
-            if lower.ends_with("_thumbnail") || lower.starts_with("skybox_") {
-                return None;
-            }
-            let thumbnail = folder.join(format!("{stem}_thumbnail.{extension}"));
-            Some(Background {
-                name: path.file_name()?.to_str()?.to_owned(),
-                title: title_of(&stem),
-                thumbnail: thumbnail.is_file().then_some(thumbnail),
-                picture: path,
-            })
-        })
-        .collect();
-    found.sort_by_key(|background| (!background.name.eq_ignore_ascii_case(DEFAULT_BACKGROUND), background.name.to_ascii_lowercase()));
-    found
-}
-
-/// "night_mountains" → "Night mountains"; SteamVR's own run-together names
-/// get their words back.
-fn title_of(stem: &str) -> String {
-    let known = match stem.to_ascii_lowercase().as_str() {
-        "aurorasky" => Some("Aurora sky"),
-        "transition_background" => Some("Transition"),
-        _ => None,
     };
-    if let Some(known) = known {
-        return known.to_owned();
+}
+
+/// Every background, the default first.
+pub static BACKGROUNDS: [Background; 6] = [
+    background!("aurora", "Aurora"),
+    background!("mountain_night", "Mountain night"),
+    background!("quiet_horizon", "Quiet horizon"),
+    background!("blue_hour", "Blue hour"),
+    background!("dunes", "Dunes at dusk"),
+    background!("morning_mist", "Morning mist"),
+];
+
+impl Background {
+    /// The background `name`, if it is one of these.
+    pub fn named(name: &str) -> Option<&'static Background> {
+        BACKGROUNDS.iter().find(|background| background.name == name)
     }
-    let words = stem.replace(['_', '-'], " ");
-    let mut letters = words.trim().chars();
-    match letters.next() {
-        Some(first) => first.to_uppercase().chain(letters).collect(),
-        None => stem.to_owned(),
+}
+
+/// A picture that can be all around the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Picture {
+    /// A file of the user's.
+    Own(PathBuf),
+    /// One of [`BACKGROUNDS`].
+    Included(&'static Background),
+}
+
+impl From<PathBuf> for Picture {
+    fn from(path: PathBuf) -> Self {
+        Picture::Own(path)
+    }
+}
+
+impl Picture {
+    /// The background `name`, if it is one of OpenVRX's.
+    pub fn included(name: &str) -> Option<Picture> {
+        Background::named(name).map(Picture::Included)
+    }
+
+    /// Read and decode it, which takes a moment: not for a thread that draws.
+    pub fn load(&self) -> Result<Rgba, AssetError> {
+        match self {
+            Picture::Own(path) => Rgba::load(path),
+            Picture::Included(background) => Rgba::decode(background.picture, Path::new(background.name)),
+        }
     }
 }
 
@@ -130,34 +86,98 @@ fn title_of(stem: &str) -> String {
 mod tests {
     use super::*;
 
+    /// Light of a pixel, 0 to 255.
+    fn at(image: &Rgba, x: u32, y: u32) -> [i32; 3] {
+        let i = (y as usize * image.width as usize + x as usize) * 4;
+        [0, 1, 2].map(|c| i32::from(image.pixels[i + c]))
+    }
+
     #[test]
-    fn the_backgrounds_are_the_big_pictures_with_the_default_first() {
-        let folder = std::env::temp_dir().join(format!("openvrx-backgrounds-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        std::fs::create_dir_all(&folder).unwrap();
-        for name in [
-            "night_mountains.png",
-            "night_mountains_thumbnail.png",
-            "aurorasky.png",
-            "aurorasky_thumbnail.png",
-            "skybox_dome.png",
-            "readme.txt",
-            "beach.JPG",
-        ] {
-            std::fs::write(folder.join(name), b"").unwrap();
+    fn every_background_is_a_whole_calm_panorama_without_a_seam() {
+        for background in &BACKGROUNDS {
+            let image = Picture::Included(background).load().unwrap();
+            assert_eq!((image.width, image.height), (6144, 3072), "{}", background.name);
+            // The left and the right edge meet behind the user: they differ no
+            // more than two columns beside them, where blocks of the JPEG meet
+            // as well.
+            let differ = |a: u32, b: u32| {
+                (0..image.height).map(|y| std::iter::zip(at(&image, a, y), at(&image, b, y)).map(|(a, b)| (a - b).abs()).sum::<i32>()).sum::<i32>()
+            };
+            let (seam, inside) = (differ(image.width - 1, 0), differ(15, 16).max(differ(image.width - 17, image.width - 16)));
+            assert!(seam * 2 < inside * 3, "{}: {seam} at the seam, {inside} elsewhere", background.name);
+            // Straight up and down everything is one place, but for the grain.
+            for row in [0, image.height - 1] {
+                let columns = (0..image.width).step_by(16).map(|x| at(&image, x, row)[1]);
+                let (low, high) = (columns.clone().min().unwrap(), columns.max().unwrap());
+                assert!(high - low < 16, "{}: from {low} to {high} in row {row}", background.name);
+            }
+            // Nor does light that differs from side to side run together in a
+            // point there: around it, every direction is about as light.
+            for (degrees, most) in [(2, 2), (5, 4)] {
+                let row = image.height * degrees / 180;
+                let sector = |sector: u32| {
+                    let points = (row - 8..row + 8).flat_map(|y| (0..image.width / 24).map(move |x| (x, y)));
+                    let mut light: Vec<i32> = points.map(|(x, y)| at(&image, sector * image.width / 24 + x, y)[1]).collect();
+                    // The middle one: a star doesn't count.
+                    light.sort_unstable();
+                    light[light.len() / 2]
+                };
+                let (low, high) = ((0..24).map(sector).min().unwrap(), (0..24).map(sector).max().unwrap());
+                assert!(high - low <= most, "{}: from {low} to {high} around the top, {degrees} degrees from it", background.name);
+            }
+            // Dark enough for the dashboard, and nowhere empty.
+            let mean = |rows: std::ops::Range<u32>| {
+                let points: Vec<i32> = rows.step_by(16).flat_map(|y| (0..image.width).step_by(16).map(move |x| (x, y))).map(|(x, y)| at(&image, x, y)[1]).collect();
+                points.iter().sum::<i32>() / points.len() as i32
+            };
+            let (sky, ground) = (mean(0..image.height / 2), mean(image.height / 2..image.height));
+            assert!((5..110).contains(&sky) && (5..80).contains(&ground), "{}: sky {sky}, ground {ground}", background.name);
+            // The ground close to the user is plain, and not black: when the
+            // picture has a size it lies on the floor, and whatever stood there
+            // would be smeared over it.  These are blocks of 64 points, about a
+            // degree wide, from 45 degrees down.
+            let mut above: Vec<i32> = Vec::new();
+            for y in (image.height * 3 / 4..image.height).step_by(16) {
+                let block = |x: u32| (0..64).map(|i| at(&image, (x + i % 8 * 2) % image.width, y + i / 8 * 2)[1]).sum::<i32>();
+                let row: Vec<i32> = (0..=image.width).step_by(16).map(block).collect();
+                let beside = row.windows(2).map(|pair| (pair[0] - pair[1]).abs()).max().unwrap();
+                let below = std::iter::zip(&row, &above).map(|(a, b)| (a - b).abs()).max().unwrap_or(0);
+                let darkest = *row.iter().min().unwrap();
+                assert!(beside.max(below) < 2 * 64 && darkest > 20 * 64, "{}: {beside} beside, {below} below, {darkest} in row {y}", background.name);
+                above = row;
+            }
         }
-        let found = backgrounds_in(&folder);
-        let names: Vec<_> = found.iter().map(|b| (b.name.as_str(), b.title.as_str(), b.thumbnail.is_some())).collect();
-        assert_eq!(
-            names,
-            [("aurorasky.png", "Aurora sky", true), ("beach.JPG", "Beach", false), ("night_mountains.png", "Night mountains", true)]
-        );
-        // What is shown is what the choice says, also for a name that is
-        // gone.
-        for (name, shown_name) in [("beach.JPG", Some("beach.JPG")), ("gone.png", Some("aurorasky.png")), ("", None)] {
-            assert_eq!(background_in(&folder, name), shown_name.map(|name| folder.join(name)), "{name:?}");
-            assert_eq!(shown(&found, name).map(|i| found[i].name.as_str()), shown_name, "{name:?}");
+    }
+
+    #[test]
+    fn small_pictures_are_small_and_everything_fits_into_the_program() {
+        for background in &BACKGROUNDS {
+            let small = Rgba::decode(background.thumbnail, Path::new("small.jpg")).unwrap();
+            assert_eq!((small.width, small.height), (448, 336), "{}", background.name);
+            assert!(background.picture.len() <= 1_800_000, "{} has {} bytes", background.name, background.picture.len());
         }
-        std::fs::remove_dir_all(&folder).unwrap();
+        let all: usize = BACKGROUNDS.iter().map(|b| b.picture.len() + b.thumbnail.len()).sum();
+        assert!(all < 10_000_000, "{all} bytes");
+    }
+
+    #[test]
+    fn a_background_is_found_by_its_name_only() {
+        assert_eq!(Picture::included("aurora"), Some(Picture::Included(&BACKGROUNDS[0])));
+        assert_eq!((Picture::included(""), Picture::included("aurorasky.png")), (None, None));
+        assert!(Picture::from(PathBuf::from("no such picture.jpg")).load().is_err());
+    }
+
+    /// How long a background takes until it can be given to the graphics card:
+    /// `cargo test -p openvrx-assets --release -- --ignored --nocapture`.
+    /// `OVX_PANORAMA` may name a picture to compare them with.
+    #[test]
+    #[ignore = "a measurement"]
+    fn how_long_they_take() {
+        let own = std::env::var_os("OVX_PANORAMA").map(|path| ("yours", Picture::Own(path.into())));
+        for (name, picture) in BACKGROUNDS.iter().map(|b| (b.name, Picture::Included(b))).chain(own) {
+            let begun = std::time::Instant::now();
+            let image = picture.load().unwrap();
+            println!("{name}: {:?} for {} x {}", begun.elapsed(), image.width, image.height);
+        }
     }
 }

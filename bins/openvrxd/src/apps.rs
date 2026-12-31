@@ -1,5 +1,6 @@
 //! The VR applications on this PC, for everybody who asks the runtime.
 
+mod started;
 mod switching;
 
 use std::sync::{Arc, Mutex, OnceLock};
@@ -16,12 +17,11 @@ use tokio::sync::broadcast;
 
 use crate::client_files;
 use crate::daemon::Daemon;
+use started::Started;
 
 /// How old the list may be when somebody looks at it, before the PC is
 /// searched again.
 const FRESH: Duration = Duration::from_secs(60);
-/// How long an application is watched after it was started.
-const WATCHED: Duration = Duration::from_secs(60);
 /// How long Steam may take to start one again after it has ended.
 const RESTART: Duration = Duration::from_secs(20);
 
@@ -36,7 +36,7 @@ pub struct Apps {
     recalled: OnceLock<bool>,
     searched: Mutex<Instant>,
     /// What was started and hasn't used OpenVRX yet.
-    starting: Mutex<Vec<Arc<Launched>>>,
+    starting: Mutex<Vec<Arc<Started>>>,
     /// What starts once the game before it is gone.
     waiting: Mutex<Option<switching::Waiting>>,
     /// Held while something is started or taken back, so that nothing starts
@@ -248,48 +248,63 @@ impl Daemon {
         }
         let launched = lock(&self.apps.starting).iter().rev().find(|l| is_it(&l.key)).cloned();
         let launched = launched.ok_or("It isn't being started any more.")?;
-        tracing::info!(key, pid = launched.pid, "the user took back the start of an application");
+        tracing::info!(key, pid = launched.process(), "the user took back the start of an application");
         launched.end().map_err(|error| format!("It can't be ended: {error}"))?;
         lock(&self.apps.starting).retain(|l| !Arc::ptr_eq(l, &launched));
         Ok(())
     }
 
     /// Tell the user about an application that was started, and keep an eye
-    /// on it.  Returns its process.
-    pub fn launched(&self, launched: Launched) -> u32 {
-        let pid = launched.pid;
-        tracing::info!(key = launched.key, pid, "started an application");
+    /// on it.  Returns its process, which isn't known yet when Steam starts
+    /// it.
+    pub fn launched(&self, launched: Launched) -> Option<u32> {
+        let launched = Started::new(launched);
+        let pid = launched.process();
+        match pid {
+            Some(pid) => tracing::info!(key = launched.key, pid, "started an application"),
+            None => tracing::info!(key = launched.key, "Steam was asked to start an application"),
+        }
         // It may have been started by another of its keys than the one it was
         // asked for under.
         let key = self.apps.settings_key(&launched.key).unwrap_or_else(|| launched.key.clone());
-        self.sessions.launch_started(&key, pid);
+        if let Some(pid) = pid {
+            self.sessions.launch_started(&key, pid);
+        }
         for note in &launched.notes {
             self.tell(note.clone());
         }
         let launched = Arc::new(launched);
         lock(&self.apps.starting).push(Arc::clone(&launched));
-        self.watch(launched);
+        self.watch(launched, key);
         pid
     }
 
     /// Steam can start a game once more by itself, and then without
-    /// OpenVRX.  The user should know why nothing appears.
-    fn watch(&self, launched: Arc<Launched>) {
+    /// OpenVRX.  The user should know why nothing appears.  `key`: what the
+    /// application is called in the library.
+    fn watch(&self, launched: Arc<Started>, key: String) {
         let daemon = self.me.clone();
         let watched = Arc::clone(&launched);
         let done = daemon.clone();
         let look = move || {
-            let start = Instant::now();
+            let mut start = Instant::now();
             let mut ended: Option<Instant> = None;
-            while ended.map_or(start.elapsed() < WATCHED, |ended| ended.elapsed() < RESTART) {
+            while ended.map_or(start.elapsed() < launched.watched(), |ended| ended.elapsed() < RESTART) {
                 std::thread::sleep(Duration::from_secs(1));
                 let Some(daemon) = daemon.upgrade().filter(|daemon| !daemon.is_ending()) else { return };
                 let is_started = lock(&daemon.apps.starting).iter().any(|l| Arc::ptr_eq(l, &launched));
                 if !is_started {
                     return;
                 }
+                if let Some(pid) = launched.look() {
+                    tracing::info!(key, pid, "Steam has started an application");
+                    daemon.sessions.launch_started(&key, pid);
+                    start = Instant::now();
+                }
                 // A launcher passes the key that it was given on.
-                let is_it = |session: &&SessionSummary| session.pid == launched.pid || session.app_key == launched.key;
+                // A game of Steam wasn't given any, and goes by Steam's own.
+                let is_called = |other: &str| other == launched.key || launched.by_steam() && other == key;
+                let is_it = |session: &&SessionSummary| launched.process() == Some(session.pid) || is_called(&session.app_key);
                 if let Some(session) = daemon.sessions.sessions().iter().find(is_it) {
                     match session.kind {
                         AppKind::Scene => daemon.apps.library.remember_world(&launched.key, true),
@@ -298,9 +313,11 @@ impl Daemon {
                     }
                     return;
                 }
-                let Some(code) = launched.exit_code() else { continue };
+                if !launched.has_ended() {
+                    continue;
+                }
                 if ended.is_none() {
-                    tracing::info!(key = launched.key, code, "an application ended before it used OpenVRX");
+                    tracing::info!(key = launched.key, code = launched.exit_code(), "an application ended before it used OpenVRX");
                     ended = Some(Instant::now());
                 }
                 if launched.restarted_by_steam().is_some() {
@@ -308,12 +325,16 @@ impl Daemon {
                     return;
                 }
             }
+            if let Some(daemon) = daemon.upgrade().filter(|_| launched.process().is_none()) {
+                let name = daemon.apps.library.application(&launched.key).map_or_else(|| launched.key.clone(), |application| application.name);
+                daemon.tell(format!("Steam was asked to start {name}, but hasn't done it so far. Its window may say why."));
+            }
         };
         let watching = move || {
             look();
             if let Some(daemon) = done.upgrade() {
-                if watched.exit_code().is_some() {
-                    daemon.sessions.launch_ended(watched.pid);
+                if let Some(pid) = watched.process().filter(|_| watched.has_ended()) {
+                    daemon.sessions.launch_ended(pid);
                 }
                 lock(&daemon.apps.starting).retain(|l| !Arc::ptr_eq(l, &watched));
             }

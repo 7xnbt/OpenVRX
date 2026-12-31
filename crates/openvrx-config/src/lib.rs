@@ -14,6 +14,8 @@ pub mod camera;
 pub mod ipd;
 pub mod compat;
 pub mod dashboard;
+pub mod desktop;
+pub mod dome;
 pub mod frame_limit;
 pub mod games;
 pub mod headset;
@@ -30,6 +32,8 @@ use serde::{Deserialize, Serialize};
 use openvrx_core::logging;
 
 pub use camera::{CameraConfig, CameraEyes, CameraView};
+pub use desktop::{DesktopConfig, Steadiness};
+pub use dome::{Dome, DomeConfig};
 pub use dashboard::{Covers, DashboardLayout, OpensOn, RailButton, RailSide, TileSize};
 pub use games::GamesConfig;
 pub use ipd::IpdConfig;
@@ -644,18 +648,6 @@ pub fn import_steamvr_settings(text: &str) -> Result<SteamVrImport, ConfigError>
             }
         }
     }
-    // The IPD Override driver for SteamVR keeps its choice here.
-    if let Some(ipd) = value.get("driver_ipdoverride") {
-        let manual = ipd.get("ipd_override_enabled").and_then(|v| v.as_bool().or_else(|| v.as_f64().map(|n| n != 0.0)));
-        let millimetres = ipd.get("ipd_override").and_then(serde_json::Value::as_f64).map(|mm| mm as f32);
-        if manual.is_some() || millimetres.is_some() {
-            config.ipd.manual = manual.unwrap_or(false);
-            if let Some(mm) = millimetres.filter(|mm| ipd::MILLIMETRES_RANGE.contains(mm)) {
-                config.ipd.millimetres = mm;
-            }
-            mapped.push(SteamVrSetting::IpdOverride);
-        }
-    }
     if !unsupported.is_empty() {
         // Unsupported keys are reported in the log *and* returned to the caller
         // in the packet's `unsupported` list; they are never silently dropped.
@@ -678,8 +670,6 @@ pub enum SteamVrSetting {
     RenderScale,
     /// `steamvr.motionSmoothing` → `compositor.motion_smoothing`.
     MotionSmoothing,
-    /// The IPD Override driver's `driver_ipdoverride` → `ipd`.
-    IpdOverride,
 }
 
 impl SteamVrSetting {
@@ -691,7 +681,6 @@ impl SteamVrSetting {
             SteamVrSetting::MotionSmoothing => {
                 target.compositor.motion_smoothing = imported.compositor.motion_smoothing
             }
-            SteamVrSetting::IpdOverride => target.ipd = imported.ipd,
         }
     }
 
@@ -700,7 +689,6 @@ impl SteamVrSetting {
         match self {
             SteamVrSetting::RenderScale => "render resolution",
             SteamVrSetting::MotionSmoothing => "motion smoothing",
-            SteamVrSetting::IpdOverride => "IPD override",
         }
     }
 }
@@ -924,13 +912,11 @@ mod tests {
     }
 
     #[test]
-    fn the_ipd_override_drivers_choice_comes_along() {
-        let text = r#"{"driver_ipdoverride": {"ipd_override_enabled": true, "ipd_override": 80.5}}"#;
+    fn what_drivers_keep_in_steamvrs_file_is_left_alone() {
+        let text = r#"{"steamvr": {"motionSmoothing": true}, "driver_example": {"enable": true, "ipd": 80.5}}"#;
         let import = import_steamvr_settings(text).unwrap();
-        assert_eq!(import.mapped, vec![SteamVrSetting::IpdOverride]);
-        assert_eq!(import.config.ipd, IpdConfig { manual: true, millimetres: 80.5 });
-        let off = import_steamvr_settings(r#"{"driver_ipdoverride": {"ipd_override": 500}}"#).unwrap();
-        assert_eq!(off.config.ipd, IpdConfig::default(), "a value outside the range is left out");
+        assert_eq!((import.mapped, import.unsupported.len()), (vec![SteamVrSetting::MotionSmoothing], 0));
+        assert_eq!(import.config.ipd, IpdConfig::default());
     }
 
     #[test]

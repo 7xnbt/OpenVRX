@@ -26,7 +26,8 @@ const DRIVER: &str = "driver_";
 pub struct CrashReport {
     /// The process that crashed.
     pub process: u32,
-    /// Windows' number for what happened.
+    /// The system's number for what happened: an exception's on Windows, a
+    /// signal's on Linux.
     pub code: u32,
     /// It was ending anyway.
     pub ending: bool,

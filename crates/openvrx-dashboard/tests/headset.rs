@@ -42,10 +42,9 @@ impl Headset {
         let turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut options = TestOptions { panel: [1440, 1600], ..TestOptions::default() };
         options.config.output = OutputChoice::Nothing;
-        // Plain colors, not SteamVR's background, which only some PCs have,
-        // and those of a day: the stock ones are all black, like the
-        // dashboard.
-        options.config.environment.steamvr_background = String::new();
+        // Plain colors, no background, and those of a day: the stock ones are
+        // all black, like the dashboard.
+        options.config.environment.background = String::new();
         options.config.environment.horizon = openvrx_config::HexColor([0xAC, 0xD1, 0xE9]);
         options.config.environment.ground = openvrx_config::HexColor([0xE8, 0xD0, 0xA9]);
         let test = TestRuntime::with(options);
@@ -70,7 +69,7 @@ impl Headset {
     /// What the left eye sees from now on, four bytes for each pixel.
     fn look(&self) -> Vec<u8> {
         let asked_ns = shared_now_ns();
-        let request = MirrorRequest { view: MIRROR_LEFT, width: SIZE[0], height: SIZE[1], fps: 120 };
+        let request = MirrorRequest { view: MIRROR_LEFT, width: SIZE[0], height: SIZE[1], fps: 120, ..MirrorRequest::default() };
         let (mut rgba, mut seen) = (Vec::new(), 0);
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(8) {
@@ -109,6 +108,7 @@ impl Headset {
             openvrx_dashboard::easel::Panel::Notice => Part::Notice,
             openvrx_dashboard::easel::Panel::Rail => Part::Rail,
             openvrx_dashboard::easel::Panel::Controls => Part::Controls,
+            openvrx_dashboard::easel::Panel::Strip => Part::Strip,
         };
         let surfaces = self.bench().seen().surfaces;
         let (_, surface) = surfaces.iter().find(|(p, _)| *p == part).expect("it is shown");

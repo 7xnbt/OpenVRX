@@ -29,7 +29,7 @@ pub fn header(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
         ctx.send(Command::ShowCamera(!shown));
     }
     let window = Btn::secondary("Show in a window").icon(icons::MONITOR);
-    if ui.add(window).on_hover_text("On this PC's screen. The camera is on while the window is open.").clicked() {
+    if ui.add(window).on_hover_text("On this PC's screen. The camera is on while the window can be seen.").clicked() {
         ctx.actions.push(AppAction::Open(WindowKind::Camera));
     }
 }

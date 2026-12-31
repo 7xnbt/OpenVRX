@@ -12,7 +12,6 @@
 //! being drawn.  It can't get further ahead than its swapchains have images.
 
 use std::collections::HashMap;
-use std::os::windows::io::OwnedHandle;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -25,7 +24,7 @@ use openvrx_ipc::shared::{FrameStats, FrameSubmission, FrameTicket, NamedEvent, 
 
 use crate::connection::lock;
 use crate::graphics::GraphicsDevice;
-use crate::handles;
+use crate::handles::{self, Handle};
 use crate::power;
 use crate::runtime::RuntimeLink;
 use crate::swapchain::Swapchain;
@@ -160,8 +159,8 @@ impl Session {
     /// The handle of the fence that tells the compositor when a frame is
     /// drawn, for [`GraphicsDevice::import_fence`].  Only the first caller
     /// gets it.
-    pub fn take_fence(&self) -> Result<OwnedHandle, ClientError> {
-        let fence = lock(&self.fence).take().ok_or_else(|| ClientError::Graphics("the session's fence is in use already".into()))?;
+    pub fn take_fence(&self) -> Result<Handle, ClientError> {
+        let fence = lock(&self.fence).take().ok_or_else(|| ClientError::Graphics(handles::NO_FENCE.into()))?;
         handles::take(fence).map_err(lost)
     }
 
@@ -232,7 +231,7 @@ impl Session {
 
     /// Allocate textures.  Returns the handles of the images as well, which
     /// [`GraphicsDevice::import_images`] opens.
-    pub fn create_swapchain(self: &Arc<Self>, request: SwapchainRequest) -> Result<(Arc<Swapchain>, Vec<OwnedHandle>, u32), ClientError> {
+    pub fn create_swapchain(self: &Arc<Self>, request: SwapchainRequest) -> Result<(Arc<Swapchain>, Vec<Handle>, u32), ClientError> {
         let grant = match self.link.app(AppRequest::CreateSwapchain(request))? {
             AppResponse::Swapchain(grant) => grant,
             other => return Err(unexpected(other)),

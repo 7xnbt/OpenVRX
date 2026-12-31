@@ -5,7 +5,7 @@
 //! drivers registered with it (Vive, Index, Oculus/Quest, PlayStation VR2,
 //! Windows Mixed Reality via Oasis, PICO, Pimax, Varjo, ...).
 //!
-//! Nothing here is bundled with OpenVRX.  Those files belong to Valve and the
+//! No device art is bundled with OpenVRX.  Those files belong to Valve and the
 //! hardware vendors; they are read at run time from the user's own install,
 //! exactly like SteamVR reads them from its drivers, or from a pack made of
 //! them that only stays on the user's PC.  When a driver names no model, or
@@ -25,8 +25,8 @@
 //!   programs with a window.
 //! * [`own_picture`] keeps pictures of the user's that stand in for icons.
 //! * [`generic`] names SteamVR's generic models.
-//! * [`backgrounds`] lists SteamVR's backgrounds, the pictures around the
-//!   user while no application runs.
+//! * [`backgrounds`] has the pictures around the user while no application
+//!   runs.  They are OpenVRX's own, and the only pictures in the program.
 
 pub mod backgrounds;
 #[cfg(feature = "devices")]

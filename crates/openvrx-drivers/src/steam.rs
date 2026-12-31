@@ -17,7 +17,7 @@ pub fn connection_url(connection: &str) -> String {
 }
 
 /// Hand what Steam Link's driver filed to the Steam client.  An error says
-/// why Windows couldn't, for instance because Steam isn't installed.
+/// why the system couldn't, for instance because Steam isn't installed.
 #[cfg(windows)]
 pub fn hand_to_steam(connection: &str) -> Result<(), String> {
     use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NO_CONSOLE, SHELLEXECUTEINFOW};
@@ -39,6 +39,44 @@ pub fn hand_to_steam(connection: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Hand what Steam Link's driver filed to the Steam client.  An error says
+/// why that wasn't possible, for instance because Steam isn't installed.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn hand_to_steam(connection: &str) -> Result<(), String> {
+    let url = connection_url(connection);
+    // Steam's own command passes an address on to the client that runs.  A
+    // Steam from Flatpak has none; there the desktop knows whom to ask.
+    for program in ["steam", "xdg-open"] {
+        match open_with(program, &url) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("`{program}` can't open Steam's address: {error}")),
+            Ok(()) => return Ok(()),
+        }
+    }
+    Err("Steam's address can't be opened: there is neither a `steam` nor an `xdg-open` command".into())
+}
+
+/// Start a program with an address, and don't wait for it.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn open_with(program: &str, url: &str) -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    // In a group of its own it goes on when OpenVRX is ended from a terminal.
+    let mut command = Command::new(program);
+    command.arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
+    let mut started = command.spawn()?;
+    // Somebody has to take notice of its end, or its number stays in use.
+    std::thread::Builder::new().name("openvrx-steam-link".into()).spawn(move || {
+        match started.wait() {
+            Ok(status) if !status.success() => tracing::warn!(%status, "the program that hands Steam Link's address to Steam failed"),
+            Err(error) => tracing::warn!(%error, "it can't be told whether Steam got Steam Link's address"),
+            Ok(_) => {}
+        }
+    })?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -46,5 +84,19 @@ mod tests {
     #[test]
     fn the_text_follows_the_address_as_it_is() {
         assert_eq!(connection_url("~1~2~3,4,5~~~~"), "steam://vr_connection_ready/~1~2~3,4,5~~~~");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_that_isnt_there_is_an_error_and_one_that_is_gets_the_address() {
+        assert_eq!(open_with("openvrx-no-such-program", "x").unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        let temp = crate::testing::TempFolder::new("steam");
+        let file = temp.path().join("made by its argument");
+        open_with("touch", &file.to_string_lossy()).unwrap();
+        let start = std::time::Instant::now();
+        while !file.exists() {
+            assert!(start.elapsed().as_secs() < 20);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 }

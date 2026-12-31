@@ -152,15 +152,30 @@ unsafe extern "system" fn get_projection_raw(_this: Object, eye: i32, left: *mut
 
 /// It returns a structure, so there is a place for it after the object: red,
 /// green and blue, each u and v.
+#[cfg(windows)]
 unsafe extern "system" fn compute_distortion(_this: Object, result: *mut [f32; 6], eye: i32, u: f32, v: f32) -> *mut [f32; 6] {
+    *result = distortion(eye, u, v);
+    result
+}
+
+/// Red, green and blue, each u and v.
+#[cfg(not(windows))]
+#[repr(C)]
+struct Coordinates([f32; 6]);
+
+/// The same on Linux, where the compiler places a structure as C++ does.
+#[cfg(not(windows))]
+unsafe extern "system" fn compute_distortion(_this: Object, eye: i32, u: f32, v: f32) -> Coordinates {
+    Coordinates(distortion(eye, u, v))
+}
+
+fn distortion(eye: i32, u: f32, v: f32) -> [f32; 6] {
     let blue = *lock(&LENS);
     let shift = if eye == 0 { 0.0 } else { 0.125 };
     if blue == 0.0 {
-        *result = [0.0; 6];
-        return result;
+        return [0.0; 6];
     }
-    *result = [u + shift, v, u * 0.95 + shift, v * 0.95, u * blue + shift, v * blue];
-    result
+    [u + shift, v, u * 0.95 + shift, v * 0.95, u * blue + shift, v * blue]
 }
 
 unsafe extern "system" fn compute_inverse_distortion(_this: Object, _result: *mut [f32; 2], _eye: i32, _channel: u32, _u: f32, _v: f32) -> bool {

@@ -101,6 +101,7 @@ impl SessionManager {
                 self.update_states();
                 Ok(AppResponse::Done)
             }
+            AppRequest::TakeInputs { taken } => self.take_inputs(client, &taken),
             AppRequest::ShowKeyboard(request) => self.show_keyboard(client, request),
             AppRequest::PlaceKeyboard { transform } => self.place_keyboard(client, transform),
             AppRequest::HideKeyboard => self.hide_keyboard(client),
@@ -333,6 +334,7 @@ fn request_name(request: &AppRequest) -> &'static str {
         AppRequest::GetDashboardPages => "list the dashboard's pages",
         AppRequest::ShowDashboard { .. } => "show the dashboard",
         AppRequest::CaptureInput { .. } => "capture the controllers",
+        AppRequest::TakeInputs { .. } => "take inputs of the controllers",
         AppRequest::ShowKeyboard(_) => "show the keyboard",
         AppRequest::PlaceKeyboard { .. } => "place the keyboard",
         AppRequest::HideKeyboard => "hide the keyboard",

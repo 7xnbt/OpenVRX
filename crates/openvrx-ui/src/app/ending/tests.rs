@@ -16,11 +16,15 @@ const STAND_IN: &str = "OPENVRX_UI_STAND_IN";
 
 /// An address nothing else uses.
 fn address(name: &str) -> Endpoint {
-    Endpoint::NamedPipe(format!(r"\\.\pipe\openvrx-ui-test-{}-ending-{name}", std::process::id()))
+    let name = format!("openvrx-ui-test-{}-ending-{name}", std::process::id());
+    if cfg!(windows) { Endpoint::NamedPipe(format!(r"\\.\pipe\{name}")) } else { Endpoint::Unix(std::env::temp_dir().join(name)) }
 }
 
 /// A program that sleeps for half a minute.
 fn sleeper() -> Program {
+    if cfg!(not(windows)) {
+        return Program { file: "sh".into(), arguments: ["-c", "exec sleep 30"].map(String::from).to_vec() };
+    }
     // The app adds arguments of its own, which the `#` leaves out.
     let arguments = ["-NoProfile", "-Command", "Start-Sleep 30 #"].map(String::from).to_vec();
     Program { file: "powershell.exe".into(), arguments }
@@ -90,9 +94,16 @@ impl Answers {
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             runtime.block_on(serve_at(listen, serving, hub, ended)).unwrap();
         });
-        let Endpoint::NamedPipe(pipe) = endpoint else { unreachable!("this is Windows") };
+        let listens = || match &endpoint {
+            Endpoint::NamedPipe(pipe) => std::path::Path::new(pipe).exists(),
+            // The file may be there before anybody listens.
+            #[cfg(unix)]
+            Endpoint::Unix(socket) => std::os::unix::net::UnixStream::connect(socket).is_ok(),
+            #[allow(unreachable_patterns)]
+            _ => unreachable!("the other system's"),
+        };
         let since = Instant::now();
-        while !std::path::Path::new(&pipe).exists() {
+        while !listens() {
             assert!(since.elapsed() < Duration::from_secs(10), "it never listened");
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -159,7 +170,8 @@ fn a_runtime_that_was_asked_and_hangs_is_ended_by_force() {
     let other = OtherProcess::open(runtime.process.id(), true);
     let asked = Some(Asked { pid: runtime.process.id(), at: long_ago });
     assert_eq!(Ending { other, asked, ..ending(endpoint) }.run(), Ended::Forced);
-    assert_eq!(runtime.process.wait().unwrap().code(), Some(1), "by itself it would end with 0");
+    let by_force = if cfg!(windows) { Some(1) } else { None };
+    assert_eq!(runtime.process.wait().unwrap().code(), by_force, "by itself it would end with 0");
 }
 
 #[test]
@@ -187,7 +199,8 @@ fn a_runtime_that_waited_for_the_asked_one_is_asked_too() {
     answers.wait_until_asked();
     assert!(!thread.is_finished(), "it is waited for as well");
     OtherProcess::open(next, true).unwrap().terminate().unwrap();
-    assert_eq!(thread.join().unwrap(), Ended::Uncleanly("exit code 1".into()), "not ended by force from here");
+    let how = if cfg!(windows) { "exit code 1" } else { "ended by signal 9" };
+    assert_eq!(thread.join().unwrap(), Ended::Uncleanly(how.into()), "not ended by force from here");
 }
 
 /// Settings unlike the ones of the runtime.
@@ -247,6 +260,7 @@ fn stand_in() {
 }
 
 /// Real windows, small and without the keyboard: the main one and a second.
+#[cfg(windows)]
 #[test]
 fn no_window_is_left_when_the_event_loop_has_ended() {
     use eframe::egui::{ViewportBuilder, ViewportCommand, ViewportId};

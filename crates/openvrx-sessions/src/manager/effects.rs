@@ -71,6 +71,7 @@ impl SessionManager {
         let mirror = self.drawing_compositor()?.open_mirror(eye)?;
         lock(&self.inner).mirrors.insert(client.connection);
         let process = ClientProcess::open(client.pid.unwrap_or_else(std::process::id));
-        Ok(AppResponse::Mirror { image: process.pass(mirror.handle), texture_format: mirror.texture_format, size: mirror.size })
+        let image = process.pass(mirror.handle).map_err(|error| refuse(AppErrorCode::Internal, format!("cannot give the program the mirror: {error}")))?;
+        Ok(AppResponse::Mirror { image, texture_format: mirror.texture_format, size: mirror.size })
     }
 }

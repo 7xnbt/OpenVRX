@@ -37,6 +37,7 @@ const RGBX32: i32 = 8;
 /// How long ago the pictures of an Index were taken when they are written.
 const AGO_MS: i64 = 25;
 
+#[cfg(windows)]
 #[link(name = "kernel32")]
 extern "system" {
     fn QueryPerformanceCounter(count: *mut i64) -> i32;
@@ -44,6 +45,7 @@ extern "system" {
 }
 
 /// The performance counter [`AGO_MS`] ago.
+#[cfg(windows)]
 fn taken_ticks() -> i64 {
     let (mut count, mut frequency) = (0, 0);
     // SAFETY: both only write the number they are asked for.
@@ -52,6 +54,15 @@ fn taken_ticks() -> i64 {
         QueryPerformanceFrequency(&mut frequency);
     }
     count - frequency * AGO_MS / 1000
+}
+
+/// The monotonic clock [`AGO_MS`] ago, in nanoseconds.
+#[cfg(not(windows))]
+fn taken_ticks() -> i64 {
+    let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: it only writes the time it is asked for.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
+    now.tv_sec * 1_000_000_000 + now.tv_nsec - AGO_MS * 1_000_000
 }
 
 /// One kind of camera.
@@ -323,7 +334,7 @@ static CAMERA: &Functions<21> = &FUNCTIONS;
 fn complete() -> bool {
     let Some(driver) = crate::driver() else { return false };
     // The section is named like the library.
-    let library = format!("{}.dll", driver.section);
+    let library = format!("{}.{}", driver.section, if cfg!(windows) { "dll" } else { "so" });
     kind().formats[0] != NV12 || LOADED_IN.get().and_then(Option::as_ref).is_some_and(|folder| folder.join(library).is_file())
 }
 

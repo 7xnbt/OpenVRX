@@ -225,6 +225,9 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
+    use crate::place::server_in;
+
+    const SERVER: &str = crate::START_PROGRAMS[2];
 
     /// Looks at a made-up list of processes.  The registration isn't touched:
     /// tests don't ask for it.
@@ -239,7 +242,7 @@ mod tests {
             let folder = std::env::temp_dir().join(format!("openvrx-compat-watch-{name}-{}", std::process::id()));
             // What an earlier run left behind.
             let _ = std::fs::remove_dir_all(&folder);
-            let server = folder.join(r"SteamVR\bin\win64\vrserver.exe");
+            let server = server_in(&folder.join("SteamVR"));
             std::fs::create_dir_all(server.parent().unwrap()).unwrap();
             std::fs::write(&server, b"a program").unwrap();
             let files = RuntimeFiles {
@@ -258,7 +261,7 @@ mod tests {
         /// What is told when SteamVR runs or doesn't.
         fn look(&mut self, used: bool, runs: bool) -> Vec<CompatEvent> {
             // No process with this number has anything to do with SteamVR.
-            let process = SteamVrProcess { pid: 0, name: "vrserver.exe".into(), program: self.server.clone() };
+            let process = SteamVrProcess { pid: 0, name: SERVER.into(), program: self.server.clone() };
             self.listed(used, || Ok(if runs { vec![process.clone()] } else { Vec::new() })).unwrap()
         }
 
@@ -268,8 +271,10 @@ mod tests {
             Ok(told.into_inner())
         }
 
-        fn is_held(&self) -> bool {
-            std::fs::read(&self.server).is_err()
+        /// Whether SteamVR's server can't be started where that is expected.
+        /// Linux has no way to do that, so there it never is held.
+        fn is_held_as_expected(&self, expected: bool) -> bool {
+            std::fs::read(&self.server).is_err() == (expected && cfg!(windows))
         }
     }
 
@@ -286,7 +291,7 @@ mod tests {
         let mut sparing = Sparing::default();
         let mut listed = 0;
         let mut look = |sparing: &mut Sparing, runs: bool| {
-            let process = SteamVrProcess { pid: 0, name: "vrserver.exe".into(), program: PathBuf::new() };
+            let process = SteamVrProcess { pid: 0, name: SERVER.into(), program: PathBuf::new() };
             let found = sparing.processes(|| {
                 listed += 1;
                 Ok(if runs { vec![process] } else { Vec::new() })
@@ -311,36 +316,36 @@ mod tests {
         let failing = || Err(io::Error::other("no list this time"));
         assert!(matches!(looks.look(true, true)[..], [CompatEvent::SteamVrStarted(_)]), "it ran before");
         assert!(looks.listed(true, failing).is_err());
-        assert!(!looks.is_held(), "whether it still runs isn't known");
+        assert!(looks.is_held_as_expected(false), "whether it still runs isn't known");
         assert_eq!(looks.look(true, true), [CompatEvent::SteamVrStillRuns], "it isn't taken for one that got through");
         assert_eq!(looks.look(true, false), [CompatEvent::SteamVrEnded]);
-        assert!(looks.is_held());
+        assert!(looks.is_held_as_expected(true));
         assert!(looks.listed(true, failing).is_err());
-        assert!(looks.is_held(), "nor is it let go");
+        assert!(looks.is_held_as_expected(true), "nor is it let go");
     }
 
     #[test]
     fn a_steamvr_that_got_through_is_closed_at_the_next_look_when_a_list_fails() {
         let mut looks = Looks::new("unclosed");
         assert_eq!(looks.look(true, false), []);
-        assert!(looks.is_held());
+        assert!(looks.is_held_as_expected(true));
         looks.watch.gate.close_in = |_, _| Err(io::Error::other("no list this time"));
-        let process = SteamVrProcess { pid: 0, name: "vrserver.exe".into(), program: looks.server.clone() };
+        let process = SteamVrProcess { pid: 0, name: SERVER.into(), program: looks.server.clone() };
         assert!(looks.listed(true, || Ok(vec![process.clone()])).is_err());
-        assert!(looks.is_held(), "nothing is let go");
+        assert!(looks.is_held_as_expected(true), "nothing is let go");
         looks.watch.gate.close_in = |_, _| Ok(steamvr::Closed::default());
         // The made-up list doesn't know that it has ended.
         assert!(looks.look(true, true).contains(&CompatEvent::SteamVrRefused), "it isn't taken for one that ran before");
-        assert!(looks.is_held());
+        assert!(looks.is_held_as_expected(true));
     }
 
     #[test]
     fn a_runtime_that_nobody_uses_makes_way_for_steamvr() {
         let mut looks = Looks::new("unused");
         assert_eq!(looks.look(true, false), []);
-        assert!(looks.is_held(), "a program is connected");
+        assert!(looks.is_held_as_expected(true), "a program is connected");
         assert_eq!(looks.look(false, false), []);
-        assert!(!looks.is_held(), "the last one has left");
+        assert!(looks.is_held_as_expected(false), "the last one has left");
         assert_eq!(looks.look(false, true), [CompatEvent::SteamVrInstead]);
         assert_eq!(looks.look(false, true), [], "told once, and without a warning about both running");
         assert_eq!(looks.look(false, false), [CompatEvent::SteamVrEnded]);
@@ -354,6 +359,6 @@ mod tests {
         assert_eq!(looks.look(false, true), [CompatEvent::SteamVrStillRuns]);
         // A program that comes now doesn't close it, either.
         assert_eq!(looks.look(true, true), [CompatEvent::SteamVrStillRuns]);
-        assert!(!looks.is_held());
+        assert!(looks.is_held_as_expected(false));
     }
 }

@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use openvrx_client::inputs::{Input, Inputs};
 use openvrx_core::components::ComponentKind;
 use openvrx_core::properties::id as prop;
 use openvrx_core::time::shared_now_ns;
@@ -130,15 +131,17 @@ pub fn device_at(program: &Program, path: &str) -> Option<(u32, Arc<DeviceDetail
     })
 }
 
-/// What a device reports at the moment.
+/// What a device reports at the moment, as far as it is meant for the
+/// program.  Whatever has to do with buttons and axes begins here.
 pub fn readings(program: &Program, device: u32, count: usize) -> Vec<Reading> {
-    let Some(block) = program.link().block().devices.get(device as usize) else { return Vec::new() };
-    let read = |component: &openvrx_ipc::shared::ComponentValue| Reading {
-        value: f32::from_bits(component.value.load(Ordering::Acquire)),
-        active: component.active.load(Ordering::Acquire) != 0,
-        changed_ns: component.changed_ns.load(Ordering::Acquire),
-    };
-    block.components.iter().take(count.min(MAX_COMPONENTS)).map(read).collect()
+    let block = program.link().block().devices.get(device as usize);
+    block.map_or_else(Vec::new, |block| read_all(Inputs::new(block, program.application_type().kind()), count))
+}
+
+/// The first `count` components.
+pub fn read_all(inputs: Inputs, count: usize) -> Vec<Reading> {
+    let read = |Input { value, active, changed_ns }| Reading { value, active, changed_ns };
+    (0..count.min(MAX_COMPONENTS)).filter_map(|component| inputs.get(component)).map(read).collect()
 }
 
 /// The device is switched on and can be reached.

@@ -5,9 +5,8 @@ use std::fmt;
 use std::mem::size_of;
 use std::ptr::NonNull;
 
-use super::types::{
-    DirectModeFrameTiming, DistortionCoordinates, DriverPose, PresentInfo, SwapTextureSet, SwapTextureSetDesc, Throttling,
-};
+use super::returned;
+use super::types::{DirectModeFrameTiming, PresentInfo, SwapTextureSet, SwapTextureSetDesc, Throttling};
 
 /// An object of a driver, as a pointer to one of its interfaces shows it.
 #[repr(C)]
@@ -100,7 +99,7 @@ pub struct ServerDeviceVtable {
     /// A request in a language of the driver's own, and room for the answer.
     pub debug_request: unsafe extern "system" fn(*mut Object<Self>, *const c_char, *mut c_char, u32),
     /// Not used by SteamVR any more; drivers push poses.
-    pub get_pose: unsafe extern "system" fn(*mut Object<Self>, *mut DriverPose) -> *mut DriverPose,
+    pub get_pose: returned::GetPose,
 }
 
 const _: () = assert!(size_of::<ServerDeviceVtable>() == 6 * 8);
@@ -121,8 +120,8 @@ pub struct DisplayVtable {
     pub get_eye_output_viewport: unsafe extern "system" fn(*mut Object<Self>, i32, *mut u32, *mut u32, *mut u32, *mut u32),
     /// Tangents of the left, right, top and bottom edge of an eye's view.
     pub get_projection_raw: unsafe extern "system" fn(*mut Object<Self>, i32, *mut f32, *mut f32, *mut f32, *mut f32),
-    /// Where a point of the panel is in the image.
-    pub compute_distortion: unsafe extern "system" fn(*mut Object<Self>, *mut DistortionCoordinates, i32, f32, f32) -> *mut DistortionCoordinates,
+    /// Where a point of the panel is in the image: eye, u, v.
+    pub compute_distortion: returned::ComputeDistortion,
     /// The way back, for one colour.  Version 3 only.
     pub compute_inverse_distortion: unsafe extern "system" fn(*mut Object<Self>, *mut [f32; 2], i32, u32, f32, f32) -> u8,
 }

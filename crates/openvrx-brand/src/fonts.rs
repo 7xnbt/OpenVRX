@@ -1,4 +1,4 @@
-//! The interface's fonts: Windows' own faces, or the font the user chose.
+//! The interface's fonts: the system's own faces, or the font the user chose.
 //!
 //! Fonts are read from the computer at run time and never redistributed;
 //! where one is missing, egui's built-in face is used.  Icons always come
@@ -7,7 +7,9 @@
 //! egui panics on a font it can't parse, so a chosen one is checked before it
 //! gets there.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(windows)]
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use ab_glyph::{Font as _, FontRef};
@@ -32,15 +34,14 @@ pub struct FontReport {
 pub fn system_fonts() -> Result<Vec<String>, String> {
     #[cfg(windows)]
     return crate::dwrite::families();
-    #[cfg(not(windows))]
-    Err(NAMES_ONLY_ON_WINDOWS.to_owned())
+    #[cfg(target_os = "linux")]
+    return crate::fontconfig::families();
+    #[cfg(target_os = "macos")]
+    crate::no_font_list::families()
 }
 
-#[cfg(not(windows))]
-const NAMES_ONLY_ON_WINDOWS: &str = "OpenVRX finds fonts by name on Windows only.  Choose a font file instead.";
-
 /// Load the default fonts: Segoe UI, Bahnschrift and Cascadia Mono on
-/// Windows, and the Phosphor icons.
+/// Windows, the desktop's own on Linux, egui's on macOS, and the Phosphor icons.
 pub fn install_fonts(ctx: &Context) -> FontReport {
     install_font(ctx, &FontChoice::Default)
 }
@@ -56,20 +57,27 @@ pub fn install_font(ctx: &Context, choice: &FontChoice) -> FontReport {
     report
 }
 
+#[cfg(windows)]
 fn fonts_dir() -> Option<PathBuf> {
-    if cfg!(windows) {
-        let windir = std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-        Some(windir.join("Fonts"))
-    } else {
-        None
-    }
+    let windir = std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    Some(windir.join("Fonts"))
 }
 
 fn definitions(choice: &FontChoice) -> (FontDefinitions, FontReport) {
     let mut defs = FontDefinitions::default();
     let mut report = FontReport::default();
+    #[cfg(windows)]
     let dir = fonts_dir();
+    #[cfg(target_os = "linux")]
+    let system = crate::fontconfig::Defaults::find();
     let mut load = |key: &'static str, files: &[&str], defs: &mut FontDefinitions| -> Option<String> {
+        #[cfg(target_os = "linux")]
+        if let Some(face) = system_face(&system, key, files) {
+            defs.font_data.insert(key.to_owned(), Arc::new(face));
+            report.loaded.push(key);
+            return Some(key.to_owned());
+        }
+        #[cfg(windows)]
         for file in files {
             if let Some(bytes) = dir.as_ref().and_then(|dir| std::fs::read(dir.join(file)).ok()) {
                 defs.font_data.insert(key.to_owned(), Arc::new(FontData::from_owned(bytes)));
@@ -77,11 +85,17 @@ fn definitions(choice: &FontChoice) -> (FontDefinitions, FontReport) {
                 return Some(key.to_owned());
             }
         }
+        #[cfg(target_os = "macos")]
+        let _ = (files, &defs);
         report.missing.push(key);
         None
     };
 
     let regular = load("ui-regular", &["segoeui.ttf"], &mut defs);
+    // Without any font installed, the text is egui's own.  It has to stand
+    // before the icons, whose font has empty small letters.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let regular = regular.or_else(|| defs.families.get(&FontFamily::Proportional)?.first().cloned());
     let mono = load("ui-mono", &["CascadiaMono.ttf", "consola.ttf"], &mut defs);
     let chosen = chosen_faces(choice);
     // The first font of each family; the others stand behind it.
@@ -123,7 +137,8 @@ fn definitions(choice: &FontChoice) -> (FontDefinitions, FontReport) {
         if let Some(regular) = regular.as_ref().filter(|r| !fonts.contains(r)) {
             fonts.push(regular.clone());
         }
-        fonts.extend(built_in.iter().cloned());
+        let rest: Vec<String> = built_in.iter().filter(|font| !fonts.contains(font)).cloned().collect();
+        fonts.extend(rest);
         fonts
     };
     let named = |name: &str| FontFamily::Name(name.into());
@@ -140,8 +155,23 @@ fn definitions(choice: &FontChoice) -> (FontDefinitions, FontReport) {
     (defs, report)
 }
 
+/// The desktop's font in place of one of Windows' (`_files`), whose size it
+/// gets.
+#[cfg(target_os = "linux")]
+fn system_face(system: &crate::fontconfig::Defaults, key: &str, _files: &[&str]) -> Option<FontData> {
+    let file = match key {
+        "ui-mono" => system.code(),
+        "ui-regular" => system.text(400),
+        // There is none like Bahnschrift.
+        "ui-semibold" | "ui-display" => system.text(600),
+        "ui-bold" => system.text(700),
+        "ui-light" => system.text(300),
+        _ => None,
+    }?;
+    load_face(&file.path, file.index).inspect_err(|why| tracing::warn!("{why}")).ok()
+}
+
 /// The weights the interface uses: regular, semibold, bold and light.
-#[cfg_attr(not(windows), allow(dead_code))]
 const WEIGHTS: [u16; 4] = [400, 600, 700, 300];
 
 /// A chosen font, ready for egui.
@@ -159,17 +189,19 @@ fn chosen_faces(choice: &FontChoice) -> Result<Option<Chosen>, String> {
         FontChoice::File(path) => return Ok(Some(Chosen { faces: vec![load_face(path, 0)?], weights: [0; 4], problem: None })),
         FontChoice::Family(name) => name,
     };
-    #[cfg(windows)]
-    return family_faces(name).map(Some);
-    #[cfg(not(windows))]
-    Err(format!("The font “{name}” can't be used: {NAMES_ONLY_ON_WINDOWS}"))
+    family_faces(name).map(Some)
 }
 
 /// A family's faces.  Many families have two weights only, so a file is often
 /// the nearest one for several.
-#[cfg(windows)]
 fn family_faces(name: &str) -> Result<Chosen, String> {
-    let files = crate::dwrite::faces(name, &WEIGHTS)?;
+    #[cfg(windows)]
+    use crate::dwrite::faces;
+    #[cfg(target_os = "linux")]
+    use crate::fontconfig::faces;
+    #[cfg(target_os = "macos")]
+    use crate::no_font_list::faces;
+    let files = faces(name, &WEIGHTS)?;
     let mut chosen = Chosen { faces: Vec::new(), weights: [0; 4], problem: None };
     for (i, file) in files.iter().enumerate() {
         if let Some(first) = files[..i].iter().position(|f| f == file) {
@@ -317,6 +349,9 @@ mod tests {
             "Segoe Print",
             "Times New Roman",
             "Verdana",
+            "DejaVu Serif",
+            "Liberation Serif",
+            "Adwaita Mono",
         ];
         match system_fonts() {
             Ok(installed) => wanted.into_iter().filter(|name| installed.iter().any(|i| i == name)).map(str::to_owned).collect(),
@@ -351,15 +386,18 @@ mod tests {
         assert!(!families.is_empty());
         let small = |path: &Path| std::fs::metadata(path).is_ok_and(|m| m.len() < 2 << 20);
         for name in families {
+            #[cfg(target_os = "linux")]
+            use crate::fontconfig as dwrite;
+            #[cfg(target_os = "macos")]
+            use crate::no_font_list as dwrite;
             #[cfg(windows)]
-            for file in crate::dwrite::faces(&name, &WEIGHTS[..1]).unwrap_or_else(|e| panic!("{name}: {e}")) {
+            use crate::dwrite;
+            for file in dwrite::faces(&name, &WEIGHTS[..1]).unwrap_or_else(|e| panic!("{name}: {e}")) {
                 // The large ones only take longer.
                 if small(&file.path) {
                     load_face(&file.path, file.index).unwrap_or_else(|e| panic!("{name}: {e}"));
                 }
             }
-            #[cfg(not(windows))]
-            let _ = (&name, small);
         }
     }
 
@@ -377,7 +415,15 @@ mod tests {
             // Only icons.
             ("icons.ttf", egui_phosphor::Variant::Regular.font_data().font.into_owned()),
         ];
-        if let Some(segoe) = fonts_dir().and_then(|dir| std::fs::read(dir.join("segoeui.ttf")).ok()) {
+        #[cfg(windows)]
+        let whole = fonts_dir().map(|dir| dir.join("segoeui.ttf"));
+        #[cfg(target_os = "linux")]
+        let whole = crate::fontconfig::Defaults::find().text(400).map(|file| file.path);
+        #[cfg(target_os = "macos")]
+        let whole: Option<std::path::PathBuf> = None;
+        if let Some(segoe) = whole.and_then(|file| std::fs::read(file).ok()) {
+            // Not every font of Linux has something needed in its second half.
+            #[cfg(windows)]
             broken.push(("half.ttf", segoe[..segoe.len() / 2].to_vec()));
             broken.push(("start.ttf", segoe[..300].to_vec()));
         }

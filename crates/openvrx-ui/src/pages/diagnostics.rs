@@ -336,7 +336,7 @@ fn connection_tab(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
                             ui.horizontal(|ui| {
                                 // The button comes first, so a long path is cut off before it.
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if widgets::icon_button(ui, icons::FOLDER_OPEN, "Show in Explorer").clicked() {
+                                    if widgets::icon_button(ui, icons::FOLDER_OPEN, &format!("Show in {}", crate::platform::FILE_MANAGER)).clicked() {
                                         show = Some(PathBuf::from(path));
                                     }
                                     ui.with_layout(Layout::top_down(Align::Min), |ui| {

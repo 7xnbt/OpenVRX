@@ -243,6 +243,76 @@ fn without_the_focus_nothing_is_active() {
     });
 }
 
+/// The user points at a screen in the room with the right hand: its trigger
+/// is for that, and everything else for the program.
+#[test]
+fn a_trigger_the_dashboard_took_is_released_and_the_rest_goes_on() {
+    play(Setup::default(), |world| {
+        let (mut app, set) = begin(&Wants::default());
+        let [left, right] = app.hands();
+        let grab = app.action(set, "grab", XR_ACTION_TYPE_BOOLEAN_INPUT);
+        let shoot = app.action(set, "shoot", XR_ACTION_TYPE_BOOLEAN_INPUT);
+        let pull = app.action(set, "pull", XR_ACTION_TYPE_FLOAT_INPUT);
+        let hold = app.action(set, "hold", XR_ACTION_TYPE_FLOAT_INPUT);
+        let aim = app.action(set, "aim", XR_ACTION_TYPE_POSE_INPUT);
+        let shake = app.action(set, "shake", XR_ACTION_TYPE_VIBRATION_OUTPUT);
+        // One press is the button's, the other is made from how far it is pulled.
+        let trigger = [(grab, "input/trigger/click"), (shoot, "input/trigger/value"), (pull, "input/trigger/value")];
+        let others = [(hold, "input/squeeze/value"), (aim, "input/aim/pose"), (shake, "output/haptic")];
+        assert_eq!(app.suggest("valve/index_controller", &[&trigger[..], &others].concat()), XrResult::SUCCESS);
+        attach(&app, set);
+        let taken = ["/input/trigger/click", "/input/trigger/touch", "/input/trigger/value"];
+        let squeeze = |device: u32, value: f32| {
+            for path in taken.iter().chain(&["/input/grip/value"]) {
+                world.set_input(device, path, value);
+            }
+        };
+        let pulled = |app: &App, hand: XrPath| (app.boolean(grab, hand).value, app.boolean(shoot, hand).value, app.number(pull, hand).value);
+        let changed = |app: &App, hand: XrPath| (app.boolean(grab, hand).changed, app.boolean(shoot, hand).changed, app.number(pull, hand).changed);
+        const FREE: (bool, bool, f32) = (false, false, 0.0);
+        const HELD: (bool, bool, f32) = (true, true, 1.0);
+        let sync = |app: &App| assert_eq!(app.sync(&[set]), XrResult::SUCCESS);
+
+        world.take_inputs(RIGHT, &taken);
+        squeeze(LEFT, 1.0);
+        squeeze(RIGHT, 1.0);
+        sync(&app);
+        assert_eq!((pulled(&app, left), pulled(&app, right)), (HELD, FREE));
+        assert_eq!(changed(&app, right), (false, false, false), "as if nobody had touched it");
+        assert_eq!((app.number(hold, left).value, app.number(hold, right).value), (1.0, 1.0));
+        assert!(app.boolean(grab, right).active && app.number(pull, right).active, "it is only at rest");
+        assert!(app.has_pose(aim, right));
+        let stage = app.space(XR_REFERENCE_SPACE_TYPE_STAGE);
+        let hand = app.action_space(aim, right, XrPosef::IDENTITY);
+        assert_ne!(app.locate(hand, stage, moment(&app)).0.location_flags & XR_SPACE_LOCATION_POSITION_TRACKED_BIT, 0);
+        assert_eq!(app.vibrate(shake, right, (XR_MIN_HAPTIC_DURATION, 0.0, 1.0)), XrResult::SUCCESS);
+        assert_eq!(world.vibrations().last().map(|felt| felt.device), Some(RIGHT));
+        app.poll();
+        assert_eq!(app.states().last(), Some(&XrSessionState::FOCUSED), "the program has the controllers as before");
+
+        // Given back while it is held, it is pressed; taken then, it lets go.
+        world.take_inputs(RIGHT, &[]);
+        sync(&app);
+        assert_eq!((pulled(&app, right), changed(&app, right)), (HELD, (true, true, true)));
+        let since = app.boolean(grab, right).since;
+        world.take_inputs(RIGHT, &taken);
+        sync(&app);
+        assert_eq!((pulled(&app, right), changed(&app, right)), (FREE, (true, true, true)));
+        assert!(app.boolean(grab, right).since > since, "it was let go of now");
+        assert_eq!((pulled(&app, left), changed(&app, left)), (HELD, (false, false, false)));
+
+        // The other hand is taken instead.
+        world.take_inputs(LEFT, &["/input/trigger/value"]);
+        sync(&app);
+        assert_eq!((pulled(&app, left), pulled(&app, right)), ((true, false, 0.0), HELD));
+        // The dashboard ends without a word.
+        world.end_dashboard();
+        sync(&app);
+        assert_eq!((pulled(&app, left), pulled(&app, right)), (HELD, HELD));
+        app.leave();
+    });
+}
+
 #[test]
 fn vibrations_reach_the_right_hand_and_the_left() {
     play(Setup::default(), |world| {

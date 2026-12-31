@@ -26,7 +26,7 @@ use crate::device;
 use crate::display;
 use crate::driver::{property_event, Driver, Run, Shared, NOT_RUNNING, NO_DEVICE};
 use crate::interfaces::{forget_queues, HostObjects};
-use crate::library::{in_words, is_loaded, without_headset, DriverLibrary, LET_GO};
+use crate::library::{in_words, is_loaded, without_headset, DriverLibrary, LET_GO, STAYS_LOADED};
 use crate::marker::Stage;
 use crate::openvr::driver_side::call;
 use crate::openvr::numbers::{event, vr_state};
@@ -157,7 +157,7 @@ struct Worker {
     running: Vec<Running>,
     /// Drivers whose library couldn't be unloaded, and why.
     leftovers: HashMap<usize, String>,
-    /// Keeps Windows' clock ticking fast enough while a driver runs.
+    /// Keeps the system's clock ticking fast enough while a driver runs.
     timer: Option<system::FineTimer>,
 }
 
@@ -319,7 +319,9 @@ impl Worker {
             forget_run(shared, driver, &run);
             // SteamVR doesn't clean up a driver that couldn't start, so none
             // expects it.
-            self.unload(driver, library);
+            if !STAYS_LOADED {
+                self.unload(driver, library);
+            }
             return Err(in_words(error));
         }
         tracing::info!(driver = driver.name(), devices = run.device_count(), "a driver was started");

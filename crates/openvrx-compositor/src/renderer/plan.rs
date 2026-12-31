@@ -7,10 +7,12 @@ use std::sync::Arc;
 
 use glam::{Quat, Vec3};
 use openvrx_config::boundary::{pattern, LEAST_OPACITY};
+use openvrx_config::Dome;
 use openvrx_core::display::DisplayGeometry;
 use openvrx_ipc::session::AppKind;
 use openvrx_ipc::shared::{DevicePose, Placement, RoomOrigins, RuntimeBlock, DEVICE_CONNECTED, DEVICE_POSE_VALID, RUNTIME_DASHBOARD_OPEN};
 
+use super::camera;
 use super::overlays::{self, Overlay};
 use super::paint::boundary::{distance_to_edge, BoundaryMesh};
 use super::paint::models::GpuModel;
@@ -245,18 +247,28 @@ impl Scenery<'_> {
         }
     }
 
-    /// The program's own surroundings, the user's panorama or SteamVR's
+    /// The program's own surroundings, the user's panorama or the
     /// background, or plain colours.
     fn surroundings(&self, sessions: &mut BTreeMap<u32, Session>, room: &RoomOrigins) -> Surroundings {
         let settings = self.settings;
         let own = self.scene.and_then(|id| sessions.get_mut(&id)).and_then(|s| s.sky().cloned());
         let (backdrop, brightness) = match (own, self.panorama) {
             (Some(sky), _) => (sky, 1.0),
-            (None, Some(image)) => (Backdrop::Panorama([image.clone(), image.clone()]), settings.brightness),
+            (None, Some(image)) => (around(image, settings.dome, room), settings.brightness),
             (None, None) if settings.place => (Backdrop::Floor { colors: settings.colors, grid: settings.grid }, settings.brightness),
             (None, None) => (Backdrop::Plain(settings.colors.horizon), settings.brightness),
         };
         Surroundings { backdrop, origin: room.standing, brightness }
+    }
+}
+
+/// The user's picture, with the size they gave it.  As long as nobody knows
+/// where the floor is, there is nothing it could stand on, and it stays
+/// endlessly far away.
+fn around(image: &Sampled, dome: Option<Dome>, room: &RoomOrigins) -> Backdrop {
+    match dome.filter(|_| camera::floor(room).is_some()) {
+        Some(dome) => Backdrop::Dome(image.clone(), dome),
+        None => Backdrop::Panorama([image.clone(), image.clone()]),
     }
 }
 
@@ -381,6 +393,22 @@ mod tests {
 
     fn near(x: f32) -> Near {
         Near { head: Placement::new(Vec3::new(x, 1.6, 0.0), Quat::IDENTITY), controllers: Vec::new(), dashboard: false }
+    }
+
+    #[test]
+    fn a_picture_has_a_size_only_where_there_is_a_floor_for_it() {
+        let gpu = Gpu::new(AdapterChoice::Software, false).expect("the software renderer works everywhere");
+        let image = openvrx_assets::Rgba { width: 2, height: 1, pixels: vec![200; 8] };
+        let image = super::super::paint::models::picture(&gpu, &image).expect("a picture");
+        let dome = Some(Dome { radius: 9.0, camera_height: 1.4 });
+        let set_up = RoomOrigins { play_area: [2.0, 2.0], ..RoomOrigins::default() };
+        let low = RoomOrigins { standing: Placement::new(Vec3::new(0.0, -0.4, 0.0), Quat::IDENTITY), ..RoomOrigins::default() };
+        for room in [set_up, low] {
+            assert!(matches!(around(&image, dome, &room), Backdrop::Dome(_, shown) if Some(shown) == dome));
+            assert!(matches!(around(&image, None, &room), Backdrop::Panorama(_)));
+        }
+        // Before anybody has set the room up, the origin may be at the head.
+        assert!(matches!(around(&image, dome, &RoomOrigins::default()), Backdrop::Panorama(_)));
     }
 
     fn look_with(config: &RuntimeConfig, near: &Near) -> BoundaryLook {

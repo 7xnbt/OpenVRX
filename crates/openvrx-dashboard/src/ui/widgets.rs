@@ -10,7 +10,7 @@ use openvrx_brand::own_icon::IconPlace;
 use openvrx_brand::theme::{font, mix, palette, with_alpha, Tone};
 use openvrx_brand::{icon_paint, icons, metrics, motion, styled};
 
-use super::mark;
+use super::{mark, mark_button};
 use crate::state::Picture;
 
 /// Height of a button.
@@ -50,6 +50,9 @@ pub fn touch_as(ui: &Ui, rect: Rect, name: &str, enabled: bool, sense: Sense) ->
     let hovered = enabled && response.hovered();
     if seen.is_positive() {
         mark(ctx, name, seen, hovered);
+        if enabled {
+            mark_button(ctx, seen);
+        }
     }
     let down = enabled && response.is_pointer_button_down_on();
     let before = ctx.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default::<bool>(id.with("down")), down));
@@ -138,7 +141,7 @@ pub fn face(ui: &Ui, rect: Rect, corner: u8, fill: Color32, hover: f32) {
 /// The same with corners that are already worked out.
 pub fn face_rounded(ui: &Ui, rect: Rect, corner: egui::CornerRadius, fill: Color32, hover: f32) {
     let p = palette();
-    let ring = Stroke::new(1.5, with_alpha(p.text_strong, 0.55 * hover));
+    let ring = Stroke::new(1.5 + 0.5 * hover, with_alpha(p.text_strong, 0.8 * hover));
     ui.painter().rect(rect, corner, fill, ring, StrokeKind::Inside);
 }
 

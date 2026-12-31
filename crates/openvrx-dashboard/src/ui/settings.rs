@@ -9,7 +9,7 @@
 use std::ops::RangeInclusive;
 
 use egui::{pos2, vec2, Align2, Color32, Id, Rect, Ui};
-use openvrx_assets::backgrounds::{self, Background};
+use openvrx_assets::backgrounds::Picture;
 use openvrx_brand::icons;
 use openvrx_brand::theme::{font, mix, palette};
 use openvrx_brand::widgets as drawn;
@@ -49,12 +49,16 @@ macro_rules! switch {
     }};
 }
 
+mod backgrounds;
 mod boundary;
 mod customize;
+mod desktop;
 mod devices;
 mod headset_tracker;
 mod steamvr;
 mod tracking;
+
+pub use desktop::screen_rows;
 
 /// Brightness of the surroundings.
 pub const BRIGHTNESS: Span = span(BRIGHTNESS_RANGE, 0.05);
@@ -346,6 +350,8 @@ fn dashboard(ui: &mut Ui, state: &State, act: &mut Vec<Action>) {
         let detail = "Where it points at nothing";
         number!(ui, rows, state, act, "laser", "Length of the pointer", detail, dashboard.laser_length, span(LASER_LENGTH_RANGE, 0.1), metres);
     });
+    desktop::pointer(ui, state, act);
+    desktop::screens(ui, state, act);
     group(ui, "Games", |ui, rows| {
         let detail = "Off: it is only asked to quit, and may stay open";
         switch!(ui, rows, state, act, "close-running", "Close the game that is running when another starts", detail, games.close_running);
@@ -383,19 +389,18 @@ fn color_parts() -> [(&'static str, &'static str, SetColor); 3] {
 
 /// Which colours of `place` can be seen: none behind a picture, only the
 /// first, the horizon's, while the surroundings are off, and all of them
-/// where SteamVR has no backgrounds.
-fn colors_seen(place: &EnvironmentConfig, found: &[Background]) -> usize {
+/// without a background.
+fn colors_seen(place: &EnvironmentConfig) -> usize {
     match place.enabled {
         false => 1,
-        true if place.panorama.is_some() || backgrounds::shown(found, &place.steamvr_background).is_some() => 0,
+        true if place.picture(Picture::included).is_some() => 0,
         true => 3,
     }
 }
 
 fn surroundings(ui: &mut Ui, state: &State, act: &mut Vec<Action>) {
     let place = &state.config.environment;
-    let found = steamvr_backgrounds();
-    let seen = colors_seen(place, &found);
+    let seen = colors_seen(place);
     group(ui, "While no application runs", |ui, rows| {
         switch!(ui, rows, state, act, "place", "Show the surroundings", "Otherwise there is only one color", environment.enabled);
         if let Some(panorama) = place.panorama.as_ref().filter(|_| place.enabled) {
@@ -405,7 +410,13 @@ fn surroundings(ui: &mut Ui, state: &State, act: &mut Vec<Action>) {
             }
         }
         if place.enabled {
-            background(ui, rows, place, &found, act);
+            let now = Some(place.background.as_str()).filter(|_| place.panorama.is_none());
+            if let Some(name) = backgrounds::choice(ui, rows, now) {
+                act.push(configure("background", name, |c, name| (c.environment.panorama, c.environment.background) = (None, name.to_owned())));
+            }
+        }
+        if seen == 0 {
+            backgrounds::size(ui, rows, state, act);
         }
         if seen == 3 {
             let names = PLACES.map(|(name, _)| name);
@@ -440,38 +451,6 @@ fn surroundings(ui: &mut Ui, state: &State, act: &mut Vec<Action>) {
         _ => group(ui, "Each color", colors),
     }
     note(ui, "A panorama of your own is chosen in the OpenVRX app on the PC.");
-}
-
-/// SteamVR's backgrounds, read from its folder at most every few seconds:
-/// the panel is drawn for every frame of the headset, and a folder read
-/// there costs frame time.
-fn steamvr_backgrounds() -> Vec<Background> {
-    use std::sync::Mutex;
-    use std::time::{Duration, Instant};
-    static FOUND: Mutex<Option<(Instant, Vec<Background>)>> = Mutex::new(None);
-    let mut found = FOUND.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    match &*found {
-        Some((when, backgrounds)) if when.elapsed() < Duration::from_secs(5) => backgrounds.clone(),
-        _ => {
-            let backgrounds = backgrounds::steamvr_backgrounds();
-            *found = Some((Instant::now(), backgrounds.clone()));
-            backgrounds
-        }
-    }
-}
-
-/// The choice between SteamVR's backgrounds, `found`, if there are any.
-fn background(ui: &mut Ui, rows: &mut Rows, place: &EnvironmentConfig, found: &[Background], act: &mut Vec<Action>) {
-    if found.is_empty() {
-        return;
-    }
-    let names: Vec<&str> = found.iter().map(|b| b.title.as_str()).collect();
-    let selected = if place.panorama.is_some() { None } else { backgrounds::shown(found, &place.steamvr_background) };
-    if let Some(index) = rows.choice(ui, "background", "Background", "The ones of your SteamVR", &names, selected) {
-        act.push(configure("background", found[index].name.clone(), |c, name| {
-            (c.environment.panorama, c.environment.steamvr_background) = (None, name);
-        }));
-    }
 }
 
 /// Colours the boundary, its parts and the devices' models can be seen in.

@@ -90,9 +90,10 @@ impl Live {
     }
 
     /// Whether there are pictures for the VR View: the compositor draws them
-    /// for it also when they go nowhere else.
+    /// for it also when they go nowhere else, and when they can't go to the
+    /// headset.  Without a headset it has no size to draw them in.
     pub fn drawing(&self) -> bool {
-        self.presenting() || self.compositor.as_ref().is_some_and(|c| c.problem.is_none() && c.render_size != [0, 0])
+        self.compositor.as_ref().is_some_and(|c| c.presenting || c.render_size != [0, 0])
     }
 
     /// The program that draws the world.  Only one at a time has the user's
@@ -163,5 +164,17 @@ mod tests {
         assert_eq!(live.scene().map(|s| s.session), Some(2));
         assert_eq!(live.name_of("test.program3"), "Program 3");
         assert_eq!(live.name_of("steam.app.1"), "steam.app.1", "without a name the key has to do");
+    }
+
+    #[test]
+    fn the_vr_view_has_pictures_also_when_the_headset_cant_show_them() {
+        let drawing = |presenting, problem: Option<&str>, render_size| {
+            let mut live = Live::default();
+            live.apply(LiveUpdate::Compositor(CompositorStatus { presenting, problem: problem.map(str::to_owned), render_size, ..Default::default() }));
+            live.drawing()
+        };
+        assert!(drawing(true, None, [1080, 1200]) && drawing(false, None, [1080, 1200]));
+        assert!(drawing(false, Some("Its cable is out."), [1080, 1200]), "they are drawn all the same");
+        assert!(!drawing(false, Some("No headset is connected."), [0, 0]) && !Live::default().drawing());
     }
 }

@@ -34,7 +34,7 @@ pub enum Mode {
 impl Mode {
     /// Two modes of old files are the same as another one with a parameter,
     /// which is the second half of the answer.
-    fn parse(name: &str) -> Option<(Self, Option<(&'static str, &'static str)>)> {
+    pub(crate) fn parse(name: &str) -> Option<(Self, Option<(&'static str, &'static str)>)> {
         let mode = match name {
             "button" | "complex_button" => Self::Button,
             "toggle_button" => Self::ToggleButton,

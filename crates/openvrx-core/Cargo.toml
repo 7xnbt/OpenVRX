@@ -21,4 +21,7 @@ tracing-subscriber.workspace = true
 glam.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]

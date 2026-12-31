@@ -219,6 +219,21 @@ pub enum AppRequest {
         /// It does.
         captured: bool,
     },
+    /// The dashboard needs single inputs of the controllers for something in
+    /// the world, while the scene application goes on: to that they are at
+    /// rest meanwhile.  Replaces what this program has said before; a device
+    /// that isn't named is given back whole.
+    ///
+    /// It ends by itself when the dashboard opens, when a device goes and with
+    /// this program's connection.  While the dashboard is open nothing can be
+    /// taken: no input is for the scene application then.  What is taken of
+    /// the other devices counts even when one isn't there, which is an error.
+    /// Only OpenVRX's own programs may.
+    TakeInputs {
+        /// OpenVR's device indices, and a bit for each of the components to
+        /// take ([`crate::shared::component_bit`]).
+        taken: Vec<(u32, u64)>,
+    },
     /// Ask the user for text.  There is one keyboard for all programs, and
     /// while it is open the scene application gets no input.
     ShowKeyboard(KeyboardRequest),
@@ -509,6 +524,7 @@ mod tests {
             arguments: "-x \"y\"".into(),
         });
         survives(AppRequest::SetRoom { room: RoomDetail { boundary: vec![[1.0, 2.0]], ..Default::default() }, keep: true });
+        survives(AppRequest::TakeInputs { taken: vec![(1, u64::MAX), (2, 1 << 63)] });
 
         let answer = AppResponse::SceneApplication(SceneApplication::default());
         let text = serde_json::to_string(&answer).unwrap();

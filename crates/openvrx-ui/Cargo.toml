@@ -38,6 +38,9 @@ openvrx-audio.workspace = true
 openvrx-assets = { workspace = true, features = ["devices", "tint", "own-pictures"] }
 openvrx-brand = { workspace = true, features = ["egui", "png"] }
 openvrx-diagnostics.workspace = true
+openvrx-compat.workspace = true
+openvrx-steamvr-import.workspace = true
+openvrx-update.workspace = true
 eframe.workspace = true
 egui.workspace = true
 glam.workspace = true
@@ -48,8 +51,25 @@ tracing.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
 raw-window-handle = "0.6"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+tokio = { workspace = true, features = ["signal"] }
+# To open the windows through X11, as eframe leaves the choice to winit.
+winit = { version = "0.30", default-features = false, features = ["x11"] }
+# What kinds of windows there are for OpenGL, which eframe doesn't look for.
+glutin = { version = "0.32", default-features = false, features = ["egl", "glx", "x11"] }
+raw-window-handle = "0.6"
+x11-dl = "2"
+# Monitors and the space on them.
+x11rb = { version = "0.13", features = ["randr"] }
+# File dialogs and the desktop's light or dark look.
+zbus = "4"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+tokio = { workspace = true, features = ["signal"] }
+
 [target.'cfg(windows)'.dependencies]
-openvrx-compat.workspace = true
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
@@ -61,6 +81,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Com",
     "Win32_System_SystemInformation",
     "Win32_UI_Controls_Dialogs",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

@@ -141,7 +141,7 @@ const VERTEX_PROGRAMS: [(Program, Layout); 8] = [
     (Program::HiddenVs, Layout::Hidden),
 ];
 
-const PIXEL_PROGRAMS: [Program; 23] = [
+const PIXEL_PROGRAMS: [Program; 28] = [
     Program::CameraPs,
     Program::CameraScreenPs,
     Program::ViewPs,
@@ -150,12 +150,17 @@ const PIXEL_PROGRAMS: [Program; 23] = [
     Program::GroundPs,
     Program::EmptyPs,
     Program::PanoramaPs,
+    Program::DomePs,
     Program::WallPs,
     Program::LinePs,
     Program::FloorPs,
     Program::ModelPs,
     Program::LensPs,
     Program::CopyPs,
+    Program::CameraViewPs,
+    Program::JoinedPs,
+    Program::DifferencePs,
+    Program::ClosenessPs,
     Program::BlendPs,
     Program::ColorPs,
     Program::BrightnessPs,

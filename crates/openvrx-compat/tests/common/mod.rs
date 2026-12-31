@@ -33,18 +33,21 @@ impl Pc {
         // What an earlier run left behind.
         let _ = std::fs::remove_dir_all(&folder);
         let steamvr = folder.join("SteamVR");
-        std::fs::create_dir_all(steamvr.join(r"bin\win64")).unwrap();
-        std::fs::write(steamvr.join(r"bin\win64\vrserver.exe"), b"").unwrap();
+        let programs = steamvr.join("bin").join(if cfg!(windows) { "win64" } else { "linux64" });
+        std::fs::create_dir_all(&programs).unwrap();
+        std::fs::write(programs.join(if cfg!(windows) { "vrserver.exe" } else { "vrserver" }), b"").unwrap();
         let home = folder.join("OpenVRX");
-        std::fs::create_dir_all(home.join(r"client\bin")).unwrap();
-        std::fs::write(home.join(r"client\bin\version.txt"), b"1").unwrap();
-        std::fs::write(home.join(r"client\bin\vrclient_x64.dll"), b"").unwrap();
+        let bin = home.join("client").join("bin");
+        let library = if cfg!(windows) { bin.join("vrclient_x64.dll") } else { bin.join("linux64").join("vrclient.so") };
+        std::fs::create_dir_all(library.parent().unwrap()).unwrap();
+        std::fs::write(bin.join("version.txt"), b"1").unwrap();
+        std::fs::write(library, b"").unwrap();
         let escaped = |path: &Path| path.display().to_string().replace('\\', "\\\\");
         let original = PATH_FILE
             .replace("{steamvr}", &escaped(&steamvr))
             .replace("{config}", &escaped(&folder.join("config")))
             .replace("{log}", &escaped(&folder.join("logs")));
-        let path_file = folder.join(r"openvr\openvrpaths.vrpath");
+        let path_file = folder.join("openvr").join("openvrpaths.vrpath");
         std::fs::create_dir_all(path_file.parent().unwrap()).unwrap();
         std::fs::write(&path_file, &original).unwrap();
         std::env::set_var("OPENVRX_HOME", &home);

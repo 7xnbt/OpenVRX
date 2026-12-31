@@ -117,19 +117,42 @@ uniform vec3 u_horizon;
 uniform vec3 u_ground_haze;
 uniform sampler2D u_panorama;
 uniform int u_use_panorama;
+uniform vec2 u_dome;
+uniform vec3 u_dome_eye;
 uniform float u_brightness;
 in vec2 v_ndc;
 out vec4 frag;
+// Where in a picture that has a size the eye sees what lies in direction d.
+// The dome is its radius and the height of its middle; the eye is as seen
+// from the middle of its floor.  `direction` in `openvrx_config::dome` is the
+// same for the processor.
+vec3 seen_in_dome(vec3 eye, vec3 d) {
+    float height = max(eye.y, 0.05);
+    vec3 from = vec3(eye.x, height - u_dome.y, eye.z);
+    float along = dot(from, d);
+    float inside = along * along - dot(from, from) + u_dome.x * u_dome.x;
+    float to_middle = sqrt(max(inside, 0.0));
+    float near = -along - to_middle, far = -along + to_middle;
+    float ground_at = height / max(-d.y, 1e-6);
+    bool on_floor = d.y < 0.0 && ground_at >= near && ground_at <= far;
+    vec3 seen = normalize(from + d * (on_floor ? ground_at : far));
+    return inside < 0.0 || far < 0.0 ? d : seen;
+}
 void main() {
     vec4 p0 = u_inv_vp * vec4(v_ndc, -1.0, 1.0);
     vec4 p1 = u_inv_vp * vec4(v_ndc, 1.0, 1.0);
     vec3 dir = normalize(p1.xyz / p1.w - p0.xyz / p0.w);
     if (u_use_panorama == 1) {
+        vec3 look = dir;
+        if (u_dome.x > 0.0) dir = seen_in_dome(u_dome_eye, look);
         // Straight ahead (-z) is the picture's middle.
         vec2 uv = vec2(atan(dir.x, -dir.z) / 6.2831853 + 0.5, acos(clamp(dir.y, -1.0, 1.0)) / 3.1415927);
         // How far the picture is shrunk, from the direction: taken from the
         // place in the picture it would jump where its two ends meet.
-        float texels = length(fwidth(dir)) * float(textureSize(u_panorama, 0).x) / 6.2831853;
+        vec3 turned = fwidth(dir), plain = fwidth(look);
+        // The dome's edge, for a camera outside, isn't something shrunk.
+        if (fwidth(float(dir == look)) > 0.0) turned = plain;
+        float texels = length(turned) * float(textureSize(u_panorama, 0).x) / 6.2831853;
         vec3 picture = textureLod(u_panorama, uv, log2(max(texels, 1.0))).rgb;
         frag = vec4(to_srgb(picture * u_brightness), 1.0);
         return;
@@ -170,6 +193,7 @@ uniform float u_grid_spacing;
 uniform float u_brightness;
 uniform int u_area;
 uniform int u_plain;
+uniform int u_picture;
 uniform vec2 u_poly[32];
 uniform int u_poly_n;
 uniform vec3 u_blobs[16];
@@ -195,13 +219,22 @@ void main() {
     // Simple lambert with the floor normal (0, 1, 0).
     float ndl = max(u_sun_dir.y, 0.0);
     vec3 c = base * (u_sky * 0.5 + u_sun_color * ndl * 0.6);
+    // A picture all around has a ground of its own: only what lies on the
+    // floor is drawn over it.
+    float cover = 1.0;
+    if (u_picture == 1) {
+        c = vec3(0.0);
+        cover = 0.0;
+    }
 
     // Soft contact shadows under devices.
     for (int i = 0; i < 16; i++) {
         if (i >= u_blob_n) break;
         vec3 b = u_blobs[i];
         float d = length(p - b.xy) / max(b.z, 0.01);
-        c *= 1.0 - 0.38 * exp(-d * d * 2.2);
+        float shadow = 0.38 * exp(-d * d * 2.2);
+        c *= 1.0 - shadow;
+        cover += (1.0 - cover) * shadow;
     }
 
     if (u_grid == 1) {
@@ -210,6 +243,7 @@ void main() {
         float line = 1.0 - min(min(g.x, g.y), 1.0);
         float fade = exp(-dist * 0.09);
         c = mix(c, u_grid_color, line * 0.35 * fade);
+        cover += (1.0 - cover) * line * 0.35 * fade;
     }
 
     if (u_area == 1 && u_poly_n >= 3) {
@@ -228,7 +262,7 @@ void main() {
     }
 
     float fog = 1.0 - exp(-dist * u_fog_density);
-    c = mix(c, u_fog_color, clamp(fog, 0.0, 1.0));
-    frag = vec4(to_srgb(tonemap(c * u_brightness)), 1.0);
+    if (u_picture == 0) c = mix(c, u_fog_color, clamp(fog, 0.0, 1.0));
+    frag = vec4(to_srgb(tonemap(c * u_brightness)), cover);
 }
 "#;

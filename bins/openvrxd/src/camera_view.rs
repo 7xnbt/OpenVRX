@@ -198,10 +198,11 @@ mod tests {
     #[test]
     fn pictures_without_room_are_made_smaller_in_their_shape() {
         let block = block("CameraViewLarge");
-        assert!(pass_on(&frame([2560, 1280], 9), &block, 1));
+        let large = [2 * MIRROR_MAX_WIDTH as u32, MIRROR_MAX_HEIGHT as u32];
+        assert!(pass_on(&frame(large, 9), &block, 1));
         let mut pixels = Vec::new();
         let info = block.read(0, 2, &mut pixels).unwrap();
-        assert_eq!((info.width, info.height), (1280, 640));
+        assert_eq!([info.width, info.height], large.map(|side| side / 2));
         assert!(pixels.iter().all(|value| *value == 9));
     }
 

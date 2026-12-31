@@ -80,7 +80,8 @@ impl ServerStream {
     pub fn client_pid(&self) -> Option<u32> {
         match self {
             #[cfg(unix)]
-            ServerStream::Unix(stream) => stream.peer_cred().ok()?.pid().map(|pid| pid as u32),
+            // 0 is one that this process can't see, such as in a container.
+            ServerStream::Unix(stream) => stream.peer_cred().ok()?.pid().and_then(|pid| u32::try_from(pid).ok()).filter(|pid| *pid != 0),
             #[cfg(windows)]
             ServerStream::Pipe(stream) => {
                 use std::os::windows::io::AsRawHandle;
@@ -234,6 +235,9 @@ pub struct Listener {
     endpoint: Endpoint,
     #[cfg(unix)]
     listener: tokio::net::UnixListener,
+    /// Locked as long as this listener is there.
+    #[cfg(unix)]
+    _claim: std::fs::File,
     #[cfg(windows)]
     listener: std::sync::Arc<std::sync::Mutex<tokio::net::windows::named_pipe::NamedPipeServer>>,
     #[cfg(windows)]
@@ -259,6 +263,33 @@ fn create_pipe_server(
         .create(name)
 }
 
+/// Claim the socket `path` for this process, by a lock on a file beside it:
+/// if another daemon already owns the socket, binding fails instead of taking
+/// it away from that one.  The system lets go of the lock when a process ends,
+/// however it ends.
+#[cfg(unix)]
+fn claim_socket(path: &std::path::Path) -> io::Result<std::fs::File> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+
+    if let Some(parent) = path.parent() {
+        // Other users have no business in there.
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(parent)?;
+    }
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(".lock");
+    let file = std::fs::OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(beside)?;
+    // SAFETY: the descriptor is open as long as `file` lives.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        return Ok(file);
+    }
+    let error = io::Error::last_os_error();
+    match error.kind() {
+        io::ErrorKind::WouldBlock => Err(io::Error::new(io::ErrorKind::AddrInUse, "another OpenVRX runtime listens there")),
+        _ => Err(error),
+    }
+}
+
 /// Maximum simultaneous named pipe instances (UI, apps, drivers).
 #[cfg(windows)]
 const PIPE_MAX_INSTANCES: usize = 64;
@@ -269,24 +300,17 @@ impl Listener {
         match endpoint {
             #[cfg(unix)]
             Endpoint::Unix(path) => {
-                if path.exists() {
-                    // A leftover socket from a crashed daemon would make bind
-                    // fail forever.
-                    let _ = std::fs::remove_file(path);
+                let failed = |source| TransportError::Listen { endpoint: endpoint.clone(), source };
+                let claim = claim_socket(path).map_err(failed)?;
+                // Whoever left a socket behind is gone, and it would make
+                // binding fail forever.
+                match std::fs::remove_file(path) {
+                    Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(failed(error)),
+                    _ => {}
                 }
-                if let Some(parent) = path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                let listener = tokio::net::UnixListener::bind(path).map_err(|source| {
-                    TransportError::Listen {
-                        endpoint: endpoint.clone(),
-                        source,
-                    }
-                })?;
-                Ok(Self {
-                    endpoint: endpoint.clone(),
-                    listener,
-                })
+                let listener = tokio::net::UnixListener::bind(path).map_err(failed)?;
+                std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).map_err(failed)?;
+                Ok(Self { endpoint: endpoint.clone(), listener, _claim: claim })
             }
             #[cfg(windows)]
             Endpoint::NamedPipe(name) => {
@@ -323,8 +347,18 @@ impl Listener {
     /// instance per client, so callers spawn a new listener state each time).
     #[cfg(unix)]
     pub async fn accept(&self) -> Result<ServerStream, TransportError> {
-        let (stream, _addr) = self.listener.accept().await.map_err(TransportError::Accept)?;
-        Ok(ServerStream::Unix(stream))
+        loop {
+            let (stream, _addr) = self.listener.accept().await.map_err(TransportError::Accept)?;
+            // The runtime starts programs and moves files for this user, so
+            // it does that for nobody else.  Root may do everything anyway.
+            // SAFETY: the call has no arguments and can't fail.
+            let own = unsafe { libc::geteuid() };
+            match stream.peer_cred() {
+                Ok(peer) if peer.uid() == own || peer.uid() == 0 => return Ok(ServerStream::Unix(stream)),
+                Ok(peer) => tracing::warn!(user = peer.uid(), "a program of another user was turned away"),
+                Err(error) => tracing::warn!(%error, "a program was turned away, because nobody knows whose it is"),
+            }
+        }
     }
 
     /// Accept one pipe connection (Windows: waits for a client to connect to
@@ -338,6 +372,17 @@ impl Listener {
         let instance = std::mem::replace(&mut *self.listener.lock().unwrap(), next);
         instance.connect().await.map_err(TransportError::Accept)?;
         Ok(ServerStream::Pipe(instance))
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Listener {
+    fn drop(&mut self) {
+        // Nobody can connect any more, and so nobody should find it.  The
+        // claim on it ends after this.
+        if let Endpoint::Unix(path) = &self.endpoint {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 

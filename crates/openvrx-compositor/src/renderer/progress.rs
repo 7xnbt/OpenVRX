@@ -5,6 +5,7 @@
 //! the card has finished: only then may programs draw into images that the
 //! work has read.
 
+use std::collections::VecDeque;
 use std::time::Duration;
 
 use windows::core::{Interface, Result};
@@ -34,6 +35,8 @@ pub struct Progress {
     fence: ID3D11Fence,
     /// Number of the last work handed over.
     submitted: u64,
+    /// Those of the work under way that is no picture for the headset.
+    besides: VecDeque<u64>,
     meters: Vec<Meter>,
     measuring: Option<usize>,
     next: usize,
@@ -63,7 +66,7 @@ impl Progress {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        Ok(Self { gpu: gpu.clone(), fence: fence.ok_or_else(missing)?, submitted: 0, meters, measuring: None, next: 0, oldest: 0 })
+        Ok(Self { gpu: gpu.clone(), fence: fence.ok_or_else(missing)?, submitted: 0, besides: VecDeque::new(), meters, measuring: None, next: 0, oldest: 0 })
     }
 
     /// Number of the last work handed over.
@@ -78,6 +81,23 @@ impl Progress {
         // A lost device reads as "everything": its textures are gone anyway,
         // but nobody must take that for a number.
         value.min(self.submitted)
+    }
+
+    /// How many pictures for the headset the card hasn't finished.
+    pub fn pictures_pending(&mut self) -> u64 {
+        let done = self.done();
+        while self.besides.front().is_some_and(|work| *work <= done) {
+            self.besides.pop_front();
+        }
+        self.submitted - done - self.besides.len() as u64
+    }
+
+    /// Something else than a picture for the headset goes to the card.  It isn't
+    /// measured, but what it reads has to stay until it is done.
+    pub fn besides(&mut self) -> Result<()> {
+        let work = self.end()?;
+        self.besides.push_back(work);
+        Ok(())
     }
 
     /// The work of a refresh begins.
@@ -175,6 +195,7 @@ mod tests {
             std::thread::yield_now();
         }
         assert_eq!(measured, [1, 2, 3, 4, 5, 6]);
+        assert_eq!(progress.pictures_pending(), 0);
         assert!(progress.measured().is_none());
         // Now there is room again.
         progress.begin();
@@ -185,5 +206,26 @@ mod tests {
             assert!(start.elapsed().as_secs() < 10);
             std::thread::yield_now();
         }
+    }
+
+    #[test]
+    fn what_is_drawn_besides_counts_as_work_but_not_as_a_picture() {
+        let gpu = Gpu::new(AdapterChoice::Software, true).expect("the software renderer works everywhere");
+        let mut progress = Progress::new(&gpu).expect("a fence and queries");
+        progress.begin();
+        assert_eq!(progress.end().expect("signalling works"), 1);
+        for work in 2..=4 {
+            progress.besides().expect("signalling works");
+            assert_eq!(progress.submitted(), work, "what it reads stays until then");
+            assert!(progress.pictures_pending() <= 1);
+        }
+        // SAFETY: plain COM call on this thread's context.
+        unsafe { gpu.context.Flush() };
+        let start = Instant::now();
+        while progress.done() < 4 {
+            assert!(start.elapsed().as_secs() < 5);
+            std::thread::yield_now();
+        }
+        assert!(progress.pictures_pending() == 0 && progress.besides.is_empty());
     }
 }

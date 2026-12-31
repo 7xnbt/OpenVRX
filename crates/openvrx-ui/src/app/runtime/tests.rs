@@ -33,12 +33,21 @@ fn app_without_runtime() -> (App, Context) {
     app(Program { file: PathBuf::from("no/such/runtime"), arguments: Vec::new() })
 }
 
+/// A script as a program, for each system's shell.
+fn script(powershell: &str, sh: &str) -> Program {
+    // The app adds arguments of its own, which the `#` leaves out; to `sh` they
+    // are arguments of the script.
+    if cfg!(windows) {
+        let arguments = ["-NoProfile", "-Command", &format!("{powershell} #")].map(String::from).to_vec();
+        Program { file: "powershell.exe".into(), arguments }
+    } else {
+        Program { file: "sh".into(), arguments: ["-c", sh].map(String::from).to_vec() }
+    }
+}
+
 /// An app whose runtime does nothing for half a minute.
-#[cfg(windows)]
 fn app_with_idle_runtime() -> (App, Context) {
-    // The app adds arguments of its own, which the `#` leaves out.
-    let arguments = ["-NoProfile", "-Command", "Start-Sleep 30 #"].map(String::from).to_vec();
-    app(Program { file: "powershell.exe".into(), arguments })
+    app(script("Start-Sleep 30", "exec sleep 30"))
 }
 
 fn connect(app: &mut App, conn: Conn) {
@@ -208,11 +217,9 @@ fn closing_openvrx_in_the_headset_closes_the_app_too() {
     assert_eq!(runtime_leaves(&mut app), [], "they don't go together");
 }
 
-#[cfg(windows)]
 #[test]
 fn the_user_hears_of_a_runtime_that_gave_up_stopping() {
-    let arguments = ["-NoProfile", "-Command", "exit 1 #"].map(String::from).to_vec();
-    let (mut app, _) = app(Program { file: "powershell.exe".into(), arguments });
+    let (mut app, _) = app(script("exit 1", "exit 1"));
     app.start_runtime(0.0);
     app.stop_runtime(1.0, false);
     let start = std::time::Instant::now();
@@ -224,7 +231,6 @@ fn the_user_hears_of_a_runtime_that_gave_up_stopping() {
     assert_eq!(app.toasts.titles(), ["The runtime didn't stop cleanly"]);
 }
 
-#[cfg(windows)]
 #[test]
 fn a_runtime_that_was_asked_to_stop_gets_its_time() {
     let (mut app, _) = app_with_idle_runtime();
@@ -240,7 +246,6 @@ fn a_runtime_that_was_asked_to_stop_gets_its_time() {
     assert_eq!(app.action, Action::None);
 }
 
-#[cfg(windows)]
 #[test]
 fn a_runtime_that_is_still_starting_is_asked_once_it_listens() {
     let (mut app, _) = app_with_idle_runtime();
@@ -257,7 +262,6 @@ fn a_runtime_that_is_still_starting_is_asked_once_it_listens() {
     assert!(!app.daemon.running());
 }
 
-#[cfg(windows)]
 #[test]
 fn a_runtime_that_never_listened_is_not_waited_for_as_long() {
     let (mut app, _) = app_with_idle_runtime();
@@ -295,10 +299,10 @@ fn a_report_without_a_runtime_says_nothing_about_the_last_one() {
 
 /// An app whose runtime ends at once with this exit code, and that knows that
 /// nobody is at its endpoint.  Its logs are in a folder of their own.
-#[cfg(windows)]
 fn app_with_runtime_that_ends(name: &str, code: u32) -> App {
-    let arguments = ["-NoProfile", "-Command", &format!("exit {} #", code as i32)].map(String::from).to_vec();
-    let (mut app, _) = app(Program { file: "powershell.exe".into(), arguments });
+    // Linux knows a crash by the signal that ended the process.
+    let sh = if code == ACCESS_VIOLATION { "kill -SEGV $$".to_owned() } else { format!("exit {}", code & 0xFF) };
+    let (mut app, _) = app(script(&format!("exit {}", code as i32), &sh));
     let logs = std::env::temp_dir().join(format!("openvrx-ui-test-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&logs);
     std::fs::create_dir_all(&logs).unwrap();
@@ -308,7 +312,6 @@ fn app_with_runtime_that_ends(name: &str, code: u32) -> App {
 }
 
 /// Let the app watch its runtime until that process has ended.
-#[cfg(windows)]
 fn watch_until_it_ends(app: &mut App, now: f64) {
     let pid = app.daemon.pid().expect("it runs");
     let start = std::time::Instant::now();
@@ -320,21 +323,16 @@ fn watch_until_it_ends(app: &mut App, now: f64) {
 }
 
 /// What the runtime writes down when it crashes.
-#[cfg(windows)]
 fn write_report(app: &App, ending: &str, place: &str) {
     let pid = app.daemon.pid().expect("it runs");
     let text = format!("OpenVRX test crashed\nprocess {pid}\nending {ending}\ncode 0xc0000005\nin {place}\n");
     std::fs::write(app.crashes.logs.join("openvrxd.crash.txt"), text).unwrap();
 }
 
-#[cfg(windows)]
 const ACCESS_VIOLATION: u32 = 0xC000_0005;
-#[cfg(windows)]
 const STARTS_AGAIN: &str = "The runtime crashed and starts again";
-#[cfg(windows)]
 const STAYS_OFF: &str = "The runtime crashed again and stays off";
 
-#[cfg(windows)]
 #[test]
 fn a_runtime_that_crashes_is_started_again_but_not_forever() {
     let mut app = app_with_runtime_that_ends("forever", ACCESS_VIOLATION);
@@ -360,7 +358,6 @@ fn a_runtime_that_crashes_is_started_again_but_not_forever() {
     let _ = std::fs::remove_dir_all(&app.crashes.logs);
 }
 
-#[cfg(windows)]
 #[test]
 fn a_driver_that_crashes_again_keeps_the_runtime_off() {
     let mut app = app_with_runtime_that_ends("driver", ACCESS_VIOLATION);
@@ -376,7 +373,6 @@ fn a_driver_that_crashes_again_keeps_the_runtime_off() {
 }
 
 /// As crash reporters in drivers do.
-#[cfg(windows)]
 #[test]
 fn a_crash_is_known_as_one_also_when_a_driver_ends_the_process() {
     for code in [1, 3, 77] {
@@ -391,7 +387,6 @@ fn a_crash_is_known_as_one_also_when_a_driver_ends_the_process() {
     }
 }
 
-#[cfg(windows)]
 #[test]
 fn a_runtime_that_was_to_end_isnt_started_again() {
     type Wish = fn(&mut App);
@@ -416,7 +411,6 @@ fn a_runtime_that_was_to_end_isnt_started_again() {
     }
 }
 
-#[cfg(windows)]
 #[test]
 fn a_runtime_that_gave_up_or_was_ended_isnt_started_again() {
     for code in [1, 0xFFFF_FFFF] {
@@ -430,7 +424,6 @@ fn a_runtime_that_gave_up_or_was_ended_isnt_started_again() {
     }
 }
 
-#[cfg(windows)]
 #[test]
 fn stop_also_keeps_a_crashed_runtime_from_starting_again() {
     let mut app = app_with_runtime_that_ends("stop", ACCESS_VIOLATION);

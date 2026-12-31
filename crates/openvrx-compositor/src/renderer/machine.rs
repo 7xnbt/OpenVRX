@@ -1,7 +1,8 @@
 //! Everything that lives on one graphics device, and what is done with it at
 //! a refresh.  When the device is lost, all of this goes at once.
 
-use openvrx_ipc::shared::MirrorBlock;
+use glam::Quat;
+use openvrx_ipc::shared::{MirrorBlock, MIRROR_LEFT, MIRROR_RIGHT, MIRROR_WITHOUT_BOUNDARY, MIRROR_WITHOUT_DASHBOARD};
 use windows::core::Error;
 
 use super::command::Opened;
@@ -94,9 +95,17 @@ impl Machine {
         self.mirrors.iter().any(Option::is_some) || viewer.is_some_and(|block| self.view.wanted(block, now_ns, refresh_ns).is_some())
     }
 
-    /// Give the picture that was drawn last to everybody who looks, and have
-    /// the card start with what it hasn't got yet.
-    pub fn pass_on(&mut self, viewer: Option<&MirrorBlock>, now_ns: u64, refresh_ns: u64) -> windows::core::Result<()> {
+    /// Give the picture that was drawn last, with the head turned like `head`,
+    /// to everybody who looks, and have the card start with what it hasn't got
+    /// yet.  What the VR View doesn't want to see is taken out of `picture`.
+    pub fn pass_on(
+        &mut self,
+        picture: &mut Picture,
+        head: Quat,
+        viewer: Option<&MirrorBlock>,
+        now_ns: u64,
+        refresh_ns: u64,
+    ) -> windows::core::Result<()> {
         if let Some(canvas) = &self.canvas {
             for (eye, mirror) in self.mirrors.iter().enumerate() {
                 if let Some(mirror) = mirror {
@@ -104,7 +113,20 @@ impl Machine {
                 }
             }
             if let Some(request) = viewer.and_then(|block| self.view.wanted(block, now_ns, refresh_ns)) {
-                self.view.draw(&self.painter, canvas, request, now_ns)?;
+                let boundary = request.flags & MIRROR_WITHOUT_BOUNDARY != 0 && picture.without_boundary();
+                let dashboard = request.flags & MIRROR_WITHOUT_DASHBOARD != 0 && picture.without_dashboard();
+                // Only then is there a difference to what the headset shows.
+                let apart = boundary || dashboard;
+                if apart {
+                    let images = self.view.apart(self.painter.gpu(), canvas.eye(0).size)?;
+                    let eyes = [(0, MIRROR_RIGHT), (1, MIRROR_LEFT)].into_iter().filter(|(_, other)| request.view != *other);
+                    let drawn: windows::core::Result<()> = eyes.map(|(eye, _)| self.painter.draw_apart(canvas, picture, eye, &images[eye])).collect();
+                    // Whatever went wrong, it may have begun to read images of
+                    // programs.
+                    self.progress.besides()?;
+                    drawn?;
+                }
+                self.view.draw(&self.painter, canvas, request, head, apart, now_ns)?;
             }
         }
         // SAFETY: plain COM call on the context of this thread.

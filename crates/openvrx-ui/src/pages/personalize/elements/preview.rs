@@ -5,7 +5,7 @@
 //! here with the same colors, corners and sizes.
 
 use egui::epaint::Shadow;
-use egui::{pos2, vec2, Align2, Color32, Frame, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Ui};
+use egui::{pos2, vec2, Align2, Color32, Frame, Margin, Painter, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui};
 use openvrx_brand::elements::{Area, Element, Weight};
 use openvrx_brand::look::{DashboardColors, Look};
 use openvrx_brand::styled::{self, Styled};
@@ -13,10 +13,15 @@ use openvrx_brand::theme::{font, mix, palette, palette_of, with_alpha, Tone};
 use openvrx_brand::widgets::{self, Btn};
 use openvrx_brand::{icons, metrics};
 
+use crate::menu::Paper;
+use crate::prefs::Prefs;
+use crate::skin::BackgroundCache;
+
 /// Draw the example of `element` in the app's look; `colors` is what the
-/// dashboard takes of it.
-pub fn show(ui: &mut Ui, element: Element, look: &Look, colors: DashboardColors) {
-    let p = palette();
+/// dashboard takes of it, and `background` keeps the status window's
+/// background, which menus have.
+pub fn show(ui: &mut Ui, element: Element, prefs: &Prefs, colors: DashboardColors, background: &mut BackgroundCache, now: f64) {
+    let (p, look) = (palette(), &prefs.look);
     if element.info().area == Area::Dashboard {
         let own = look.in_headset(colors);
         dashboard_sketch(ui, element, &own);
@@ -33,7 +38,10 @@ pub fn show(ui: &mut Ui, element: Element, look: &Look, colors: DashboardColors)
         .inner_margin(Margin::same(12))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.push_id(("preview", element.info().key), |ui| example(ui, element));
+            ui.push_id(("preview", element.info().key), |ui| match element {
+                Element::Menu | Element::MenuNote => menu(ui, prefs, background, now),
+                _ => example(ui, element),
+            });
         });
 }
 
@@ -149,9 +157,9 @@ fn example(ui: &mut Ui, element: Element) {
             widgets::spinner(ui, 24.0);
         }
         Element::StatusTitle | Element::StatusStart | Element::Splash => status_title(ui),
-        Element::Menu | Element::MenuNote => menu(ui),
         Element::Toast => toast(ui),
-        // Those of the dashboard are sketched in its own look.
+        // Menus are sketched with their background, those of the dashboard in
+        // its own look.
         _ => {}
     }
 }
@@ -193,31 +201,29 @@ fn status_title(ui: &mut Ui) {
 }
 
 /// A menu with a greyed-out entry and its note.
-fn menu(ui: &mut Ui) {
-    let p = palette();
-    let (menu, note) = (styled::of(Element::Menu), styled::of(Element::MenuNote));
+fn menu(ui: &mut Ui, prefs: &Prefs, background: &mut BackgroundCache, now: f64) {
+    let paper = Paper::new(ui.ctx(), prefs, Element::Menu, background, now);
+    let p = &paper.palette;
+    let menu = styled::with(Element::Menu, p);
     let size = menu.text_size(12.0);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().min(360.0), 96.0), Sense::hover());
     let painter = ui.painter_at(rect.expand(16.0));
     let box_rect = Rect::from_min_size(rect.min + vec2(4.0, 4.0), vec2(170.0, 3.0 * 27.0 + 2.0));
-    let radius = menu.corner(8);
-    let shadow = menu.shadow(Shadow { offset: [0, 5], blur: 14, spread: 0, color: p.shadow });
-    if shadow.blur > 0 {
-        painter.add(shadow.as_shape(box_rect, radius));
-    }
-    painter.rect(box_rect, radius, menu.fill(p.surface_top), Stroke::new(menu.border_width(1.0), menu.border(p.stroke_hi)), StrokeKind::Inside);
+    paper.paint(&painter, background, box_rect);
     for (i, (label, usable)) in [("Settings", true), ("Support", false), ("Exit", true)].into_iter().enumerate() {
         let row = Rect::from_min_size(box_rect.min + vec2(0.0, 1.0 + i as f32 * 27.0), vec2(box_rect.width(), 27.0));
         if i == 0 {
-            painter.rect_filled(row.shrink2(vec2(4.0, 1.0)), metrics::corner(5), menu.accent(p.accent_soft));
+            painter.rect_filled(row.shrink2(vec2(4.0, 1.0)), metrics::corner_points(5).min(paper.radius()), paper.highlight);
         }
         let color = if usable { menu.text(p.text_strong) } else { p.text_faint };
         painter.text(pos2(row.left() + 28.0, row.center().y), Align2::LEFT_CENTER, label, font::regular(size), color);
     }
+    let paper = Paper::new(ui.ctx(), prefs, Element::MenuNote, background, now);
+    let note = styled::with(Element::MenuNote, &paper.palette);
     let note_rect = Rect::from_min_size(pos2(box_rect.right() + 4.0, box_rect.top() + 27.0), vec2(150.0, 40.0));
-    painter.rect(note_rect, radius, note.fill(menu.fill(p.surface_top)), Stroke::new(menu.border_width(1.0), menu.border(p.stroke_hi)), StrokeKind::Inside);
+    paper.paint(&painter, background, note_rect);
     let text = "Why it is greyed out";
-    painter.text(note_rect.left_center() + vec2(9.0, 0.0), Align2::LEFT_CENTER, text, font::regular(note.text_size(12.0)), note.text(p.text));
+    painter.text(note_rect.left_center() + vec2(9.0, 0.0), Align2::LEFT_CENTER, text, font::regular(note.text_size(12.0)), note.text(paper.palette.text));
 }
 
 /// A notification.
@@ -318,15 +324,43 @@ fn dashboard_sketch(ui: &mut Ui, element: Element, look: &Look) {
         painter.rect(menu, corner(&pop, 20), pop.fill(p.bg0), line(pop.border_width(1.5) * 0.5, pop.border(p.stroke)), StrokeKind::Inside);
         painter.text(menu.center(), Align2::CENTER_CENTER, "Power", text(8.0), p.text);
     }
-    // The stock beam and cursor are a pale light, as in the headset; a thin
-    // edge keeps them visible on a light panel.
-    let (beam, cursor) = (s(Element::DashBeam), s(Element::DashCursor));
-    let (from, tip) = (at(4.0, 148.0), at(67.0, 53.0));
-    let width = beam.size(2.0) * k;
-    let beam_color = with_alpha(beam.accent(Color32::from_rgb(220, 243, 250)), beam.opacity());
-    painter.line_segment([from, tip], Stroke::new(width + 1.5, with_alpha(p.text_dim, 0.6 * beam.opacity())));
-    painter.line_segment([from, tip], Stroke::new(width, beam_color));
-    painter.circle(tip, cursor.size(4.0) * k, cursor.accent(Color32::WHITE), Stroke::new(1.0, p.text_dim));
+    pointer_sketch(&painter, [at(4.0, 148.0), at(67.0, 53.0)], k, &s(Element::DashBeam), &s(Element::DashCursor));
+}
+
+/// The beam and the cursor, as in the headset: a pale light that comes up
+/// softly at the hand and has a third left where it ends, and a dot in a thin
+/// ring.  A soft shade around them keeps them visible on a light panel.
+fn pointer_sketch(painter: &Painter, [from, tip]: [Pos2; 2], k: f32, beam: &Styled, cursor: &Styled) {
+    let side = (tip - from).normalized().rot90() * beam.size(1.8) * k;
+    let light = |t: f32| egui::emath::easing::quadratic_in_out((t / 0.25).min(1.0)) * (1.0 - 0.42 * t).powi(2) * beam.opacity();
+    let band = |wide: f32, color: &dyn Fn(f32) -> Color32| {
+        let mut mesh = egui::Mesh::default();
+        for step in 0..=24_u32 {
+            let t = step as f32 / 24.0;
+            let middle = from.lerp(tip, t);
+            for (place, color) in [(middle - side * wide, Color32::TRANSPARENT), (middle, color(t)), (middle + side * wide, Color32::TRANSPARENT)] {
+                mesh.colored_vertex(place, color);
+            }
+            if let Some(last) = step.checked_sub(1).map(|step| step * 3) {
+                for corner in [last, last + 1] {
+                    mesh.add_triangle(corner, corner + 1, corner + 3);
+                    mesh.add_triangle(corner + 1, corner + 3, corner + 4);
+                }
+            }
+        }
+        painter.add(mesh);
+    };
+    let color = beam.accent(Color32::from_rgb(220, 243, 250));
+    band(2.4, &|t| with_alpha(Color32::BLACK, 0.3 * light(t)));
+    band(4.2, &|t| with_alpha(color, 0.15 * light(t) * (1.0 - t)));
+    band(1.3, &|t| with_alpha(color, light(t)));
+
+    let (size, color) = (cursor.size(8.0) * k, cursor.accent(Color32::WHITE));
+    for (part, shade) in [(0.95, 0.15), (0.75, 0.2), (0.45, 0.3)] {
+        painter.circle_filled(tip, size * part, with_alpha(Color32::BLACK, shade));
+    }
+    painter.circle_stroke(tip, size * 0.65, Stroke::new(0.8 * k, with_alpha(color, 0.5)));
+    painter.circle_filled(tip, size * 0.3, color);
 }
 
 #[cfg(test)]
@@ -342,34 +376,45 @@ mod tests {
         let _ = ctx.run(egui::RawInput { screen_rect, ..Default::default() }, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 for element in Element::ALL {
-                    show(ui, *element, &Look::default(), DashboardColors::Theme);
+                    show(ui, *element, &Prefs::default(), DashboardColors::Theme, &mut BackgroundCache::default(), 0.0);
                 }
             });
         });
     }
 
     /// The fills of all rectangles in an element's example.
-    fn sketched(element: Element, look: &Look, colors: DashboardColors) -> Vec<Color32> {
+    fn sketched(element: Element, prefs: &Prefs, colors: DashboardColors) -> Vec<Color32> {
         let ctx = egui::Context::default();
         openvrx_brand::theme::install_fonts(&ctx);
         let output = ctx.run(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| show(ui, element, look, colors));
+            egui::CentralPanel::default().show(ctx, |ui| show(ui, element, prefs, colors, &mut BackgroundCache::default(), 0.0));
         });
         output.shapes.iter().filter_map(|shape| if let egui::Shape::Rect(rect) = &shape.shape { Some(rect.fill) } else { None }).collect()
     }
 
     #[test]
     fn the_dashboard_is_sketched_in_the_colors_it_has_in_the_headset() {
-        let mut look = Look::default();
+        let mut prefs = Prefs::default();
         for colors in DashboardColors::ALL {
-            let p = palette_of(&look.in_headset(colors));
-            let fills = sketched(Element::DashPanel, &look, colors);
+            let p = palette_of(&prefs.look.in_headset(colors));
+            let fills = sketched(Element::DashPanel, &prefs, colors);
             assert!(fills.contains(&p.bg0) && fills.contains(&p.surface_hi), "{colors:?}: {fills:?}");
         }
         // A color that is left out there isn't in the sketch either.
-        look.elements.edit(Element::DashBar, |s| s.fill = Some(openvrx_brand::elements::Paint::fixed(openvrx_brand::color::Rgb(254, 254, 254))));
+        prefs.look.elements.edit(Element::DashBar, |s| s.fill = Some(openvrx_brand::elements::Paint::fixed(openvrx_brand::color::Rgb(254, 254, 254))));
         let white = Color32::from_rgb(254, 254, 254);
-        assert!(!sketched(Element::DashBar, &look, DashboardColors::Theme).contains(&white));
-        assert!(sketched(Element::DashBar, &look, DashboardColors::Light).contains(&white));
+        assert!(!sketched(Element::DashBar, &prefs, DashboardColors::Theme).contains(&white));
+        assert!(sketched(Element::DashBar, &prefs, DashboardColors::Light).contains(&white));
+    }
+
+    #[test]
+    fn a_menu_is_sketched_on_the_status_windows_background() {
+        let mut prefs = Prefs::default();
+        prefs.skin.background.kind = crate::skin::FillKind::Solid;
+        prefs.skin.background.gradient.stops = vec![crate::skin::Rgba8([12, 80, 40, 255])];
+        let green = Color32::from_rgb(12, 80, 40);
+        assert!(sketched(Element::Menu, &prefs, DashboardColors::Theme).contains(&green));
+        prefs.surfaces.menus = false;
+        assert!(!sketched(Element::Menu, &prefs, DashboardColors::Theme).contains(&green));
     }
 }

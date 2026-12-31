@@ -345,7 +345,7 @@ fn reach(panel: &PanelState) -> u8 {
 /// Whether SteamVR is running.  It loads drivers too, and most hardware can
 /// only be used by one program at a time.
 pub fn steamvr_runs() -> bool {
-    system::program_runs("vrserver.exe").unwrap_or_else(|error| {
+    system::program_runs(system::STEAMVR_SERVER).unwrap_or_else(|error| {
         tracing::warn!(%error, "it can't be told whether SteamVR is running; it counts as not running");
         false
     })

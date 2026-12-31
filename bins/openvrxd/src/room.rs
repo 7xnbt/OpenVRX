@@ -95,6 +95,9 @@ struct Kept {
     problem: Option<String>,
     /// What was wrong with the file.
     damaged: Option<String>,
+    /// The room that was taken over isn't used, because it belongs somewhere
+    /// else.
+    elsewhere: Option<String>,
     /// The headset's tracking space, and since when it is that one.
     here: Option<(Universe, Instant)>,
 }
@@ -127,7 +130,7 @@ impl RoomKeeper {
     pub fn load(runtime: Arc<Runtime>, path: PathBuf) -> Arc<Self> {
         let (rooms, damaged) = load(&path);
         let room = rooms.room().clone();
-        let kept = Mutex::new(Kept { rooms, changed: None, problem: None, damaged, here: None });
+        let kept = Mutex::new(Kept { rooms, changed: None, problem: None, damaged, elsewhere: None, here: None });
         Arc::new(Self { runtime, path, room: watch::Sender::new(room), kept, sessions: OnceLock::new(), work: Mutex::default() })
     }
 
@@ -153,12 +156,11 @@ impl RoomKeeper {
         let mut kept = lock(&self.kept);
         let mut rooms = kept.rooms.clone();
         let here = kept.here.as_ref().map(|(here, _)| here);
-        if let Some(here) = here {
-            rooms.enter(here);
-        }
-        *rooms.room_mut(here) = room.clone();
+        rooms.replace(room.clone(), here).map_err(|problem| format!("this play area can't be used here: {problem}"))?;
         self.save(&rooms)?;
-        (kept.rooms, kept.changed, kept.problem, kept.damaged) = (rooms, None, None, None);
+        (kept.rooms, kept.changed, kept.problem, kept.damaged, kept.elsewhere) = (rooms, None, None, None, None);
+        // Nobody goes on with a setup that was begun in the room before.
+        lock(&self.work).turns.leave(None);
         self.use_room(room);
         Ok(())
     }
@@ -177,9 +179,13 @@ impl RoomKeeper {
             return;
         }
         let before = kept.rooms.room().clone();
+        let elsewhere = kept.rooms.is_from_elsewhere(&here);
         if !kept.rooms.enter(&here) {
             return;
         }
+        kept.elsewhere = elsewhere.then(|| {
+            format!("The play area you imported from SteamVR was set up in another tracking space than the one your headset is in, so it isn't used here. Check your play area {WHERE}.")
+        });
         kept.changed = Some(now);
         // Two rooms without a play area look the same, but what somebody
         // does to one doesn't belong into the other.
@@ -210,18 +216,22 @@ impl RoomKeeper {
     /// Who sets it up, and where it belongs.
     pub fn status(&self) -> RoomStatus {
         let space = lock(&self.kept).rooms.space().map(str::to_owned);
-        RoomStatus { set_up_by: lock(&self.work).turns.holder(), space, dashboard: false }
+        let work = lock(&self.work);
+        RoomStatus { set_up_by: work.turns.holder(), left: work.turns.is_left(), space, dashboard: false }
     }
 
     /// The room is being set up somewhere, or isn't any more.  Only with
-    /// `take_over` that is taken from somebody else.
-    pub fn set_up(&self, by: SetupPlace, under_way: bool, take_over: bool, now: Instant) {
+    /// `take_over` that is taken from somebody else.  `left`: the user can
+    /// still go on with it.
+    pub fn set_up(&self, by: SetupPlace, under_way: bool, take_over: bool, left: bool, now: Instant) {
         let mut work = lock(&self.work);
-        if !work.turns.tell(by, under_way, take_over, now) {
+        let was_left = work.turns.is_left();
+        work.turns.leave(left.then_some(now));
+        if !work.turns.tell(by, under_way, take_over, now) && left == was_left {
             return;
         }
         let holder = work.turns.holder();
-        tracing::info!(?holder, "the room is set up by somebody else now");
+        tracing::info!(?holder, left, "the room is set up by somebody else now");
         // The line of the one before goes with them.
         if work.drawing.is_some_and(|(owner, _)| owner.is_some() && owner != holder) {
             self.show_line(&mut work, Vec::new(), None, false, None, now);
@@ -254,8 +264,9 @@ impl RoomKeeper {
         self.runtime.events().publish(RuntimeEvent::RoomDrawing { line, wrong, by });
     }
 
-    /// Whoever was drawing or setting the room up has ended without a word:
-    /// the boundary has to show again, and somebody else can begin.
+    /// Whoever was drawing or setting the room up has ended without a word, or
+    /// didn't come back: the boundary has to show again, and somebody else can
+    /// begin.
     pub fn forget_the_silent(&self, now: Instant) {
         let mut work = lock(&self.work);
         if work.drawing.is_some_and(|(_, last)| now.saturating_duration_since(last) >= FORGOTTEN) {
@@ -263,7 +274,7 @@ impl RoomKeeper {
             self.show_line(&mut work, Vec::new(), None, false, None, now);
         }
         if work.turns.forget(now) {
-            tracing::info!("whoever set the room up says nothing any more");
+            tracing::info!("whoever set the room up says nothing any more, or didn't come back to it");
             self.runtime.events().publish(RuntimeEvent::RoomStatusChanged);
         }
     }
@@ -285,11 +296,11 @@ impl RoomKeeper {
         }
     }
 
-    /// What the user has to know: the room can't be saved, or couldn't be
-    /// read.
+    /// What the user has to know: the room can't be saved, couldn't be read,
+    /// or belongs somewhere else.
     pub fn problem(&self) -> Option<String> {
         let kept = lock(&self.kept);
-        kept.problem.clone().or_else(|| kept.damaged.clone())
+        kept.problem.clone().or_else(|| kept.damaged.clone()).or_else(|| kept.elsewhere.clone())
     }
 
     fn save(&self, rooms: &Rooms) -> Result<(), String> {
@@ -409,17 +420,17 @@ mod tests {
         let mut events = runtime.events().subscribe();
         let now = Instant::now();
         let line = vec![[0.0, 0.0], [1.0, 0.0]];
-        keeper.set_up(Pc, true, false, now);
+        keeper.set_up(Pc, true, false, false, now);
         assert_eq!((keeper.status().set_up_by, events.try_recv()), (Some(Pc), Ok(RuntimeEvent::RoomStatusChanged)));
         keeper.draw(line.clone(), None, false, Some(Pc), now).unwrap();
         assert!(matches!(events.try_recv(), Ok(RuntimeEvent::RoomDrawing { by: Some(Pc), .. })));
         // The headset can neither begin, nor draw, nor take the line away.
-        keeper.set_up(Headset, true, false, now);
+        keeper.set_up(Headset, true, false, false, now);
         keeper.draw(line.clone(), None, false, Some(Headset), now).unwrap();
         keeper.draw(Vec::new(), None, false, Some(Headset), now).unwrap();
         assert!(events.try_recv().is_err() && keeper.status().set_up_by == Some(Pc));
         // Unless the user wants to go on there: then the line goes too.
-        keeper.set_up(Headset, true, true, now);
+        keeper.set_up(Headset, true, true, false, now);
         assert!(matches!(events.try_recv(), Ok(RuntimeEvent::RoomDrawing { line, .. }) if line.is_empty()));
         assert_eq!((keeper.status().set_up_by, events.try_recv()), (Some(Headset), Ok(RuntimeEvent::RoomStatusChanged)));
         // Its app has ended without a word.
@@ -427,6 +438,63 @@ mod tests {
         assert_eq!(keeper.status().set_up_by, Some(Headset));
         keeper.forget_the_silent(now + Duration::from_secs(10));
         assert_eq!((keeper.status().set_up_by, events.try_recv()), (None, Ok(RuntimeEvent::RoomStatusChanged)));
+    }
+
+    #[test]
+    fn a_setup_that_was_left_can_be_gone_on_with_until_it_is_over() {
+        use SetupPlace::Headset;
+        let folder = std::env::temp_dir().join(format!("openvrxd-left-{}", std::process::id()));
+        let runtime = Arc::new(Runtime::new());
+        let keeper = RoomKeeper::load(Arc::clone(&runtime), folder.join("room-setup.toml"));
+        let now = Instant::now();
+        let come_back = || keeper.set_up(Headset, true, false, false, now);
+        let ends: [&dyn Fn(); 3] = [
+            &|| {
+                come_back();
+                keeper.set_up(Headset, false, false, false, now);
+            },
+            &|| keeper.replace(RoomSetup { floor_height: Some(0.25), ..Default::default() }).unwrap(),
+            &|| keeper.forget_the_silent(now + openvrx_room_setup::SETUP_KEPT),
+        ];
+        for (number, end) in ends.into_iter().enumerate() {
+            come_back();
+            keeper.set_up(Headset, false, false, true, now);
+            assert_eq!((keeper.status().set_up_by, keeper.status().left), (None, true), "{number}");
+            keeper.forget_the_silent(now + Duration::from_secs(60));
+            assert!(keeper.status().left, "{number}");
+            let mut events = runtime.events().subscribe();
+            end();
+            // Whoever waits for it hears that.
+            let heard = events.try_recv();
+            assert!(!keeper.status().left, "{number}");
+            assert!(matches!(heard, Ok(RuntimeEvent::RoomStatusChanged | RuntimeEvent::RoomChanged)), "{number}: {heard:?}");
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn an_imported_room_of_another_tracking_space_is_not_used_and_the_user_is_told() {
+        let folder = std::env::temp_dir().join(format!("openvrxd-imported-{}", std::process::id()));
+        let path = folder.join("room-setup.toml");
+        let runtime = Arc::new(Runtime::new());
+        let imported = RoomSetup { floor_height: Some(0.5), measured_in: Some(u64::MAX), ..Default::default() };
+        let space = |id| Universe { system: "lighthouse".into(), id: Some(id) };
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        // No headset has been on yet, and the runtime starts again.
+        RoomKeeper::load(Arc::clone(&runtime), path.clone()).replace(imported.clone()).unwrap();
+        let keeper = RoomKeeper::load(runtime, path);
+        assert_eq!((keeper.current(), keeper.problem()), (imported.clone(), None));
+        keeper.follow(space(8), at(0));
+        keeper.follow(space(8), at(4));
+        assert!(!keeper.current().has_play_area(), "its walls would be anywhere");
+        assert!(keeper.problem().is_some_and(|p| p.contains("another tracking space")));
+        assert!(keeper.replace(imported.clone()).is_err());
+        // Where it belongs, everything is right.
+        keeper.follow(space(u64::MAX), at(10));
+        keeper.follow(space(u64::MAX), at(14));
+        assert_eq!((keeper.current(), keeper.problem()), (imported, None));
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
