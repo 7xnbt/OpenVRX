@@ -7,8 +7,6 @@
 
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(target_os = "macos")]
-mod macos;
 #[cfg(windows)]
 mod windows;
 
@@ -16,8 +14,6 @@ use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "linux")]
 pub use linux::change_as_administrator;
-#[cfg(target_os = "macos")]
-pub use macos::change_as_administrator;
 use openvrx_apps::{default_runtimes, make_default, restore_default, DefaultOf, Restored, RuntimeFiles};
 #[cfg(windows)]
 pub use windows::change_as_administrator;

@@ -163,20 +163,9 @@ pub fn shared_now_ns() -> u64 {
     now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64
 }
 
-/// Nanoseconds on a monotonic clock that every process of this Mac shares.  It
-/// stands still while the Mac sleeps, as the system's own clock for pictures.
-#[cfg(target_os = "macos")]
-pub fn shared_now_ns() -> u64 {
-    let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // SAFETY: the call only writes the time to the pointer it is given, and
-    // every macOS since 10.12 has this clock.
-    unsafe { libc::clock_gettime(libc::CLOCK_UPTIME_RAW, &mut now) };
-    now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64
-}
-
 /// Nanoseconds on this process's own clock: there are no programs to share
 /// one with on other systems.
-#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn shared_now_ns() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
     START.get_or_init(Instant::now).elapsed().as_nanos() as u64

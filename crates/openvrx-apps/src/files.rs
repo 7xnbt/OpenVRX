@@ -16,7 +16,7 @@ pub(crate) fn read_text(path: &Path) -> io::Result<String> {
 /// isn't there yet.
 pub(crate) fn replace_file(path: &Path, content: &[u8]) -> io::Result<()> {
     // Who keeps their settings in another folder has a link here, which stays.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     let path = &std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     replace_entry(path, content)
 }
@@ -32,7 +32,7 @@ pub(crate) fn replace_entry(path: &Path, content: &[u8]) -> io::Result<()> {
     let write = || {
         let mut file = File::create(&new)?;
         // What only the user may read stays that way.
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(target_os = "linux")]
         if let Some(old) = std::fs::symlink_metadata(path).ok().filter(|about| about.is_file()) {
             file.set_permissions(old.permissions())?;
         }
@@ -50,7 +50,7 @@ pub(crate) fn replace_entry(path: &Path, content: &[u8]) -> io::Result<()> {
 
 /// Make `path` a link to `target` in one step, whatever file or link was
 /// there.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 pub(crate) fn replace_by_link(path: &Path, target: &Path) -> io::Result<()> {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
@@ -96,7 +96,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 2);
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_link_to_a_file_stays_and_so_do_its_permissions() {
         use std::os::unix::fs::PermissionsExt;

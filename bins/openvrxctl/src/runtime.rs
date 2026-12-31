@@ -165,7 +165,7 @@ async fn hardware(client: &Client) -> Done {
         return Err("the runtime answered something else".into());
     };
     if report.items.is_empty() {
-        println!("{}", if cfg!(target_os = "macos") { "VR hardware can't be looked for on macOS" } else { "no VR hardware is plugged in" });
+        println!("no VR hardware is plugged in");
     }
     for item in &report.items {
         println!("{} ({:?})", item.name, item.kind);

@@ -1,4 +1,4 @@
-//! Named shared memory and events on Linux and macOS.
+//! Named shared memory and events on Linux.
 //!
 //! They keep the rules that Windows has for such names, because the rest of
 //! OpenVRX relies on them: a name is there as long as anybody uses it, and
@@ -8,10 +8,6 @@
 //! gets the lock alone is the only user: on leaving the file is removed, and
 //! on creating one that is still there was left behind by a crash.  Names that
 //! nobody will ever use again are removed when the next runtime starts.
-//!
-//! macOS has no `/dev/shm`, and its named shared memory can neither be listed
-//! nor locked.  Ordinary files in a folder that only this user can open do the
-//! same there; the system writes them to the disk now and then.
 
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -26,30 +22,8 @@ use std::time::{Duration, Instant};
 use super::{Shareable, LAYOUT_VERSION, MAGIC};
 
 /// Where the kernel keeps shared memory.
-#[cfg(target_os = "linux")]
 pub fn folder() -> &'static Path {
     Path::new("/dev/shm")
-}
-
-/// The folder for files of this user that macOS makes at sign-in and keeps
-/// private.  It is asked for by its number and not taken from `TMPDIR`, so
-/// that it is the same one for every program.
-#[cfg(target_os = "macos")]
-pub fn folder() -> &'static Path {
-    static FOLDER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    FOLDER.get_or_init(|| {
-        let mut path = vec![0u8; libc::PATH_MAX as usize];
-        // SAFETY: the buffer is as long as said and outlives the call, which
-        // ends the text with a zero.
-        let length = unsafe { libc::confstr(libc::_CS_DARWIN_USER_CACHE_DIR, path.as_mut_ptr().cast(), path.len()) };
-        // The length counts the zero.  0 means an error, which there never
-        // was; `/tmp` does too, as files of other users are refused.
-        if length < 2 || length > path.len() {
-            return PathBuf::from("/tmp");
-        }
-        path.truncate(length - 1);
-        PathBuf::from(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(path))
-    })
 }
 
 /// What the names of all files here start with.
@@ -110,7 +84,6 @@ fn open_own(path: &Path, how: &mut OpenOptions) -> io::Result<File> {
 
 /// Make a new file as large as that, with memory for all of it.  Without
 /// that, the first use of what doesn't fit would end the process.
-#[cfg(target_os = "linux")]
 fn reserve(file: &File, size: usize) -> io::Result<()> {
     file.set_len(0)?;
     let size = libc::off_t::try_from(size).map_err(io::Error::other)?;
@@ -122,27 +95,6 @@ fn reserve(file: &File, size: usize) -> io::Result<()> {
             error => return Err(io::Error::from_raw_os_error(error)),
         }
     }
-}
-
-/// Make a new file as large as that, with room on the disk for all of it.
-/// Without that, the first use of what doesn't fit would end the process.
-#[cfg(target_os = "macos")]
-fn reserve(file: &File, size: usize) -> io::Result<()> {
-    file.set_len(0)?;
-    let mut room = libc::fstore_t {
-        fst_flags: libc::F_ALLOCATEALL,
-        // From the end of the file, which is empty.
-        fst_posmode: libc::F_PEOFPOSMODE,
-        fst_offset: 0,
-        fst_length: libc::off_t::try_from(size).map_err(io::Error::other)?,
-        fst_bytesalloc: 0,
-    };
-    // SAFETY: the descriptor is open as long as `file` is borrowed, and the
-    // structure is the one that this command takes.
-    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_PREALLOCATE, &raw mut room) } == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    file.set_len(size as u64)
 }
 
 /// Held for the moment in which somebody comes to a name or leaves it.  A
@@ -371,8 +323,7 @@ impl<T: Shareable> std::ops::Deref for SharedBlock<T> {
 
 /// A named event that wakes one waiter per signal: a word in shared memory
 /// that is 1 while a signal waits for somebody, with the kernel's futex to
-/// sleep on.  Before version 14.4 macOS has no such thing for programs, so
-/// whoever waits there looks at the word again and again.
+/// sleep on.
 pub struct NamedEvent {
     memory: Mapped,
     name: String,
@@ -413,15 +364,13 @@ impl NamedEvent {
             if self.word().swap(0, Ordering::Acquire) == 1 {
                 return true;
             }
-            let waited = began.elapsed();
-            let Some(left) = timeout.checked_sub(waited).filter(|left| !left.is_zero()) else { return false };
+            let Some(left) = timeout.checked_sub(began.elapsed()).filter(|left| !left.is_zero()) else { return false };
             // Why it returned doesn't matter: the word says whether there was
             // a signal.
-            self.sleep(left, waited);
+            self.sleep(left);
         }
     }
 
-    #[cfg(target_os = "linux")]
     fn wake(&self) {
         // SAFETY: the word is there until drop.  Without waiters the call
         // does nothing.
@@ -429,23 +378,10 @@ impl NamedEvent {
     }
 
     /// Sleep while the word is 0, at most for `left`.
-    #[cfg(target_os = "linux")]
-    fn sleep(&self, left: Duration, _waited: Duration) {
+    fn sleep(&self, left: Duration) {
         let left = libc::timespec { tv_sec: left.as_secs().min(i64::MAX as u64) as libc::time_t, tv_nsec: left.subsec_nanos().into() };
         // SAFETY: the word and the time outlive the call.
         unsafe { libc::syscall(libc::SYS_futex, self.word().as_ptr(), libc::FUTEX_WAIT, 0, &left as *const libc::timespec) };
-    }
-
-    /// Nothing to do: whoever waits looks by itself.
-    #[cfg(target_os = "macos")]
-    fn wake(&self) {}
-
-    /// Sleep for a moment, at most for `left`: short at first, for signals
-    /// that follow each other closely, and longer the longer it takes.
-    #[cfg(target_os = "macos")]
-    fn sleep(&self, left: Duration, waited: Duration) {
-        let pause = (waited / 8).clamp(Duration::from_micros(100), Duration::from_millis(4));
-        std::thread::sleep(pause.min(left));
     }
 
     /// The same for a timeout of a few milliseconds, which Linux keeps to
@@ -627,7 +563,6 @@ mod tests {
         assert_eq!(woken, 1);
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn other_programs_hear_the_signal() {
         let name = name("program");

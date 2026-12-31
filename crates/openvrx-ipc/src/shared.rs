@@ -1167,10 +1167,10 @@ fn other_layout(name: &str, layout: u32, size: u32, expected: usize) -> std::io:
     )
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 mod linux;
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 pub use linux::{folder, remove_left_behind, NamedEvent, SharedBlock};
 #[cfg(windows)]
 pub use mapping::{NamedEvent, SharedBlock};
@@ -1628,7 +1628,7 @@ mod tests {
         assert!(DisplayClock::default().since_vsync(5).is_none());
     }
 
-    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn blocks_can_be_shared_by_name() {
         let name = format!("Local\\OpenVRX.test.{}", std::process::id());
@@ -1656,7 +1656,7 @@ mod tests {
         assert!(SharedBlock::<RuntimeBlock>::open(&name, false).is_err(), "outlived its users");
     }
 
-    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn events_wake_once() {
         use std::time::Duration;

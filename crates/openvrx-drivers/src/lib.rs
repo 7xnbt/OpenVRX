@@ -83,7 +83,7 @@
 //! `cargo run -p openvrx-drivers --example run_driver -- <name> [seconds]`
 //! runs one driver in a process of its own and prints what comes of it.
 
-#![cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#![cfg(any(windows, target_os = "linux"))]
 
 mod bridge;
 mod camera;

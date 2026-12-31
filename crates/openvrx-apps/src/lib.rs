@@ -39,7 +39,7 @@
 //! Steam, SteamVR and other programs' files are only ever read.  What is in
 //! them is taken for data: something broken costs one entry, and is reported.
 
-#![cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#![cfg(any(windows, target_os = "linux"))]
 
 mod application;
 mod defaults;
@@ -50,7 +50,7 @@ mod json;
 mod keyvalues;
 mod launch;
 mod library;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 mod linux;
 mod manifest;
 mod recall;
@@ -65,7 +65,7 @@ mod view;
 mod win;
 
 /// What is different on each system, under the same names.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 use linux as system;
 #[cfg(windows)]
 use win as system;

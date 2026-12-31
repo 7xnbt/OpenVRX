@@ -3,15 +3,15 @@
 
 mod appinfo;
 mod launch_option;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 mod linux;
 pub(crate) mod pictures;
 #[cfg(windows)]
 mod windows;
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 use linux as system;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 pub(crate) use linux::program;
 pub(crate) use system::{find, is_running};
 #[cfg(windows)]

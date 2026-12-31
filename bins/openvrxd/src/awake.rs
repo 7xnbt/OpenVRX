@@ -5,8 +5,6 @@
 
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(target_os = "macos")]
-mod macos;
 #[cfg(windows)]
 mod windows;
 
@@ -14,8 +12,6 @@ use std::time::Duration;
 
 #[cfg(target_os = "linux")]
 pub use linux::Awake;
-#[cfg(target_os = "macos")]
-pub use macos::Awake;
 #[cfg(windows)]
 pub use windows::Awake;
 

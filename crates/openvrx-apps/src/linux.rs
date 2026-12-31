@@ -1,23 +1,13 @@
-//! What several parts of the crate need from Linux and macOS: the counterpart
-//! of the `win` module, with the same names.
-
-#[cfg(target_os = "macos")]
-mod macos;
+//! What several parts of the crate need from Linux: the counterpart of the
+//! `win` module, with the same names.
 
 use std::ffi::OsString;
-#[cfg(target_os = "linux")]
 use std::io;
-#[cfg(target_os = "linux")]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
 
-#[cfg(target_os = "macos")]
-pub(crate) use macos::{now, processes, Process};
-
 /// What the system is called in messages.
-pub(crate) const NAME: &str = if cfg!(target_os = "macos") { "macOS" } else { "Linux" };
-/// Why nothing is started on macOS, for the user.
-pub(crate) const NO_PROGRAMS: &str = "Starting VR apps isn't available on macOS: there are none that could use OpenVRX.";
+pub(crate) const NAME: &str = "Linux";
 
 /// On Windows this lets the other threads of the process go first.  Here it
 /// does nothing: a thread that has stepped back may not come forward again
@@ -107,7 +97,6 @@ fn in_other_letters(folder: &Path, name: &str) -> Option<PathBuf> {
 
 /// The number at `index` of a process' `stat`, counted from the one after its
 /// name, which may have spaces and brackets in it.
-#[cfg(target_os = "linux")]
 fn stat(id: u32, index: usize) -> Option<u64> {
     let text = std::fs::read(format!("/proc/{id}/stat")).ok()?;
     let text = String::from_utf8_lossy(&text);
@@ -116,7 +105,6 @@ fn stat(id: u32, index: usize) -> Option<u64> {
 }
 
 /// How long the PC has been running, in the units of [`Process::started`].
-#[cfg(target_os = "linux")]
 pub(crate) fn now() -> u64 {
     let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     // SAFETY: `time` outlives the call; `sysconf` has no preconditions.
@@ -126,7 +114,6 @@ pub(crate) fn now() -> u64 {
 }
 
 /// A process, whether it still runs or not.
-#[cfg(target_os = "linux")]
 #[derive(Debug)]
 pub(crate) struct Process {
     id: u32,
@@ -134,7 +121,6 @@ pub(crate) struct Process {
     file: OwnedFd,
 }
 
-#[cfg(target_os = "linux")]
 impl Process {
     /// Open it.  `None` when it has ended completely.
     pub fn open(id: u32) -> Option<Self> {
@@ -187,7 +173,6 @@ impl Process {
 }
 
 /// The ids of all processes, each with that of the process that started it.
-#[cfg(target_os = "linux")]
 pub(crate) fn processes() -> io::Result<Vec<(u32, u32)>> {
     let folders = std::fs::read_dir("/proc")?;
     let ids = folders.flatten().filter_map(|folder| folder.file_name().to_str()?.parse().ok());

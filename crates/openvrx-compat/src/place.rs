@@ -40,9 +40,6 @@ pub fn runtime_files() -> RuntimeFiles {
 /// change the PC's registration, only one in a file of its own
 /// ([`PATH_FILE_VARIABLE`]).  The error says why, for the log.
 pub fn may_register() -> Result<(), String> {
-    if cfg!(target_os = "macos") {
-        return Err("macOS has neither SteamVR nor VR programs, so OpenVRX doesn't stand in for SteamVR there".into());
-    }
     if instance_suffix().is_empty() || std::env::var_os(PATH_FILE_VARIABLE).is_some_and(|file| !file.is_empty()) {
         return Ok(());
     }
@@ -124,7 +121,7 @@ pub(crate) fn lock_name() -> String {
 
 /// Two spellings of one folder: SteamVR writes folders with a slash at the
 /// end.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 pub fn same_folder(a: &Path, b: &Path) -> bool {
     // Upper and lower case are different here.
     let plain = |path: &Path| path.to_string_lossy().trim_end_matches('/').to_owned();

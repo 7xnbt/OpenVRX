@@ -59,7 +59,7 @@ impl Deref for Started {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn steam_game(launched: &Launched) -> Option<u32> {
     launched.steam_game()
 }

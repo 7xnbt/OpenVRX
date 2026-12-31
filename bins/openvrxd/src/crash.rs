@@ -8,13 +8,10 @@
 //! Some crashes never get there.  Windows ends a process at once when its heap
 //! is broken or a program gives up by itself (`abort`), and a driver's thread
 //! that has used up its stack has none left for this.  That last one is the
-//! same on Linux, where a program that gives up does leave a report.  macOS
-//! writes reports itself, so there is none of this kind.
+//! same on Linux, where a program that gives up does leave a report.
 
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(target_os = "macos")]
-mod macos;
 #[cfg(windows)]
 mod windows;
 
@@ -29,13 +26,10 @@ use openvrx_core::logging;
 
 #[cfg(target_os = "linux")]
 pub use linux::stay;
-#[cfg(target_os = "macos")]
-pub use macos::stay;
 #[cfg(windows)]
 pub use windows::stay;
 
 /// More callers than this are of no interest.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 const MOST_CALLERS: usize = 40;
 
 /// The report's file, opened before anything went wrong, and its first lines.
@@ -70,7 +64,6 @@ pub fn note_ending() {
 }
 
 /// One line at a time in memory of its own, so that nothing is allocated.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 struct Line<'a> {
     file: &'a File,
     text: [u8; 600],
@@ -78,7 +71,6 @@ struct Line<'a> {
 }
 
 impl<'a> Line<'a> {
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
     fn new(file: &'a File) -> Self {
         Self { file, text: [0; 600], length: 0 }
     }

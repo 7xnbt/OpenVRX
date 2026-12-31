@@ -68,23 +68,15 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
             widgets::card(ui, |ui| {
                 widgets::card_header(ui, icons::SIGN_OUT, "Shutdown", None, |_| {});
                 ui.add_space(8.0);
-                let off = if platform::PREVIEW {
-                    "Off: it keeps running when OpenVRX closes."
-                } else {
-                    "Off: it keeps running for games, and ends when SteamVR starts while nothing uses it."
-                };
                 widgets::setting_row(
                     ui,
                     "Stop the runtime on exit",
-                    off,
+                    "Off: it keeps running for games, and ends when SteamVR starts while nothing uses it.",
                     |ui| widgets::toggle(ui, &mut ctx.prefs.stop_runtime_on_exit),
                 );
             });
-            // There are no games for it on macOS.
-            if !platform::PREVIEW {
-                ui.add_space(12.0);
-                compat::show(ui, ctx);
-            }
+            ui.add_space(12.0);
+            compat::show(ui, ctx);
         },
     );
     if *ctx.prefs != before {

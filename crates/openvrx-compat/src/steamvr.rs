@@ -29,7 +29,7 @@ pub const PROGRAMS: [&str; 9] = [
     "vrservice.exe",
 ];
 /// Programs of SteamVR that run while it runs.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 pub const PROGRAMS: [&str; 9] = [
     "vrserver",
     "vrmonitor",
@@ -48,14 +48,14 @@ pub const PROGRAMS: [&str; 9] = [
 const CORE: [&str; 4] = ["vrserver.exe", "vrmonitor.exe", "vrcompositor.exe", "vrstartup.exe"];
 /// The ones whose presence means that SteamVR runs; the others are helpers
 /// that may outlive it for a moment.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 const CORE: [&str; 4] = ["vrserver", "vrmonitor", "vrcompositor", "vrstartup"];
 
 /// The program whose window is SteamVR's; closing it ends SteamVR.
 #[cfg(windows)]
 const MONITOR: &str = "vrmonitor.exe";
 /// The program whose window is SteamVR's; closing it ends SteamVR.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 const MONITOR: &str = "vrmonitor";
 
 /// A process of SteamVR.

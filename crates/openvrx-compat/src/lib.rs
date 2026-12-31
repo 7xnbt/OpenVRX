@@ -35,7 +35,7 @@
 //! own folder from `OPENVRX_HOME`; a runtime for tests (`OPENVRX_INSTANCE`)
 //! only touches a file named by `VR_PATHREG_OVERRIDE` ([`may_register`]).
 
-#![cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#![cfg(any(windows, target_os = "linux"))]
 
 mod guard;
 mod holders;

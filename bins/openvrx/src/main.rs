@@ -62,7 +62,7 @@ fn dashboard() -> i32 {
 
 #[cfg(not(windows))]
 fn dashboard() -> i32 {
-    eprintln!("The dashboard in the headset isn't available on {}.", if cfg!(target_os = "macos") { "macOS" } else { "Linux yet" });
+    eprintln!("The dashboard in the headset isn't available on Linux yet.");
     1
 }
 
@@ -77,10 +77,8 @@ fn app_programs() -> openvrx_ui::Programs {
 }
 
 fn runtime_programs() -> openvrxd::Programs {
-    // macOS has none, and the runtime says already that it shows no picture.
-    let panel = std::env::current_exe().ok().filter(|_| !cfg!(target_os = "macos"));
     openvrxd::Programs {
-        dashboard: panel.map(|file| openvrxd::dashboard::Program { file, arguments: vec![mode::DASHBOARD.into()] }),
+        dashboard: std::env::current_exe().ok().map(|file| openvrxd::dashboard::Program { file, arguments: vec![mode::DASHBOARD.into()] }),
         mode: vec![mode::DAEMON.into()],
         client: include!(concat!(env!("OUT_DIR"), "/libraries.rs")),
     }

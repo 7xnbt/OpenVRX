@@ -88,7 +88,7 @@ impl DriverManifest {
                 "manifest".into(),
             ));
         }
-        // `windows`, `linux` or `macos`.
+        // `windows` or `linux`.
         let supported = std::env::consts::OS;
         if !self.os.eq_ignore_ascii_case(supported) {
             return Err(ManifestError::UnsupportedOs(

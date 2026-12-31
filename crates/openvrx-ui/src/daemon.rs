@@ -72,9 +72,9 @@ fn how(pid: u32, status: std::process::ExitStatus) -> Exit {
     Exit::of(pid, status.code())
 }
 
-/// The signals with which Linux and macOS end a program for a mistake of its own, by
+/// The signals with which Linux ends a program for a mistake of its own, by
 /// their names.  Others, such as SIGKILL, come from somebody who ends it.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 const CRASHES: [(i32, &str); 7] = [
     (libc::SIGSEGV, "SIGSEGV"),
     (libc::SIGABRT, "SIGABRT"),
@@ -85,13 +85,13 @@ const CRASHES: [(i32, &str); 7] = [
     (libc::SIGSYS, "SIGSYS"),
 ];
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn crash_text(signal: u32) -> String {
     let name = CRASHES.iter().find(|(number, _)| *number as u32 == signal).map_or("a signal", |(_, name)| name);
     format!("{name}, signal {signal}")
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn how(pid: u32, status: std::process::ExitStatus) -> Exit {
     use std::os::unix::process::ExitStatusExt;
     match status.signal() {
@@ -134,8 +134,7 @@ impl DaemonControl {
         DaemonControl { program: self.program.clone(), child: self.child.take(), started: self.started.take() }
     }
 
-    /// Start the daemon with the hardware that is plugged in, or with
-    /// simulated devices where OpenVRX is only a preview.
+    /// Start the daemon with the hardware that is plugged in.
     pub fn start(&mut self) -> Result<(), String> {
         if self.child.is_some() {
             return Ok(());
@@ -144,14 +143,9 @@ impl DaemonControl {
         let exe = &program.file;
         let mut cmd = Command::new(exe);
         cmd.args(&program.arguments);
-        if crate::platform::PREVIEW {
-            // Nothing real can be used here.
-            cmd.args(["--simulate", "generic"]);
-        } else {
-            // Real hardware only.  It is the runtime's default too; saying so
-            // keeps a runtime from before that default real as well.
-            cmd.arg("--no-simulator");
-        }
+        // Real hardware only.  It is the runtime's default too; saying so
+        // keeps a runtime from before that default real as well.
+        cmd.arg("--no-simulator");
         cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         #[cfg(windows)]
         {
@@ -162,7 +156,7 @@ impl DaemonControl {
         }
         // Ctrl+C in the app's terminal is for the app, which ends the runtime
         // properly.
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(target_os = "linux")]
         std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
         let child = cmd.spawn().map_err(|e| format!("could not start {}: {e}", exe.display()))?;
         tracing::info!(pid = child.id(), exe = %exe.display(), "runtime started");
@@ -222,7 +216,7 @@ fn locate() -> Option<Program> {
 mod tests {
     use super::*;
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     #[test]
     fn only_a_crash_counts_as_one() {
         use std::os::unix::process::ExitStatusExt;

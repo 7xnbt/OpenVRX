@@ -134,12 +134,12 @@ fn a_camera_that_runs_without_pictures_is_started_again() {
     let (started, headset, feed) = with_camera(&place, "stuck");
     feed.set_allowed(true, StreamRequest::default());
     assert!(feed.toggle());
-    let told = || matches!(feed.state(), CameraState::Failed(why) if why.contains("sends no pictures"));
-    wait_until("the user is told", told);
+    let told = |state: &CameraState| matches!(state, CameraState::Failed(why) if why.contains("sends no pictures"));
+    wait_until("the user is told", || told(&feed.state()));
     // Nobody touches anything in OpenVRX.
     wait_until("pictures come", || {
         let state = feed.state();
-        assert!(told() || matches!(state, CameraState::Streaming { .. }), "the reason stays until it works: {state:?}");
+        assert!(told(&state) || matches!(state, CameraState::Streaming { .. }), "the reason stays until it works: {state:?}");
         feed.latest().is_some()
     });
     let calls = started.ask(&headset, "camera");

@@ -6,8 +6,6 @@
 
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(target_os = "macos")]
-mod macos;
 #[cfg(windows)]
 mod windows;
 
@@ -16,8 +14,6 @@ use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "linux")]
 use linux as system;
-#[cfg(target_os = "macos")]
-use macos as system;
 use openvrx_core::logging;
 #[cfg(windows)]
 use windows as system;

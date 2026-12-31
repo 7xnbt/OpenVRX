@@ -33,7 +33,7 @@ impl TempFolder {
             std::fs::create_dir_all(folder).expect("a folder for this test");
         }
         std::fs::write(&path, content).expect("a file for this test");
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(target_os = "linux")]
         std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("a program for this test");
         path
     }

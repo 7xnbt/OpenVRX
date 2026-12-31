@@ -135,11 +135,7 @@ fn native_card(ui: &mut Ui, ctx: &mut PageCtx<'_>, info: &RuntimeInfo, config: &
         widgets::setting_row(ui, "Tell me when a headset's driver is off", help, |ui| widgets::toggle(ui, &mut config.drivers.tell_when_off));
         added_folders(ui, ctx, config);
         if simulated {
-            let text = if crate::platform::PREVIEW {
-                "The runtime makes its devices up, as there are no headset drivers for macOS."
-            } else {
-                "The runtime was started with simulated hardware for testing, so no driver runs. Started from OpenVRX, it uses what is plugged in."
-            };
+            let text = "The runtime was started with simulated hardware for testing, so no driver runs. Started from OpenVRX, it uses what is plugged in.";
             widgets::callout(ui, icons::INFO, Tone::Info, text);
         }
         if info.native_drivers.is_empty() {

@@ -79,7 +79,7 @@ mod imp {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 mod imp {
     use std::path::Path;
 

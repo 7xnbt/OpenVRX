@@ -43,13 +43,6 @@ fn short(monitor: &str) -> &str {
     monitor.trim_start_matches(r"\\.\")
 }
 
-/// Why no monitor can be chosen.
-const NO_OTHER: &str = if platform::PREVIEW {
-    "OpenVRX can't show the picture on a monitor on macOS."
-} else {
-    "There is only one monitor, and the picture would cover the desktop on it."
-};
-
 pub fn card(ui: &mut Ui, model: &Model, output: &mut OutputChoice) {
     let p = palette();
     widgets::card(ui, |ui| {
@@ -91,7 +84,7 @@ pub fn card(ui: &mut Ui, model: &Model, output: &mut OutputChoice) {
                 }
             });
         } else if ui.data(|d| d.get_temp(egui::Id::new("output-no-second")).unwrap_or(false)) {
-            widgets::callout(ui, icons::INFO, Tone::Info, NO_OTHER);
+            widgets::callout(ui, icons::INFO, Tone::Info, "There is only one monitor, and the picture would cover the desktop on it.");
         }
         status(ui, model, output);
     });

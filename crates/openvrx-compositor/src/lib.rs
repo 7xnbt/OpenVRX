@@ -14,9 +14,9 @@
 //!
 //! The compositor that draws is in `renderer` (feature `renderer`).  Crates that
 //! only need the interface build without it.  It needs Windows; on Linux there is
-//! no picture yet, and none on macOS.
+//! no picture yet.
 
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod api;
 #[cfg(windows)]
 pub mod gpu;

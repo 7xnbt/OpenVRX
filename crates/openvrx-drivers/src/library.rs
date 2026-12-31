@@ -10,12 +10,12 @@ use crate::openvr::numbers::{init_error, init_error_text};
 use crate::openvr::{HmdDriverFactory, Pointer, ServerProviderVtable};
 use crate::sync::lock;
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 mod linux;
 #[cfg(windows)]
 mod windows;
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 pub(crate) use linux::{is_loaded, search_also_in, DriverLibrary};
 #[cfg(windows)]
 pub(crate) use windows::{is_loaded, search_also_in, DriverLibrary};

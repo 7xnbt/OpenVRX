@@ -31,7 +31,7 @@ impl Pc {
             path_file: folder.at(r"openvr\openvrpaths.vrpath"),
             #[cfg(windows)]
             machine: private_registry(&folder.path().join("registry.dat")).unwrap(),
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(target_os = "linux")]
             machine: openxr::Place { user: folder.at("home/openxr/1"), system: vec![folder.at("etc/openxr/1")] },
             data: folder.path().join("data"),
         };
@@ -57,7 +57,7 @@ impl Pc {
         self.defaults.machine.read(openxr::KEY, openxr::VALUE).unwrap()
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     fn openxr(&self) -> Option<PathBuf> {
         std::fs::read_link(self.defaults.machine.user.join("active_runtime.json")).ok()
     }

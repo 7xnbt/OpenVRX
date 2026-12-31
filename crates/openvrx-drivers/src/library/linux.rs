@@ -1,5 +1,4 @@
-//! A driver's library on Linux.  On macOS none is loaded: nobody makes headset
-//! drivers for it.
+//! A driver's library on Linux.
 //!
 //! It is never unloaded.  Libraries written in C++ often can't be: the
 //! compiler marks parts of them as unique in the process, and the loader
@@ -38,9 +37,6 @@ impl DriverLibrary {
     /// Load a library and ask for its provider.  This runs its own code, so
     /// anything can happen.  The error is for the user to read.
     pub fn load(file: &Path) -> Result<Self, String> {
-        if cfg!(target_os = "macos") {
-            return Err("headset drivers aren't available on macOS".into());
-        }
         let _there = InFolder::of(file);
         let module = open_with_what_it_needs(file)?;
         // SAFETY: the library is loaded, and the name ends with a zero.

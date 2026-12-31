@@ -7,17 +7,11 @@
 
 use std::time::{Duration, Instant};
 
-#[cfg(target_os = "macos")]
-mod macos;
-
-#[cfg(target_os = "macos")]
-pub use macos::{ids, parent_of, program_of, Process};
-
 /// A number can be given out again between two looks, and then nothing seems
 /// to have changed.  So the list is worth a look after this long in any case.
-/// On Linux and macOS a process can also become another program and keep its
-/// number, which is how scripts start what they are for.
-const LONGEST: Duration = Duration::from_secs(if cfg!(any(target_os = "linux", target_os = "macos")) { 5 } else { 60 });
+/// On Linux a process can also become another program and keep its number,
+/// which is how scripts start what they are for.
+const LONGEST: Duration = Duration::from_secs(if cfg!(target_os = "linux") { 5 } else { 60 });
 
 /// Remembers which processes there were.
 #[derive(Debug, Default)]
@@ -98,7 +92,7 @@ fn without_note(file: std::path::PathBuf) -> std::path::PathBuf {
 
 /// Whether this process was started so that a signal does nothing to it, as
 /// `nohup` does with `SIGHUP`.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 pub fn is_ignored(signal: libc::c_int) -> bool {
     // SAFETY: only asks, into a structure of plain data that outlives the
     // call.
@@ -108,7 +102,7 @@ pub fn is_ignored(signal: libc::c_int) -> bool {
     }
 }
 
-#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn ids() -> Option<Vec<u32>> {
     None
 }
@@ -154,7 +148,7 @@ mod tests {
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
-    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn this_process_is_among_them() {
         assert!(ids().unwrap().contains(&std::process::id()));

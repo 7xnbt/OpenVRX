@@ -1,4 +1,4 @@
-//! How an application is started on Linux.  On macOS none is, see [`check`].
+//! How an application is started on Linux.
 //!
 //! Steam starts its own games: nearly all VR games are programs for another
 //! system that need Steam's Proton, and the others want the libraries that
@@ -24,7 +24,7 @@ use super::{prepare, uses, Order, RuntimeFiles};
 use crate::application::same_path;
 use crate::defaults::{default_runtimes, DefaultRuntimes};
 use crate::steam;
-use crate::system::{now, processes, Process, NO_PROGRAMS};
+use crate::system::{now, processes, Process};
 
 /// How long to wait for somebody who still writes a program, such as an
 /// update of it.  Linux doesn't start it before that.
@@ -114,9 +114,6 @@ impl Launched {
 /// Whether something can be started, as far as that shows before.  The error
 /// is a reason for the user.
 pub(crate) fn check(order: &Order, runtime: &RuntimeFiles) -> Result<(), String> {
-    if cfg!(target_os = "macos") {
-        return Err(NO_PROGRAMS.into());
-    }
     match order.steam {
         Some(_) => {
             steam::program()?;
@@ -128,9 +125,6 @@ pub(crate) fn check(order: &Order, runtime: &RuntimeFiles) -> Result<(), String>
 
 /// Start something.  The error is a reason for the user.
 pub(crate) fn start(order: Order, runtime: &RuntimeFiles) -> Result<Launched, String> {
-    if cfg!(target_os = "macos") {
-        return Err(NO_PROGRAMS.into());
-    }
     match order.steam {
         Some((id, _)) => {
             let mut notes = Vec::new();

@@ -1,4 +1,4 @@
-//! What Linux and macOS do for the runtime as a whole.
+//! What Linux does for the runtime as a whole.
 
 use std::io::Write;
 
@@ -72,9 +72,9 @@ impl Told {
     }
 }
 
-/// These systems give a program more than others only when it has extra rights.
+/// Linux gives a program more than others only when it has extra rights.
 pub fn raise_priority() {
-    tracing::info!("the runtime keeps a normal priority on {}; tracking may suffer while programs keep every core busy", if cfg!(target_os = "macos") { "macOS" } else { "Linux" });
+    tracing::info!("the runtime keeps a normal priority on Linux; tracking may suffer while programs keep every core busy");
 }
 
 /// Remove the shared memory of programs that ended without doing it, which

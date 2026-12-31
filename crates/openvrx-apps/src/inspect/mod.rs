@@ -3,7 +3,7 @@
 //! OpenVRX.  Nothing is started or loaded for that, and only the usual places
 //! are looked at, so that a large game doesn't cost more than a small one.
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 mod linux;
 mod pe;
 #[cfg(windows)]
@@ -16,7 +16,7 @@ pub(crate) use pe::Machine;
 use serde::{Deserialize, Serialize};
 
 use crate::files::below;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 use linux as system;
 use system::headers;
 pub(crate) use system::unsuitable;
@@ -187,7 +187,7 @@ pub(crate) mod samples {
     use super::pe::{sample, Machine};
 
     /// The front of a program for Linux, for this kind of processor.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     pub fn elf(machine: u16) -> Vec<u8> {
         let mut data = b"\x7FELF\x02\x01\x01".to_vec();
         data.resize(18, 0);

@@ -1,6 +1,6 @@
 //! There is one runtime at a time.
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 mod linux;
 #[cfg(windows)]
 mod windows;
@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use openvrx_core::runtime::RuntimeState;
 use openvrx_ipc::{ClientKind, Request, Response};
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 pub use linux::OnlyRuntime;
 #[cfg(windows)]
 pub use windows::OnlyRuntime;

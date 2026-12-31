@@ -6,7 +6,6 @@ use std::io;
 
 #[cfg_attr(windows, path = "process/windows.rs")]
 #[cfg_attr(target_os = "linux", path = "process/linux.rs")]
-#[cfg_attr(target_os = "macos", path = "process/macos.rs")]
 mod system;
 
 use system::started;

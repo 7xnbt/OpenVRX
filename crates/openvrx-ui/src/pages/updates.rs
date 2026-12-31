@@ -16,10 +16,8 @@ use openvrx_update::{Activity, Newer, Problem, Updater, Version, View};
 use super::{PageCtx, PageState};
 use crate::app::AppAction;
 use crate::model::Model;
-use crate::platform;
 
-/// Whether OpenVRX updates itself here.  On Linux the package does it, and on
-/// macOS nobody.
+/// Whether OpenVRX updates itself here.  On Linux the package does it.
 const HERE: bool = cfg!(windows);
 
 /// This version, with what a build for trying out has after its numbers.
@@ -129,11 +127,7 @@ pub fn rows(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
 /// doesn't update itself.
 pub(super) fn switch(ui: &mut Ui, ctx: &mut PageCtx<'_>) -> bool {
     if !HERE {
-        let how = if platform::PREVIEW {
-            "OpenVRX doesn't update itself on macOS. New versions are on its GitHub page."
-        } else {
-            "Updates come with the package that OpenVRX was installed with."
-        };
+        let how = "Updates come with the package that OpenVRX was installed with.";
         ui.label(RichText::new(how).color(palette().text_dim));
         return false;
     }

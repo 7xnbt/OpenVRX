@@ -120,37 +120,8 @@ pub struct PageState {
     pub tools: crate::windows::device_tools::DeviceTools,
 }
 
-/// What of a page doesn't work where OpenVRX is only a preview, which is on
-/// macOS.  Other pages say so themselves.
-fn missing_here(page: Page) -> Option<&'static str> {
-    if !platform::PREVIEW {
-        return None;
-    }
-    Some(match page {
-        Page::General => {
-            "This is a preview for macOS with simulated devices. macOS has neither headset drivers nor VR games, so OpenVRX shows no picture \
-             in a headset there and starts no VR apps."
-        }
-        Page::Video => "OpenVRX draws no picture on macOS, neither for a headset nor for the VR View. The settings here are kept, but nothing uses them.",
-        Page::Camera => "The cameras of headsets aren't available on macOS.",
-        Page::Dashboard => "The dashboard in the headset isn't available on macOS.",
-        Page::Drivers => "Headset drivers aren't available on macOS.",
-        Page::Apps => "Starting VR apps isn't available on macOS: there are none that could use OpenVRX.",
-        Page::SteamVr => "There is no SteamVR for macOS whose settings could be taken over.",
-        _ => return None,
-    })
-}
-
 /// Draw a page body.
 pub fn show(page: Page, ui: &mut Ui, ctx: &mut PageCtx<'_>, height: f32) {
-    if let Some(missing) = missing_here(page) {
-        widgets::callout(ui, icons::INFO, Tone::Info, missing);
-        ui.add_space(14.0);
-        // Nothing else is on that page.
-        if page == Page::SteamVr {
-            return;
-        }
-    }
     match page {
         Page::General => general::show(ui, ctx),
         Page::Video => display::show(ui, ctx),

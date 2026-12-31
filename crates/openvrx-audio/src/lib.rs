@@ -22,9 +22,6 @@ pub mod route;
 pub mod service;
 #[cfg(target_os = "linux")]
 pub mod sounds;
-#[cfg(target_os = "macos")]
-#[path = "sounds_macos.rs"]
-pub mod sounds;
 #[cfg(windows)]
 pub mod wasapi;
 
@@ -35,7 +32,7 @@ pub use service::{AudioService, Wanted};
 pub fn play_warning() {
     #[cfg(windows)]
     wasapi::play_warning();
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     {
         let play = || sounds::play_event(sounds::Event::Warning).unwrap_or_else(|why| tracing::warn!("no warning sound: {why}"));
         if let Err(error) = std::thread::Builder::new().name("openvrx-warning".into()).spawn(play) {
@@ -53,9 +50,6 @@ pub enum AudioError {
     /// Enumeration failed.
     #[error("cannot enumerate audio devices: {0}")]
     Enumeration(String),
-    /// Nobody can switch the default devices here.
-    #[error("OpenVRX doesn't switch sound devices on macOS")]
-    Unsupported,
     /// The requested device is gone.
     #[error("audio device `{0}` is not connected")]
     DeviceGone(String),

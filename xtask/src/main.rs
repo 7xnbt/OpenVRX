@@ -1,5 +1,5 @@
-//! `cargo dist`: OpenVRX as people get it.  On Linux and macOS that is a
-//! package, see `linux.rs` and `macos.rs`; on Windows it is one file:
+//! `cargo dist`: OpenVRX as people get it.  On Linux that is a package, see
+//! `linux.rs`; on Windows it is one file:
 //!
 //! 1. Build the two libraries that VR programs load, and the `vrpathreg.exe`
 //!    that drivers' installers run.
@@ -11,10 +11,7 @@
 //!
 //! A signature goes on last, because it covers everything before it.
 
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 mod linux;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-mod macos;
 
 use std::env;
 use std::fs;
@@ -92,8 +89,6 @@ fn build(root: &Path, folder: &Path, target: &str, packages: &[&str], options: &
         // On Windows it is in a file of its own.
         cargo.env("CARGO_PROFILE_RELEASE_STRIP", "debuginfo");
     }
-    #[cfg(target_os = "macos")]
-    cargo.env("MACOSX_DEPLOYMENT_TARGET", macos::OLDEST);
     if let Some(embed) = embed {
         cargo.env("OPENVRX_EMBED_DIR", embed);
     }
@@ -122,9 +117,6 @@ fn dist() -> Result<(), String> {
     if cfg!(windows) {
         return windows(root, &folder, options);
     }
-    #[cfg(target_os = "macos")]
-    return macos::dist(root, &folder, &options);
-    #[cfg(not(target_os = "macos"))]
     linux::dist(root, &folder, &options)
 }
 

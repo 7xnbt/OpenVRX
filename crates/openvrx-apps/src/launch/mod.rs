@@ -23,7 +23,7 @@
 
 #[cfg(windows)]
 mod ahead;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 mod linux;
 #[cfg(windows)]
 mod process;
@@ -32,9 +32,9 @@ mod windows;
 
 #[cfg(windows)]
 pub use ahead::{open_ahead, open_ahead_of};
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 use linux as system;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 pub use linux::{open_ahead, open_ahead_of};
 pub use system::Launched;
 pub(crate) use system::{check, start, STEAM_STARTS_ITS_GAMES};
@@ -185,7 +185,7 @@ fn readable(path: &Path) -> Option<PathBuf> {
     #[cfg(windows)]
     return windows::ascii(path);
     // They take it as it is, in UTF-8.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     path.to_str().map(PathBuf::from)
 }
 

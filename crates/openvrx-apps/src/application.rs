@@ -161,7 +161,7 @@ mod tests {
         assert!(inside(r"D:\game.exe", r"D:\") && !inside(r"D:\game.exe", ""));
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_folder_on_linux_contains_what_is_below_it_only() {
         let inside = |a: &str, b: &str| is_inside(Path::new(a), Path::new(b));

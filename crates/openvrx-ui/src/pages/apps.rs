@@ -71,14 +71,10 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
             library::card(ui, ctx);
             // Up here while games may start without VR.
             let elsewhere = Elsewhere::of(&before.compat);
-            if elsewhere == Elsewhere::NoVr && !platform::PREVIEW {
+            if elsewhere == Elsewhere::NoVr {
                 games_card(ui, elsewhere, &mut config);
             }
             profiles_card(ui, ctx, &mut config);
-            // Neither Steam nor SteamVR has anything for it on macOS.
-            if platform::PREVIEW {
-                return;
-            }
             import_card(ui, ctx);
             if elsewhere != Elsewhere::NoVr {
                 games_card(ui, elsewhere, &mut config);
@@ -95,10 +91,6 @@ const PROGRAMS: (&str, &str) = if cfg!(windows) { ("Programs", "*.exe") } else {
 
 /// The button that adds a program to the library.
 fn add_button(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
-    // Nothing could start it.
-    if platform::PREVIEW {
-        return;
-    }
     let button = Btn::secondary("Add a program").icon(icons::PLUS).small();
     let response = ui.add_enabled(ctx.state.apps.adding.is_none(), button);
     if response.on_hover_text("For VR programs that didn't come from Steam").clicked() {

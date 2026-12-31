@@ -99,7 +99,6 @@ pub enum HardwareError {
     #[error("the thread that watches the hardware didn't start: {0}")]
     Thread(std::io::Error),
     /// Only Windows is supported so far.
-    #[cfg_attr(not(target_os = "macos"), error("that isn't possible on Linux yet"))]
-    #[cfg_attr(target_os = "macos", error("that isn't possible on macOS, and there are no headset drivers for it"))]
+    #[error("that isn't possible on Linux yet")]
     Unsupported,
 }

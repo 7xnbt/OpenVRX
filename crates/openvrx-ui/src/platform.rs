@@ -1,5 +1,5 @@
 //! Operating-system integration: single instance, launch at login, window
-//! chrome and opening files.  Linux and macOS have files of their own for it.
+//! chrome and opening files.  Linux has a file of its own for it.
 
 use std::path::Path;
 
@@ -949,12 +949,8 @@ mod tests {
 
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(target_os = "macos")]
-mod macos;
 #[cfg(target_os = "linux")]
 use linux as imp;
-#[cfg(target_os = "macos")]
-use macos as imp;
 
 pub use imp::*;
 
@@ -980,17 +976,7 @@ pub fn popup_builder(title: &str, activate: bool) -> egui::ViewportBuilder {
 pub const AUTOSTART_SUPPORTED: bool = cfg!(any(windows, target_os = "linux"));
 
 /// Whether light and dark can follow the system or the time on this platform.
-pub const AUTO_MODE_SUPPORTED: bool = cfg!(any(windows, target_os = "linux", target_os = "macos"));
-
-/// Whether this is only a preview with simulated devices: macOS has neither
-/// headset drivers nor VR games.
-pub const PREVIEW: bool = cfg!(target_os = "macos");
+pub const AUTO_MODE_SUPPORTED: bool = cfg!(any(windows, target_os = "linux"));
 
 /// What texts for the user call the program that shows folders.
-pub const FILE_MANAGER: &str = if cfg!(windows) {
-    "Explorer"
-} else if cfg!(target_os = "macos") {
-    "Finder"
-} else {
-    "the file manager"
-};
+pub const FILE_MANAGER: &str = if cfg!(windows) { "Explorer" } else { "the file manager" };

@@ -24,10 +24,6 @@ pub(super) fn registrations() -> Option<PathBuf> {
 /// Folders where programs are installed, in which drivers that nothing
 /// registered may be.  Callers add Steam's game folders.
 pub fn program_folders() -> Vec<PathBuf> {
-    // There are no drivers for macOS.
-    if cfg!(target_os = "macos") {
-        return Vec::new();
-    }
     let everybodys = ["/opt", "/usr/local", "/usr/share"].map(PathBuf::from);
     everybodys.into_iter().chain(users_folder("XDG_DATA_HOME", ".local/share")).filter(|folder| folder.is_dir()).collect()
 }

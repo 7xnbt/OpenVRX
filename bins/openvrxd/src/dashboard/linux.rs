@@ -1,4 +1,4 @@
-//! There is no picture on Linux yet and none on macOS, and so no dashboard.
+//! There is no picture on Linux yet, and so no dashboard.
 
 use std::io;
 
@@ -10,8 +10,7 @@ pub enum DashboardProcess {}
 impl DashboardProcess {
     /// Always an error.
     pub fn start(_program: Program, _failed: impl Fn(String) + Send + 'static) -> io::Result<Self> {
-        let problem = if cfg!(target_os = "macos") { "it isn't available on macOS" } else { "it isn't available on Linux yet" };
-        Err(io::Error::new(io::ErrorKind::Unsupported, problem))
+        Err(io::Error::new(io::ErrorKind::Unsupported, "it isn't available on Linux yet"))
     }
 
     /// Nothing runs.

@@ -11,7 +11,7 @@
 //! user has asked for exactly that.
 
 mod openvr;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 #[path = "openxr_linux.rs"]
 mod openxr;
 #[cfg(windows)]

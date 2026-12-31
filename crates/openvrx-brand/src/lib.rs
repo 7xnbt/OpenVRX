@@ -35,8 +35,6 @@ mod choices;
 mod dwrite;
 #[cfg(all(feature = "egui", target_os = "linux"))]
 mod fontconfig;
-#[cfg(all(feature = "egui", target_os = "macos"))]
-mod no_font_list;
 #[cfg(feature = "egui")]
 mod fonts;
 #[cfg(feature = "egui")]

@@ -35,13 +35,11 @@ pub fn system_fonts() -> Result<Vec<String>, String> {
     #[cfg(windows)]
     return crate::dwrite::families();
     #[cfg(target_os = "linux")]
-    return crate::fontconfig::families();
-    #[cfg(target_os = "macos")]
-    crate::no_font_list::families()
+    crate::fontconfig::families()
 }
 
 /// Load the default fonts: Segoe UI, Bahnschrift and Cascadia Mono on
-/// Windows, the desktop's own on Linux, egui's on macOS, and the Phosphor icons.
+/// Windows, the desktop's own on Linux, and the Phosphor icons.
 pub fn install_fonts(ctx: &Context) -> FontReport {
     install_font(ctx, &FontChoice::Default)
 }
@@ -85,8 +83,6 @@ fn definitions(choice: &FontChoice) -> (FontDefinitions, FontReport) {
                 return Some(key.to_owned());
             }
         }
-        #[cfg(target_os = "macos")]
-        let _ = (files, &defs);
         report.missing.push(key);
         None
     };
@@ -94,7 +90,7 @@ fn definitions(choice: &FontChoice) -> (FontDefinitions, FontReport) {
     let regular = load("ui-regular", &["segoeui.ttf"], &mut defs);
     // Without any font installed, the text is egui's own.  It has to stand
     // before the icons, whose font has empty small letters.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     let regular = regular.or_else(|| defs.families.get(&FontFamily::Proportional)?.first().cloned());
     let mono = load("ui-mono", &["CascadiaMono.ttf", "consola.ttf"], &mut defs);
     let chosen = chosen_faces(choice);
@@ -199,8 +195,6 @@ fn family_faces(name: &str) -> Result<Chosen, String> {
     use crate::dwrite::faces;
     #[cfg(target_os = "linux")]
     use crate::fontconfig::faces;
-    #[cfg(target_os = "macos")]
-    use crate::no_font_list::faces;
     let files = faces(name, &WEIGHTS)?;
     let mut chosen = Chosen { faces: Vec::new(), weights: [0; 4], problem: None };
     for (i, file) in files.iter().enumerate() {
@@ -388,8 +382,6 @@ mod tests {
         for name in families {
             #[cfg(target_os = "linux")]
             use crate::fontconfig as dwrite;
-            #[cfg(target_os = "macos")]
-            use crate::no_font_list as dwrite;
             #[cfg(windows)]
             use crate::dwrite;
             for file in dwrite::faces(&name, &WEIGHTS[..1]).unwrap_or_else(|e| panic!("{name}: {e}")) {
@@ -419,8 +411,6 @@ mod tests {
         let whole = fonts_dir().map(|dir| dir.join("segoeui.ttf"));
         #[cfg(target_os = "linux")]
         let whole = crate::fontconfig::Defaults::find().text(400).map(|file| file.path);
-        #[cfg(target_os = "macos")]
-        let whole: Option<std::path::PathBuf> = None;
         if let Some(segoe) = whole.and_then(|file| std::fs::read(file).ok()) {
             // Not every font of Linux has something needed in its second half.
             #[cfg(windows)]

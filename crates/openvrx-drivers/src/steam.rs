@@ -41,7 +41,7 @@ pub fn hand_to_steam(connection: &str) -> Result<(), String> {
 
 /// Hand what Steam Link's driver filed to the Steam client.  An error says
 /// why that wasn't possible, for instance because Steam isn't installed.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 pub fn hand_to_steam(connection: &str) -> Result<(), String> {
     let url = connection_url(connection);
     // Steam's own command passes an address on to the client that runs.  A
@@ -57,7 +57,7 @@ pub fn hand_to_steam(connection: &str) -> Result<(), String> {
 }
 
 /// Start a program with an address, and don't wait for it.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn open_with(program: &str, url: &str) -> std::io::Result<()> {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};

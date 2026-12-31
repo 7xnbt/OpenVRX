@@ -205,7 +205,7 @@ fn is_same_file(a: &Path, b: &Path) -> bool {
 }
 
 /// A program may be started through a link to it.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn is_same_file(a: &Path, b: &Path) -> bool {
     let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
     real(a) == real(b)

@@ -55,12 +55,6 @@ impl AudioService {
         Self::start_with(memory, || crate::pulse::PulseEndpoints::new().map(|e| Box::new(e) as Box<dyn Endpoints>), true)
     }
 
-    /// Start the thread, which ends at once and says why in the log.
-    #[cfg(target_os = "macos")]
-    pub fn start(memory: PathBuf) -> std::io::Result<Self> {
-        Self::start_with(memory, || Err(crate::AudioError::Unsupported), false)
-    }
-
     /// Start the thread with any [`Endpoints`], made on the thread itself
     /// as Windows' must be.  `mirror` allows starting the sound mirror.
     pub fn start_with<F>(memory: PathBuf, endpoints: F, mirror: bool) -> std::io::Result<Self>
@@ -247,7 +241,7 @@ impl Worker {
     #[cfg(not(windows))]
     fn mirror(&mut self) {
         if self.mirror_pair().is_some() && self.mirror_failed.is_none() {
-            tracing::warn!("mirroring the headset's sound is not available on {}", if cfg!(target_os = "macos") { "macOS" } else { "Linux yet" });
+            tracing::warn!("mirroring the headset's sound is not available on Linux yet");
             self.mirror_failed = Some(Default::default());
         }
     }

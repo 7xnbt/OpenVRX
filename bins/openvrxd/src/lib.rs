@@ -161,7 +161,7 @@ async fn run(options: &Options, programs: Programs, arguments: &[String]) -> Res
     let _timer = FineTimer::new();
     let mut told = Told::listen();
     raise_priority();
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     {
         system::notice_ended_children();
         system::remove_left_behind();

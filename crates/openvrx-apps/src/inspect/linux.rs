@@ -49,8 +49,7 @@ pub(super) fn headers(path: &Path) -> io::Result<Option<Headers>> {
     Ok(Some(Headers { machine, steam_protection: false }))
 }
 
-/// Why Steam can't start `program`.  Never asked on macOS, where Steam has no
-/// VR games.
+/// Why Steam can't start `program`.
 pub(super) fn unsuitable_for_steam(program: &Path) -> Option<String> {
     (!program.is_file()).then(|| format!("Its program {} is missing.", shown(program)))
 }
@@ -58,9 +57,6 @@ pub(super) fn unsuitable_for_steam(program: &Path) -> Option<String> {
 /// Why `program` is nothing that OpenVRX can start itself, judging by its
 /// name and whether it may be run.
 pub(crate) fn unsuitable(program: &Path) -> Option<String> {
-    if cfg!(target_os = "macos") {
-        return Some(crate::linux::NO_PROGRAMS.into());
-    }
     if let Some(problem) = unsuitable_for_steam(program) {
         return Some(problem);
     }

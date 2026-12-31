@@ -17,7 +17,7 @@
 //! in a moment in which nobody did.  On Linux that is all there is: nothing
 //! can be held, so SteamVR starts, and is closed at the next look.
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 mod linux;
 #[cfg(windows)]
 mod windows;
@@ -26,7 +26,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 pub use linux::StartGuard;
 #[cfg(windows)]
 pub use windows::StartGuard;
@@ -40,9 +40,8 @@ use crate::steamvr::{self, Closed, SteamVrProcess};
 /// programs that use OpenVR, `vrcompositor.exe` for vrserver.
 #[cfg(windows)]
 pub const START_PROGRAMS: [&str; 4] = ["vrstartup.exe", "vrmonitor.exe", "vrserver.exe", "vrcompositor.exe"];
-/// The programs in SteamVR's `bin/linux64` that it starts with.  macOS has no
-/// SteamVR.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+/// The programs in SteamVR's `bin/linux64` that it starts with.
+#[cfg(target_os = "linux")]
 pub const START_PROGRAMS: [&str; 4] = ["vrstartup", "vrmonitor", "vrserver", "vrcompositor"];
 
 /// How long a SteamVR that got through may take to close by itself.

@@ -1,8 +1,8 @@
-//! Locks and marks on Linux and macOS: locks of the kernel on files where the
-//! shared memory is (`openvrx_ipc::shared::folder`), on Linux `/dev/shm`.  It
-//! lets go of them when their process ends, however that happens.  The files
-//! are empty and stay: removing one that somebody is just opening would give
-//! two processes the same lock.
+//! Locks and marks on Linux: locks of the kernel on files where the shared
+//! memory is (`openvrx_ipc::shared::folder`), in `/dev/shm`.  It lets go of
+//! them when their process ends, however that happens.  The files are empty and
+//! stay: removing one that somebody is just opening would give two processes
+//! the same lock.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind};
@@ -89,18 +89,17 @@ fn open(path: &Path, create: bool) -> io::Result<File> {
     Ok(file)
 }
 
-/// The kinds of locks are longer numbers on Linux than on macOS.
-fn whole_file(kind: impl Into<libc::c_int>) -> libc::flock {
+fn whole_file(kind: libc::c_int) -> libc::flock {
     // SAFETY: a structure of numbers, for which zero is "from the start to
     // the end".
     let mut lock: libc::flock = unsafe { std::mem::zeroed() };
-    lock.l_type = kind.into() as libc::c_short;
+    lock.l_type = kind as libc::c_short;
     lock.l_whence = libc::SEEK_SET as libc::c_short;
     lock
 }
 
 /// Lock the file for this opening of it.  Returns whether that worked.
-fn take(file: &File, kind: impl Into<libc::c_int>) -> io::Result<bool> {
+fn take(file: &File, kind: libc::c_int) -> io::Result<bool> {
     match control(file, libc::F_OFD_SETLK, &mut whole_file(kind)) {
         Ok(()) => Ok(true),
         Err(error) if matches!(error.raw_os_error(), Some(libc::EAGAIN | libc::EACCES)) => Ok(false),

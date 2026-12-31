@@ -38,11 +38,8 @@ const DSC_BITS_PER_PIXEL_X16: u32 = 2112;
 
 /// What is told about a headset whose driver shows the pictures itself.
 #[cfg(not(windows))]
-const NO_PICTURES_FOR_DRIVERS: &str = if cfg!(target_os = "macos") {
-    "its headset gets no picture: the driver wants to show the pictures itself, which isn't available on macOS"
-} else {
-    "its headset gets no picture: the driver wants to show the pictures itself, which isn't available on Linux yet"
-};
+const NO_PICTURES_FOR_DRIVERS: &str =
+    "its headset gets no picture: the driver wants to show the pictures itself, which isn't available on Linux yet";
 
 /// What has to be looked at again.
 pub(crate) mod dirty {

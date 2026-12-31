@@ -1,12 +1,12 @@
 //! One process at a time: the app and the runtime both change the same files.
 //! And a mark that tells the runtime whether the app is open.
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 mod linux;
 #[cfg(windows)]
 mod windows;
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 pub use linux::{lock, Mark};
 #[cfg(windows)]
 pub use windows::{lock, Mark};

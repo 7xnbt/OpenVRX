@@ -1,8 +1,6 @@
 //! The real program in a process of its own, used the way applications and
 //! the desktop app use it.
 
-#![cfg(any(windows, target_os = "linux"))]
-
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};

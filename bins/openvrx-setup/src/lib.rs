@@ -17,7 +17,7 @@
 //! An OpenVRX that updates itself starts the installer of the new version with
 //! `--update` and arguments that people don't type, see `update.rs`.
 
-// There is no installer for Linux yet, and none for macOS; its tests run there all the same.
+// There is no installer for Linux yet; its tests run there all the same.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 mod setup;
@@ -126,7 +126,7 @@ fn utc_stamp(secs: u64) -> String {
 /// arguments.
 #[cfg(not(windows))]
 pub fn main(_arguments: &[String]) -> i32 {
-    eprintln!("OpenVRX has no installer for {}.", if cfg!(target_os = "macos") { "macOS" } else { "Linux yet" });
+    eprintln!("OpenVRX has no installer for Linux yet.");
     1
 }
 

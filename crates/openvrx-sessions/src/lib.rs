@@ -21,7 +21,7 @@
 //! with a simulated headset and a compositor that shows nothing, for tests of
 //! everything on the other side of the pipe.
 
-#![cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#![cfg(any(windows, target_os = "linux"))]
 
 pub mod manager;
 pub mod process;

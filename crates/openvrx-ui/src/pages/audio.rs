@@ -66,8 +66,6 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
         if cfg!(windows) {
             "While a headset is connected, OpenVRX makes the chosen devices Windows' default speakers and microphone, so that games \
             use them. Automatic uses the devices the headset's driver names. A default you pick in Windows meanwhile is left alone."
-        } else if crate::platform::PREVIEW {
-            "OpenVRX doesn't switch the default speakers and microphone on macOS. The settings here are kept, but nothing uses them."
         } else {
             "While a headset is connected, OpenVRX makes the chosen devices the default speakers and microphone, so that games \
             use them. Automatic uses the devices the headset's driver names. A default you pick in the desktop's settings meanwhile is left alone."

@@ -28,10 +28,6 @@ const FLATPAK: &str = ".var/app/com.valvesoftware.Steam";
 
 /// Steam's folder.
 pub(crate) fn find() -> Option<PathBuf> {
-    // Steam for macOS has no VR games any more.
-    if cfg!(target_os = "macos") {
-        return None;
-    }
     find_in(&home()?)
 }
 

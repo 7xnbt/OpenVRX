@@ -251,7 +251,7 @@ impl App {
         minimized: bool,
         last_thread: LastThread,
     ) -> Self {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(target_os = "linux")]
         platform::when_told_to_end({
             let ctx = cc.egui_ctx.clone();
             move || ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, ViewportCommand::Close)
@@ -673,7 +673,7 @@ impl eframe::App for App {
         for notice in self.announcements.take() {
             self.notify(notice, now);
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(target_os = "linux")]
         for why in platform::take_problems() {
             self.notify(Notice::new(Tone::Bad, "Couldn't show a file dialog", why), now);
         }
@@ -786,15 +786,6 @@ impl eframe::App for App {
         if let Some(gl) = gl {
             if let Ok(mut r) = self.renderer.lock() {
                 r.destroy(gl);
-            }
-        }
-        // "Quit" in macOS' menu ends the process right after this, and the
-        // runtime would stay.
-        #[cfg(target_os = "macos")]
-        if let Some(last_thread) = &self.last_thread {
-            let ending = last_thread.lock().unwrap_or_else(PoisonError::into_inner).take();
-            if ending.is_some_and(|thread| thread.join().is_err()) {
-                tracing::error!("stopping the runtime failed");
             }
         }
     }
