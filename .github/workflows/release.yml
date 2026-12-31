@@ -142,17 +142,32 @@ jobs:
           "$openvrx" ctl info
           "$openvrx" ctl stop
           kill "$app" 2> /dev/null || true
-      - name: Open it like a user, and quit it from its menu
-        timeout-minutes: 5
+      - name: Open it like a user, look at its window, and quit it from its menu
+        timeout-minutes: 8
         run: |
+          running() { pgrep -f 'MacOS/openvrx'; }
+          for _ in $(seq 30); do running > /dev/null || break; sleep 1; done
           open "$RUNNER_TEMP/openvrx-$VERSION-macos/OpenVRX.app"
           sleep 25
-          ps -axo pid,command | grep '[M]acOS/openvrx' || { echo "::error::It doesn't stay open."; exit 1; }
+          app=$(running | head -n 1) || true
+          if [ -z "$app" ]; then
+            echo "::error::It doesn't stay open."
+            tail -n 40 "$HOME/Library/Application Support/OpenVRX/logs/"*.log || true
+            exit 1
+          fi
+          ps -axo pid,command | grep '[M]acOS/openvrx'
+          swift xtask/macos/look.swift "$app" || echo "::warning::Nothing of the window could be seen."
           screencapture -x opened.png || true
           # Without the right to do this, macOS asks and nobody answers.
-          perl -e 'alarm 30; exec @ARGV' osascript -e 'tell application id "io.github.7xnbt.openvrx" to quit' || { echo "couldn't ask it to quit"; pkill -x openvrx; exit 0; }
-          sleep 15
-          if ps -axo pid,command | grep '[M]acOS/openvrx'; then echo "::error::Something of it still runs."; exit 1; fi
+          if ! perl -e 'alarm 30; exec @ARGV' osascript -e 'tell application id "io.github.7xnbt.openvrx" to quit'; then
+            echo "::warning::It couldn't be asked to quit."
+            pkill -f 'MacOS/openvrx' || true
+            exit 0
+          fi
+          for _ in $(seq 20); do running > /dev/null || exit 0; sleep 1; done
+          echo "::error::Something of it still runs."
+          ps -axo pid,command | grep '[M]acOS/openvrx'
+          exit 1
       - uses: actions/upload-artifact@v7
         if: always()
         with:

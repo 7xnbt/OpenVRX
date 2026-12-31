@@ -10,9 +10,11 @@
 **Play your PC VR games without SteamVR running.**
 
 OpenVRX is an open-source alternative to SteamVR for Windows, written in Rust.<br>
-It uses the headset drivers you already have and opens the games you already own.
+It uses the headset drivers you already have and opens the games you already own.<br>
+Linux and macOS have early previews without VR.
 
 [![Windows 10 and 11](https://img.shields.io/badge/Windows-10%20%7C%2011-6D929B)](#download)
+[![Linux and macOS: preview](https://img.shields.io/badge/Linux%20%7C%20macOS-preview-ACD1E9)](#linux-and-macos)
 [![Rust 1.88 or newer](https://img.shields.io/badge/Rust-1.88%2B-B7AFA3)](#build-it-yourself)
 [![License: MIT or Apache-2.0](https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-C1DAD6)](#license)
 [![Status: early](https://img.shields.io/badge/status-early-E8D0A9)](#what-works-today)
@@ -20,8 +22,8 @@ It uses the headset drivers you already have and opens the games you already own
 [**Download**](https://github.com/7xnbt/OpenVRX/releases/latest) ·
 [A tour](#a-tour) ·
 [What works today](#what-works-today) ·
-[Coming in 0.1.3](#coming-in-013) ·
-[New in 0.1.2](#new-in-012) ·
+[New in 0.1.3](#new-in-013) ·
+[Linux and macOS](#linux-and-macos) ·
 [Questions](#questions)
 
 <img src="docs/images/dashboard.webp" width="900" alt="The OpenVRX dashboard in the headset: a curved panel with a library of games, a column of buttons on its left and a bar below it">
@@ -45,7 +47,9 @@ job in the open, so you can look, measure and change it.
   OpenGL.
 - **Your settings.** Resolution, frame rate, motion smoothing and more, for
   everything or for a single game.
-- **Your data.** There is no account, and nothing is sent anywhere.
+- **Your data.** There is no account, and nothing about you is sent anywhere.
+  OpenVRX only asks GitHub twice a day whether there is a newer version, and you
+  can switch that off.
 
 ## A tour
 
@@ -54,6 +58,14 @@ job in the open, so you can look, measure and change it.
 The dashboard has your library, your desktop, a keyboard and the settings that
 matter, so the headset can stay on. You can watch the desktop on a big cinema
 screen, or pin it to one of your controllers.
+
+**The desktop goes where you want it.** Detach it, hold the bar below it and
+carry it anywhere: up, down and around you, at the distance you chose. Its
+buttons are right under it, and it works while you play.
+
+<div align="center">
+<img src="docs/images/detached.webp" width="720" alt="The detached desktop beside the player, with two rows of buttons and a bar to move it right below">
+</div>
 
 <table>
 <tr>
@@ -82,6 +94,23 @@ be done with them sooner. Every file is still checked.
 <div align="center">
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/app-dark.webp"><img src="docs/images/app-light.webp" width="900" alt="Two windows of the desktop app: the library, and the page of one game with its own settings"></picture>
 </div>
+
+### On the monitor
+
+**VR View** shows what the headset shows, for people who watch and for
+recordings. It makes one wide picture of both eyes. The switch for that is
+**Combine eyes**, in VR View's options and on the page Video. How much more you
+see to the sides depends on how far the headset's eyes look apart.
+
+<div align="center">
+<img src="docs/images/both-eyes.webp" width="900" alt="On the left both eyes next to each other, each showing the same panel; on the right one wide picture of both">
+<br><sub>Both eyes next to each other, and combined</sub>
+<br><br>
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/app-view-dark.webp"><img src="docs/images/app-view-light.webp" width="560" alt="The VR View window with its options open: Combine eyes, size, symmetric view and image stabilization"></picture>
+</div>
+
+The picture can also be stabilized, shown in full screen and without the
+boundary or the dashboard.
 
 ### A steady picture
 
@@ -154,11 +183,10 @@ the landscape behind the dashboard are made up for the pictures.</sub>
 
 ## Download
 
-You need Windows 10 or 11 with **Steam and SteamVR installed**. OpenVRX takes
-the headset drivers, device icons and backgrounds from there and contains none
-of them.
+For VR you need Windows 10 or 11 with **Steam and SteamVR installed**. OpenVRX takes
+the headset drivers and device icons from there and contains none of them.
 
-1. Get `openvrx-0.1.2-setup.exe` from the
+1. Get `openvrx-0.1.3-setup.exe` from the
    [latest release](https://github.com/7xnbt/OpenVRX/releases/latest) and open
    it. It installs for your account, without administrator rights.
 2. Close SteamVR, plug in the headset and start OpenVRX. With base stations it
@@ -177,14 +205,36 @@ then "Run anyway". To check it first, compare what this prints with
 `SHA256SUMS.txt` in the release:
 
 ```powershell
-Get-FileHash openvrx-0.1.2-setup.exe
+Get-FileHash openvrx-0.1.3-setup.exe
 ```
 
-**To update**, open the new installer: your settings and your room stay. **To
-remove it**, use Windows' list of installed apps. **To run it without
+**To update**, click on **Outdated** in the small status window, then on
+**Update**. OpenVRX downloads the new version, checks it, closes and opens
+again; your settings and your room stay. OpenVRX 0.1.2 and older can't do that
+yet: open the new installer once.
+
+**To remove it**, use Windows' list of installed apps. **To run it without
 installing**, rename the file to `openvrx.exe`; it is the whole program.
 
 Settings and logs are in `%LOCALAPPDATA%\OpenVRX`.
+
+### Linux and macOS
+
+**You can't play VR with these two yet.** They are for a look at the app, for
+trying the runtime with simulated devices and for people who want to help. Each
+package has a text that says how to start it.
+
+| | Linux | macOS |
+|---|---|---|
+| **File** | `openvrx-0.1.3-linux-x86_64.tar.gz` | `openvrx-0.1.3-macos.zip` |
+| **Needs** | a 64-bit PC with glibc 2.35 or newer | macOS 11 or newer, Apple or Intel |
+| **Works** | the app, its settings, simulated devices, the command line | the same |
+| **Doesn't** | headsets, VR games, the dashboard, updates with one click | the same |
+| **What comes next** | the picture in a headset | nothing planned: SteamVR left macOS in 2020, so there are no headset drivers to load |
+
+The Linux one has only run in Linux under Windows. The macOS one is built and
+started on a Mac at GitHub, and macOS asks before it opens it, because no known
+publisher has signed it.
 
 ## What works today
 
@@ -225,10 +275,8 @@ hasn't been checked.
   with simulated devices only.
 - **Anti-cheat.** Online games may refuse any runtime they don't know. OpenVRX
   points out games that ship an anti-cheat and never tries to get around one.
-- **Linux and macOS.** OpenVRX is for Windows only. A Linux version has been
-  started: its runtime and its app run on a test system, and it can't show a
-  picture in a headset yet. For macOS there are no drivers to load, because
-  SteamVR left it in 2020.
+- **Linux and macOS** have [previews](#linux-and-macos) that show no picture in a
+  headset and run no VR games.
 
 > [!WARNING]
 > On NVIDIA cards the picture goes through a "direct mode" that NVIDIA doesn't
@@ -236,30 +284,37 @@ hasn't been checked.
 > driver may break it. If the headset stays black after an update of the driver,
 > go back to the older one and [tell us](https://github.com/7xnbt/OpenVRX/issues).
 
-## Coming in 0.1.3
+## New in 0.1.3
 
-Built and tested with simulated devices, and not released yet: nobody has worn
-it on a real headset.
+An early build of it has been worn on an HTC Vive; what came after that has been
+tested with simulated devices only.
 
-- **A desktop you can place.** Detach it from the dashboard, take it by its bar,
-  and put it where you like, as large as you like. Buttons below it zoom,
-  right-click, copy, paste and switch windows.
-- **Easier to point.** The pointer trembles less, small buttons catch a near
-  miss, and you choose how steady it is.
+- **A desktop you can place.** Detach it from the dashboard and put it where you
+  like, as large as you like. The buttons right under it zoom, right-click, copy,
+  paste and switch windows, and the bar below them moves it freely, also up and
+  down.
+- **It works while you play.** Point at the detached desktop and pull the
+  trigger, with the dashboard closed. The game doesn't get the buttons of that
+  hand until you point away.
+- **A better pointer.** A slim ray that fades in and out and trembles less. Small
+  buttons catch a near miss, and you choose how steady it is.
+- **Both eyes in one picture.** VR View combines them into one wide view instead
+  of showing two next to each other. You can turn that off.
 - **A calmer VR View.** The picture on the monitor can be stabilized, shown in
   full screen and without the boundary or the dashboard. It takes screenshots
   too.
+- **Updates with one click.** The status window says **Outdated** when there is a
+  newer version. One button downloads it, checks it and opens it.
 - **Bring your room along.** Import the boundary and the controller bindings you
   made in SteamVR. Its files are only read.
 - **Filters for each device.** Steady one tracker and leave the rest alone, with
   the jitter before and after next to it.
+- **Previews for [Linux and macOS](#linux-and-macos)**, without VR so far.
 - **Six places of its own** to stand in while no game runs, instead of
-  SteamVR's backgrounds.
+  SteamVR's backgrounds. Scale them, and their ground lies on your floor.
 
 <div align="center">
-<img src="docs/images/surroundings.webp" width="820" alt="Six landscapes: an aurora over a frozen lake, a mountain night with the Milky Way, a coast at blue hour, dunes at dusk, a misty lake with firs, and a dark, quiet horizon">
-<br><br>
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/app-view-dark.webp"><img src="docs/images/app-view-light.webp" width="560" alt="The VR View window with its options open: size, symmetric view, image stabilization and its profiles, and hiding the boundary"></picture>
+<img src="docs/images/surroundings.webp" width="820" alt="Six simple landscapes: an aurora over a still lake, a clear mountain night, a coast at blue hour, dunes at dusk, a misty lake with firs, and a dark, quiet horizon">
 </div>
 
 ## New in 0.1.2
@@ -327,7 +382,7 @@ private, then attach it to
 
 ## Build it yourself
 
-You need 64-bit Windows, [Rust](https://rustup.rs) 1.88 or newer (MSVC) and the
+On Windows you need the 64-bit version, [Rust](https://rustup.rs) 1.88 or newer (MSVC) and the
 Visual Studio Build Tools with the Windows SDK.
 
 ```console
@@ -349,6 +404,11 @@ target\dist\openvrx.exe ctl devices
 
 `openvrx.exe ctl help` lists everything the command line can do.
 
+`cargo dist` also makes the packages for Linux, where it needs the header files
+of ALSA (`libasound2-dev`), and on a Mac with Xcode's command line tools and both
+Rust targets for macOS. The files of a release are built
+[on GitHub](.github/workflows/release.yml) from the source you see here.
+
 ## How it is built
 
 ```mermaid
@@ -363,7 +423,7 @@ flowchart LR
     A[Desktop app] <--> R
 ```
 
-24 crates, each with one job, about 250,000 lines of Rust and more than 2,600
+26 crates, each with one job, about 290,000 lines of Rust and more than 3,000
 tests. [docs/architecture.md](docs/architecture.md) goes through them, shows
 how tracking works and how it is measured, and explains how to run the tests.
 
