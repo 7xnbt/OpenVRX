@@ -226,7 +226,7 @@ package has a text that says how to start it.
 
 | | Linux | macOS |
 |---|---|---|
-| **File** | `openvrx-0.1.3-linux-x86_64.tar.gz` | `openvrx-0.1.3-macos.zip` |
+| **File** | `openvrx-0.1.3-linux-x86_64.tar.gz` | follows shortly in the same release |
 | **Needs** | a 64-bit PC with glibc 2.35 or newer | macOS 11 or newer, Apple or Intel |
 | **Works** | the app, its settings, simulated devices, the command line | the same |
 | **Doesn't** | headsets, VR games, the dashboard, updates with one click | the same |
@@ -407,7 +407,7 @@ target\dist\openvrx.exe ctl devices
 `cargo dist` also makes the packages for Linux, where it needs the header files
 of ALSA (`libasound2-dev`), and on a Mac with Xcode's command line tools and both
 Rust targets for macOS. The files of a release are built
-[on GitHub](.github/workflows/release.yml) from the source you see here.
+[on GitHub](.github/workflows) from the source you see here.
 
 ## How it is built
 

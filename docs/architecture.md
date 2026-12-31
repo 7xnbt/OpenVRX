@@ -286,8 +286,8 @@ Only `openvrx-core` is used by all others, and it depends on none of them.
 
 `bins/` has the programs, and `xtask/` the build of what people download
 (`cargo dist`): the single file for Windows, and packages for Linux and macOS.
-On GitHub `.github/workflows/release.yml` builds all three into a draft of a
-release. The Linux and macOS ones have the app, the runtime and simulated
+On GitHub `.github/workflows/release.yml` builds the first two into a draft of a
+release, and `macos.yml` adds the last one when the release is out. The Linux and macOS ones have the app, the runtime and simulated
 devices. The compositor's renderer, the libraries that games load and the
 dashboard are there for Windows only so far.
 
