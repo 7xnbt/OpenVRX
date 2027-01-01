@@ -13,6 +13,7 @@ use openvrx_ipc::shared::{Placement, RoomOrigins, DEVICE_POSE_VALID};
 
 use super::frame::{part_of, Scene, WHOLE};
 use super::App;
+use crate::easel::Panel;
 use crate::geometry::{Ray, Surface};
 use crate::pointer::{Beam, Part, Pointing};
 use crate::stage::laser::{beam, picture_for, BeamOn, Cursor, Shine};
@@ -104,6 +105,8 @@ impl App {
         let surface = scene.places.surface(touch.part)?;
         // A button that caught the pointer has the cursor on it too.
         let caught = self.view.over.filter(|(panel, _)| hand.leads && part_of(*panel) == touch.part);
+        let typing = self.state.fingers.iter().find(|finger| finger.device == hand.device && hand.types());
+        let caught = caught.or(typing.map(|finger| (Panel::Keyboard, finger.at)));
         let uv = caught.map_or(touch.hit.uv, |(panel, at)| Vec2::new(at.x / panel.size().x, at.y / panel.size().y));
         Some(surface.pose_at(uv))
     }
@@ -128,9 +131,12 @@ impl App {
                 }
             }
             let spot = spot.zip(hand.touch.and_then(|touch| self.cursor_on(touch.part)));
-            let (leads, pressed) = (hand.leads, hand.leads && pointing.held);
+            // Both hands are seen to type.
+            let types = hand.types();
+            let presses = self.state.fingers.iter().any(|finger| finger.device == hand.device && finger.down.is_some());
+            let (leads, pressed) = (hand.leads || types, if types { presses } else { hand.leads && pointing.held });
             let now = Now { shown, cursor: shown && leads && spot.is_some(), leads, pressed, meets, free };
-            if leads {
+            if hand.leads {
                 self.lights.mouse = place;
             }
             let old = self.lights.hands[place].take().filter(|old| old.device == hand.device);

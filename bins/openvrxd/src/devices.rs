@@ -335,6 +335,7 @@ impl Devices {
             self.host.installed().map(|driver| driver.name.clone()).collect()
         };
         let situation = Situation { hardware: self.report().items, turned_on: config.drivers.enabled.clone(), turned_off };
+        self.host.note_rooms(daemon.room.set_up_with_base_stations());
         let choices = self.host.update(&daemon.runtime, &situation);
         for choice in choices.iter().filter(|choice| choice.run) {
             tracing::info!(driver = choice.name, "runs: {}", choice.reason);

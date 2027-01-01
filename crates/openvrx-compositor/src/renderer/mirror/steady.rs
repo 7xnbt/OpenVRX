@@ -30,6 +30,12 @@ const MOST_MARGIN: f32 = 0.45;
 /// its size, and how long it takes for most of that, in seconds.
 const CLOSEST: f32 = 0.66;
 const CLOSER_S: f32 = 0.25;
+/// The horizon is level up to the first tilt of the head, in radians, and goes
+/// along with the head from the second on: who lies on the side wants to see it
+/// that way.
+const TILTS: [f32; 2] = [0.44, 1.66];
+/// How fast it changes between the two, in seconds, however fast the head does.
+const LETS_GO_S: f32 = 0.12;
 /// Farther than this from the head, in radians, the camera never is.
 const FARTHEST: f32 = 1.0;
 
@@ -86,6 +92,33 @@ struct State {
     goal: Quat,
     /// See [`CLOSEST`].
     closer: f32,
+    /// How level the horizon is, and by what angle that leaves it tilted.
+    level: Level,
+    left: f32,
+}
+
+/// How much of the head's tilt is taken out, from 0 to 1, and how fast that
+/// changes, per second.
+#[derive(Debug, Clone, Copy)]
+struct Level {
+    part: f32,
+    speed: f32,
+}
+
+impl Level {
+    /// As it is to be for a head that looks there.
+    fn of(head: Quat) -> Self {
+        let tilt = tilt_of(head).map_or(0.0, |(_, tilt)| tilt.abs());
+        Self { part: 1.0 - soft((tilt - TILTS[0]) / (TILTS[1] - TILTS[0])), speed: 0.0 }
+    }
+
+    /// Go on towards another one for this many seconds, without a jerk.
+    fn towards(self, goal: Self, seconds: f32) -> Self {
+        let pull = 1.0 / LETS_GO_S;
+        let (off, rest) = (self.part - goal.part, (-pull * seconds).exp());
+        let push = (self.speed + pull * off) * seconds;
+        Self { part: (goal.part + (off + push) * rest).clamp(0.0, 1.0), speed: (self.speed - pull * push) * rest }
+    }
 }
 
 impl Steady {
@@ -100,23 +133,32 @@ impl Steady {
     /// in the image.
     pub fn follow(&mut self, head: Quat, goal: Quat, at_ns: u64, tuning: &Tuning, fits: impl Fn(Quat, f32) -> bool) -> Held {
         let to_head = head.inverse();
-        let goal = if tuning.upright { levelled(goal) } else { goal };
         // A head that is tilted needs a smaller window for a level picture.
-        let room = if tuning.upright {
-            let level = to_head * levelled(head);
-            super::framing::largest(CLOSEST, 1.0, |scale| fits(level, scale))
-        } else {
-            1.0
+        let room = |level: Level| {
+            let level = to_head * levelled(head, level.part);
+            if tuning.upright { super::framing::largest(CLOSEST, 1.0, |scale| fits(level, scale)) } else { 1.0 }
         };
-        let last = self.now.filter(|last| {
+        let aim = |level: Level| if tuning.upright { levelled(goal, level.part) } else { goal };
+        let now = Level::of(goal);
+        let last = self.now.and_then(|last| {
             let passed_ns = at_ns.saturating_sub(last.at_ns);
-            let turned = rotation(last.goal.inverse() * goal).length();
-            passed_ns < PAUSE_NS && turned < LEAST_JUMP.max(FASTEST * passed_ns as f32 / 1e9)
+            let level = last.level.towards(now, passed_ns.min(PAUSE_NS) as f32 / 1e9);
+            let turned = rotation(last.goal.inverse() * aim(level)).length();
+            (passed_ns < PAUSE_NS && turned < LEAST_JUMP.max(FASTEST * passed_ns as f32 / 1e9)).then_some((last, level))
         });
+        let left = |level: Level| if tuning.upright { left_tilted(goal, level.part) } else { (0.0, 0.0) };
         let mut state = match last {
-            Some(last) => self::catch_up(last, to_head, goal, at_ns, tuning, room, &fits),
-            None => State { at_ns, view: goal, goal, closer: room },
+            Some((mut last, level)) => {
+                // The camera doesn't drag behind while it lets go of the horizon:
+                // that is soft already.
+                let (tilt, along) = left(level);
+                let on = Quat::from_axis_angle(goal * Vec3::NEG_Z, (last.left - tilt) * along);
+                (last.view, last.goal) = ((on * last.view).normalize(), (on * last.goal).normalize());
+                State { level, left: tilt, ..catch_up(last, to_head, aim(level), at_ns, tuning, room(level), &fits) }
+            }
+            None => State { at_ns, view: aim(now), goal: aim(now), closer: room(now), level: now, left: left(now).0 },
         };
+        let goal = state.goal;
         let scale = state.closer * tuning.keeps;
         let mut turn = (to_head * state.view).normalize();
         if !fits(turn, scale) {
@@ -138,7 +180,10 @@ impl Steady {
 fn catch_up(last: State, to_head: Quat, goal: Quat, at_ns: u64, tuning: &Tuning, room: f32, fits: &impl Fn(Quat, f32) -> bool) -> State {
     let passed_ns = at_ns.saturating_sub(last.at_ns);
     let passed = passed_ns as f32 / 1e9;
-    let closer = last.closer + (room - last.closer) * (1.0 - (-passed / CLOSER_S).exp());
+    // At once as close as it has to be: a level picture that doesn't fit yet
+    // would tilt, and jump back a moment later.  Not quite to the edge, where
+    // rounding decides.
+    let closer = (last.closer + (room - last.closer) * (1.0 - (-passed / CLOSER_S).exp())).min(room / tuning.keeps * 0.999);
     // How far away it could be in the direction it is.
     let away = rotation(goal.inverse() * last.view).try_normalize().unwrap_or(Vec3::Y);
     let straight = to_head * goal;
@@ -156,7 +201,7 @@ fn catch_up(last: State, to_head: Quat, goal: Quat, at_ns: u64, tuning: &Tuning,
         let speed = tuning.inside + tuning.outside * hurry * beyond;
         view = goal * turned(away * (-speed * step).exp());
     }
-    State { at_ns, view: view.normalize(), goal, closer }
+    State { at_ns, view: view.normalize(), goal, closer, ..last }
 }
 
 /// A rotation as its axis times its angle, exact for the smallest ones too.
@@ -181,17 +226,39 @@ pub fn middle(of: impl IntoIterator<Item = Quat>) -> Option<Quat> {
     Some(sum.normalize())
 }
 
-/// The same direction with the horizon level.  Somebody who looks at the floor
-/// has no horizon, and who lies on the side wants to see it that way.
-fn levelled(head: Quat) -> Quat {
+/// From 0 to 1 without an edge.
+fn soft(part: f32) -> f32 {
+    let part = part.clamp(0.0, 1.0);
+    part * part * (3.0 - 2.0 * part)
+}
+
+/// Where a head looks, and by what angle it is tilted to the side.  Straight up
+/// and down there is none.
+fn tilt_of(head: Quat) -> Option<(Vec3, f32)> {
     let (ahead, up) = (head * Vec3::NEG_Z, head * Vec3::Y);
-    let Some(level) = (Vec3::Y - ahead * ahead.y).try_normalize() else { return head };
-    let tilt = ahead.dot(up.cross(level)).atan2(up.dot(level));
-    let along = Vec3::new(ahead.x, 0.0, ahead.z).length();
-    let seen = ((along - 0.2) / 0.25).clamp(0.0, 1.0);
-    let quarter = std::f32::consts::FRAC_PI_4;
-    let undone = if tilt.abs() <= quarter { tilt } else { tilt.signum() * (2.0 * quarter - tilt.abs()).max(0.0) };
-    (Quat::from_axis_angle(ahead, undone * seen * seen * (3.0 - 2.0 * seen)) * head).normalize()
+    let level = (Vec3::Y - ahead * ahead.y).try_normalize()?;
+    Some((ahead, ahead.dot(up.cross(level)).atan2(up.dot(level))))
+}
+
+/// The same direction with this part of the tilt taken out.  Somebody who looks
+/// at the floor has no horizon.
+fn levelled(head: Quat, part: f32) -> Quat {
+    let Some((ahead, tilt)) = tilt_of(head) else { return head };
+    (Quat::from_axis_angle(ahead, tilt * part * horizon_of(ahead)) * head).normalize()
+}
+
+/// How much of a horizon there is in this direction, from 0 to 1.
+fn horizon_of(ahead: Vec3) -> f32 {
+    soft((Vec3::new(ahead.x, 0.0, ahead.z).length() - 0.2) / 0.25)
+}
+
+/// The tilt that [`levelled`] leaves, and how much the camera goes along with
+/// what changes about it, from 0 to 1.  A head that is free, or looks at the
+/// floor, is steadied like in any other direction.
+fn left_tilted(head: Quat, part: f32) -> (f32, f32) {
+    let Some((ahead, tilt)) = tilt_of(head) else { return (0.0, 0.0) };
+    let horizon = horizon_of(ahead);
+    (tilt * (1.0 - part * horizon), soft(part * 5.0) * horizon)
 }
 
 #[cfg(test)]
@@ -338,7 +405,34 @@ mod tests {
         assert!(tilt(Trial::new(MILD).watch(90, 4.0, tilted)[359]).abs() > 17.0, "only when it is wanted");
         // Straight down there is no horizon.
         let down = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
-        assert!(rotation(down.inverse() * levelled(down)).length() < 1e-3);
+        assert!(rotation(down.inverse() * levelled(down, 1.0)).length() < 1e-3);
+    }
+
+    /// Somebody tilts the head until they lie on the side, and comes back: the
+    /// picture stops being level, and is again, without a jerk.
+    #[test]
+    fn the_horizon_goes_along_softly_when_the_head_tilts_far() {
+        for seconds in [0.35, 0.8, 2.0] {
+            let soft = |t: f32| t.clamp(0.0, 1.0).powi(2) * (3.0 - 2.0 * t.clamp(0.0, 1.0));
+            let tilt = |t: f32| 100.0 * (soft((t - 0.5) / seconds) - soft((t - 4.0) / seconds));
+            let head = |t: f32| Quat::from_rotation_y(0.3) * Quat::from_rotation_z(tilt(t).to_radians());
+            let mut trial = Trial::new(MirrorRequest { flags: MIRROR_STEADY | MIRROR_UPRIGHT, ..MILD });
+            let shown = trial.watch(90, 7.5, head);
+            let roll = |q: &Quat| {
+                let (x, y) = (*q * Vec3::X, *q * Vec3::Y);
+                x.y.atan2(y.y).to_degrees()
+            };
+            let rolls: Vec<f32> = shown.iter().map(roll).collect();
+            let speeds: Vec<f32> = rolls.windows(2).map(|two| (two[1] - two[0]) * 90.0).collect();
+            let fastest = speeds.iter().fold(0f32, |most, speed| most.max(speed.abs()));
+            let jerk = speeds.windows(2).map(|two| (two[1] - two[0]).abs()).fold(0f32, f32::max);
+            let own = 150.0 / seconds;
+            println!("{seconds} s: at most {fastest:.0} degrees per second, head {own:.0}, and {jerk:.1} more from one refresh to the next");
+            assert!((rolls[350] - 100.0).abs() < 1.0, "on the side it's seen that way: {}", rolls[350]);
+            assert!(rolls[674].abs() < 0.2, "and it is level again: {}", rolls[674]);
+            assert!(fastest < own * 2.2, "{seconds} s: {fastest}");
+            assert!(jerk < own * 0.18, "{seconds} s: {jerk}");
+        }
     }
 
     #[test]

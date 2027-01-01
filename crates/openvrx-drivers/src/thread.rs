@@ -30,6 +30,7 @@ use crate::driver::{property_event, Driver, Run, Shared, NOT_RUNNING, NO_DEVICE}
 use crate::interfaces::{forget_queues, HostObjects};
 use crate::library::{in_words, is_loaded, without_headset, DriverLibrary, LET_GO, STAYS_LOADED};
 use crate::marker::Stage;
+use crate::openhouse;
 use crate::openvr::driver_side::call;
 use crate::openvr::numbers::{event, vr_state};
 use crate::openvr::EventData;
@@ -247,6 +248,7 @@ impl Worker {
             run_frame(&shared, driver, running);
             // A headset always has this index.
             if let Some(headset) = running.run.device(0) {
+                headset.look_whether_away(&running.run);
                 shared.inside(driver, "the functions of its display", || display::refresh(&shared, driver, &running.run, &headset));
             }
             if running.on_trial.is_some_and(|start| start.elapsed() >= PROVEN_AFTER) {
@@ -330,6 +332,7 @@ impl Worker {
         // From here on the driver may call.
         driver.set_run(Some(Arc::clone(&run)));
         let file = driver.installed.library();
+        openhouse::prepare(shared, driver, &file);
         let library = shared.inside(driver, "the start of its library", || DriverLibrary::load(&file)).inspect_err(|_| driver.set_run(None))?;
         crash_report::watch_again();
         driver.set_interfaces(library.interfaces());

@@ -190,6 +190,13 @@ impl DriverHost {
         self.shared.drivers.iter().map(status).collect()
     }
 
+    /// Tell which rooms of base stations have a play area, by their numbers
+    /// (`Prop_CurrentUniverseId_Uint64`).  openhouse's driver starts in one of
+    /// them if it can.  It counts for drivers that start later.
+    pub fn note_rooms(&self, numbers: Vec<u64>) {
+        *lock(&self.shared.rooms) = numbers;
+    }
+
     /// Remember the panels hardware detection found, for headsets whose
     /// drivers don't say which display is theirs.  [`DriverHost::update`]
     /// does it too.

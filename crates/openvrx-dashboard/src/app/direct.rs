@@ -115,6 +115,9 @@ impl App {
             return;
         }
         state.trigger &= uses && ours.trigger;
+        if !(uses && ours.trigger) {
+            state.squeeze = 0.0;
+        }
         state.secondary &= uses && ours.secondary;
         if !(uses && ours.stick) {
             state.stick = Vec2::ZERO;

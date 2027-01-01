@@ -409,6 +409,34 @@ fn the_keyboard_types_into_another_program_while_a_game_waits() {
 }
 
 #[test]
+fn both_hands_type_at_once() {
+    let bench = Bench::start();
+    let other = Program::start("types", AppKind::Overlay);
+    other.session.link().tell(AppRequest::ShowKeyboard(KeyboardRequest::default())).unwrap();
+    wait_until("the keyboard is there", || bench.visible().iter().any(|o| o == "keyboard"));
+    bench.frames(10);
+    // A on the left and L on the right.
+    bench.point_at(LEFT, "key:30");
+    bench.point_at(RIGHT, "key:38");
+    bench.frames(8);
+    let typed = || bench.seen().typed.unwrap_or_default();
+    // The second trigger is pulled while the first one still is.
+    bench.trigger(LEFT, 1.0);
+    bench.trigger(RIGHT, 1.0);
+    assert_eq!(typed().to_lowercase(), "al", "the first pull of each hand types");
+    bench.trigger(LEFT, 0.0);
+    bench.trigger(LEFT, 1.0);
+    bench.trigger(RIGHT, 0.6);
+    bench.trigger(RIGHT, 0.9);
+    assert_eq!(typed().to_lowercase(), "alal");
+    bench.trigger(LEFT, 0.0);
+    bench.trigger(RIGHT, 0.0);
+    // One hand goes on alone.
+    bench.pull(RIGHT);
+    assert_eq!(typed().to_lowercase(), "alall");
+}
+
+#[test]
 fn an_overlay_in_the_world_is_clicked_while_a_game_runs() {
     let bench = Bench::start();
     let game = Program::start("plays", AppKind::Scene);

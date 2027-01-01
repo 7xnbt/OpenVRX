@@ -2445,7 +2445,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "openvrx"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "openvrx-brand",
  "openvrx-compat",
@@ -2462,7 +2462,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-apps"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "libc",
  "openvrx-client",
@@ -2477,7 +2477,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-assets"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "egui",
  "flate2",
@@ -2495,7 +2495,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-audio"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "cpal",
  "glam",
@@ -2510,7 +2510,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-base-stations"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -2521,7 +2521,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-brand"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "ab_glyph",
  "egui",
@@ -2535,7 +2535,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-client"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "ash",
  "glam",
@@ -2556,7 +2556,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-compat"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "libc",
  "libloading",
@@ -2572,7 +2572,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-compositor"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "glam",
  "image",
@@ -2600,7 +2600,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-config"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "glam",
  "openvrx-brand",
@@ -2615,7 +2615,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-core"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "glam",
  "libc",
@@ -2629,7 +2629,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-dashboard"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "egui",
  "glam",
@@ -2658,7 +2658,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-diagnostics"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "openvrx-core",
  "openvrx-tracking",
@@ -2670,7 +2670,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-drivers"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "glam",
  "image",
@@ -2692,7 +2692,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-hardware"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "libc",
  "openvrx-assets",
@@ -2705,7 +2705,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-input"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "glam",
  "openvrx-core",
@@ -2716,7 +2716,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-ipc"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "async-trait",
  "glam",
@@ -2732,7 +2732,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-lighthouse"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "glam",
  "openvrx-core",
@@ -2744,7 +2744,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-openvr"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "ash",
  "glam",
@@ -2769,7 +2769,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-openxr"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "ash",
  "glam",
@@ -2789,7 +2789,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-room-setup"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "egui",
  "glam",
@@ -2803,7 +2803,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-sessions"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "glam",
  "libc",
@@ -2825,7 +2825,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-setup"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "eframe",
  "egui",
@@ -2839,7 +2839,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-sim"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "glam",
  "openvrx-core",
@@ -2852,7 +2852,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-steamvr-import"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "glam",
  "openvrx-input",
@@ -2864,7 +2864,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-tracking"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "glam",
  "openvrx-core",
@@ -2876,7 +2876,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-ui"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "eframe",
  "egui",
@@ -2914,7 +2914,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-update"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "openvrx-core",
  "serde",
@@ -2926,7 +2926,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-vrpathreg"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -2934,7 +2934,7 @@ dependencies = [
 
 [[package]]
 name = "openvrx-vulkan"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "ash",
  "openvrx-ipc",
@@ -2946,7 +2946,7 @@ dependencies = [
 
 [[package]]
 name = "openvrxctl"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "openvrx-assets",
  "openvrx-config",
@@ -2959,7 +2959,7 @@ dependencies = [
 
 [[package]]
 name = "openvrxd"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "glam",
  "libc",
@@ -5029,7 +5029,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.1.4"
+version = "0.1.5"
 
 [[package]]
 name = "yoke"

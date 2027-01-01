@@ -3,12 +3,13 @@
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use openvrx_core::device::{BatteryStatus, DeviceAppearance, DeviceClass, DeviceDescriptor, DeviceId, DisplayMode, Handedness};
 use openvrx_core::properties::{id as prop, PropertyStore, PropertyValue};
 use openvrx_core::registry::DeviceEntry;
 use openvrx_core::time::SystemClock;
-use openvrx_core::Pose;
+use openvrx_core::{Pose, TrackingResult};
 
 use crate::camera::{self, Camera, Learned};
 use crate::display::{dirty, Screen};
@@ -38,6 +39,21 @@ const ACTIVE: u8 = 1;
 /// `Activate` failed, or the driver is being stopped.
 const GONE: u8 = 2;
 
+/// How long a headset counts as connected after its driver said that it isn't.
+/// Drivers that have trouble with their radio or their own pace say so for a
+/// second or two, and come back.  Taking the picture away and building it up
+/// again would be dark for longer than that, and some games end.
+const HEADSET_STAYS: Duration = Duration::from_secs(10);
+
+/// What a driver told about a device, as far as it isn't known elsewhere.
+#[derive(Debug, Default)]
+struct Told {
+    /// The last pose from before it was activated.
+    early: Option<Pose>,
+    /// Since when the headset isn't connected, by what its driver says.
+    away: Option<Instant>,
+}
+
 /// A device a driver added.
 pub(crate) struct DriverDevice {
     /// The driver's object.  It's alive until the driver's `Cleanup`.
@@ -53,12 +69,11 @@ pub(crate) struct DriverDevice {
     filter: Arc<DeviceFilter>,
     /// Its camera, while it is active and has one.
     camera: Mutex<Option<Camera>>,
-    /// Only changed while `early` is locked.
+    /// Only changed while `told` is locked.
     state: AtomicU8,
-    /// The last pose from before it was activated.  Whoever takes in what the
-    /// driver says about the device holds this lock, so that nothing of it
-    /// comes after the end.
-    early: Mutex<Option<Pose>>,
+    /// Whoever takes in what the driver says about the device holds this lock,
+    /// so that nothing of it comes after the end.
+    told: Mutex<Told>,
 }
 
 impl DriverDevice {
@@ -77,16 +92,25 @@ impl DriverDevice {
     /// filters for the device (see [`crate::filters`]).
     pub fn pose(&self, shared: &Shared, driver: &Driver, run: &Run, pose: &DriverPose) {
         let (now, bus) = (run.context.now(), run.context.events());
-        let connected = pose.device_is_connected != 0;
+        let mut connected = pose.device_is_connected != 0;
         let pose = pose::from_driver(pose, now);
         let usable = pose.is_finite();
         if connected && !usable {
             driver.complain("TrackedDevicePoseUpdated", || format!("device {} has a pose that isn't made of numbers; it's ignored", self.index));
         }
-        let mut early = lock(&self.early);
+        let mut told = lock(&self.told);
         let state = self.state.load(Ordering::Acquire);
         if state == GONE {
             return;
+        }
+        if connected {
+            self.is_back(&mut told);
+        } else if state == ACTIVE && self.stays(&mut told) {
+            if !usable || !pose.result.is_valid() {
+                self.rest(run, |last| last.with_result(TrackingResult::OutOfRange));
+                return;
+            }
+            connected = true;
         }
         if connected != self.entry.connected() {
             self.entry.set_connected(connected, now, bus);
@@ -104,27 +128,61 @@ impl DriverDevice {
             }
             self.entry.publish_pose(pose, now, bus);
         } else {
-            *early = Some(pose);
+            told.early = Some(pose);
         }
     }
 
     /// Publish another pose for a device whose driver says nothing about it at
     /// the moment.  `change` gets the one that is published now.
     pub fn move_silent(&self, run: &Run, change: impl FnOnce(Pose) -> Pose) {
-        let _no_pose_now = lock(&self.early);
+        let _no_pose_now = lock(&self.told);
         if self.active() && self.entry.connected() {
-            let now = run.context.now();
-            // It is there now, as far as anybody knows, and rests.
-            let pose = Pose { timestamp: now, linear_velocity: glam::Vec3::ZERO, angular_velocity: glam::Vec3::ZERO, ..change(self.entry.pose()) };
-            self.entry.publish_pose(pose, now, run.context.events());
+            self.rest(run, change);
+        }
+    }
+
+    /// Publish that it is there now, as far as anybody knows, and rests.
+    fn rest(&self, run: &Run, change: impl FnOnce(Pose) -> Pose) {
+        let now = run.context.now();
+        let pose = Pose { timestamp: now, linear_velocity: glam::Vec3::ZERO, angular_velocity: glam::Vec3::ZERO, ..change(self.entry.pose()) };
+        self.entry.publish_pose(pose, now, run.context.events());
+    }
+
+    /// Whether a headset that is connected goes on counting as such, though
+    /// its driver says that it isn't.
+    fn stays(&self, told: &mut Told) -> bool {
+        if self.class != DeviceClass::HeadMountedDisplay || !self.entry.connected() {
+            return false;
+        }
+        let since = *told.away.get_or_insert_with(|| {
+            let serial = self.entry.descriptor().serial;
+            tracing::info!(serial, "the driver says the headset isn't connected; its picture stays for now");
+            Instant::now()
+        });
+        since.elapsed() < HEADSET_STAYS
+    }
+
+    fn is_back(&self, told: &mut Told) {
+        if let Some(since) = told.away.take() {
+            tracing::info!(serial = self.entry.descriptor().serial, away_ms = since.elapsed().as_millis(), "the driver says the headset is connected again");
+        }
+    }
+
+    /// Take a headset for gone that stayed away, also if its driver doesn't
+    /// say so again.
+    pub fn look_whether_away(&self, run: &Run) {
+        let told = lock(&self.told);
+        if told.away.is_some_and(|since| since.elapsed() >= HEADSET_STAYS) && self.active() && self.entry.connected() {
+            tracing::warn!(serial = self.entry.descriptor().serial, "the headset didn't come back; it counts as disconnected");
+            self.entry.set_connected(false, run.context.now(), run.context.events());
         }
     }
 
     /// From now on applications see the device.
     fn set_active(&self, run: &Run) {
         {
-            let mut early = lock(&self.early);
-            if let Some(pose) = early.take() {
+            let mut told = lock(&self.told);
+            if let Some(pose) = told.early.take() {
                 self.entry.publish_pose(pose, run.context.now(), run.context.events());
             }
             self.state.store(ACTIVE, Ordering::Release);
@@ -135,7 +193,7 @@ impl DriverDevice {
     /// From now on they don't, and nothing the driver says about it counts.
     fn set_gone(&self, run: &Run) {
         let was_active = {
-            let _no_pose_now = lock(&self.early);
+            let _no_pose_now = lock(&self.told);
             self.entry.set_connected(false, run.context.now(), run.context.events());
             self.state.swap(GONE, Ordering::AcqRel) == ACTIVE
         };
@@ -216,7 +274,7 @@ pub(crate) fn add(shared: &Shared, driver: &Driver, serial: &str, number: i32, o
             filter: shared.filters.add(id, class, serial),
             camera: Mutex::new(None),
             state: AtomicU8::new(WAITING),
-            early: Mutex::new(None),
+            told: Mutex::default(),
         };
     run.add(Arc::new(device));
     Ok(())

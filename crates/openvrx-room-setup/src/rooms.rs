@@ -113,6 +113,14 @@ impl Rooms {
         self.room.has_play_area() || self.others.iter().any(|other| other.room.has_play_area())
     }
 
+    /// The numbers of this tracking system's spaces that have a play area, the
+    /// one in use first.
+    pub fn set_up_in(&self, system: &str) -> Vec<u64> {
+        let all = std::iter::once((self.space(), &self.room)).chain(self.others.iter().map(|other| (Some(other.universe.as_str()), &other.room)));
+        let set_up = all.filter(|(_, room)| room.has_play_area()).filter_map(|(space, _)| space);
+        set_up.filter(|space| system_of(space) == system).filter_map(number_of_space).collect()
+    }
+
     /// The same, to change it.  `here` is the tracking space of the headset
     /// that is there, even if it isn't sure yet: a room that had none is
     /// measured in this one, unless it says itself where it was measured.
@@ -254,6 +262,11 @@ mod tests {
         assert_eq!(rooms.others.len(), 1);
         assert!(rooms.enter(&friend));
         assert_eq!(rooms.room(), &floor(0.2));
+        rooms.enter(&other);
+        *rooms.room_mut(None) = floor(0.3);
+        rooms.enter(&universe("lighthouse", 9));
+        assert_eq!(rooms.set_up_in("lighthouse"), [8, 7], "the new one isn't set up");
+        assert!(rooms.set_up_in("oculus").is_empty(), "it has no number");
     }
 
     #[test]

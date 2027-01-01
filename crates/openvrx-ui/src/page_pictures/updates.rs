@@ -36,7 +36,7 @@ fn update_pictures() {
     let folder = PathBuf::from(std::env::var_os("OVX_PAGE_PICTURES").expect("OVX_PAGE_PICTURES names a folder"));
     let gpu = Gpu::new(Adapter::Software).unwrap();
     let size = 56_901_632;
-    let newer = Some(Newer { version: Version::parse("0.1.4").unwrap(), size });
+    let newer = Some(Newer { version: Version::parse("0.2.0").unwrap(), size });
     let checked = Some(SystemTime::now() - Duration::from_secs(11 * 60));
     let is = |newer, activity| View { newer, checked, activity };
     let states = [
@@ -109,7 +109,7 @@ fn outdated_pictures() {
             model.devices = (0..count).map(|i| test_device(i, DeviceClass::HeadMountedDisplay)).collect();
             let (mut window, mut menus) = (StatusWindow::default(), Menus::default());
             window.skip_boot();
-            window.set_newer(Version::parse("0.1.4"));
+            window.set_newer(Version::parse("0.2.0"));
             let mut icons = DeviceIcons::new(Arc::new(AssetLibrary::new(SteamVrInstall::default())));
             let shown = shot(&gpu, &prefs, Vec2::new(480.0, 260.0), pointer, |ctx, now| {
                 let mut sc = StatusCtx {

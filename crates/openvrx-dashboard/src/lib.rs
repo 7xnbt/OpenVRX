@@ -25,6 +25,7 @@ pub mod cues;
 pub mod desktop;
 pub mod direct;
 pub mod easel;
+pub mod fingers;
 pub mod geometry;
 pub mod gpu;
 pub mod hands;

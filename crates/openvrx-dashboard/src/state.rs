@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::desktop::hotkey::Hotkey;
 use crate::desktop::keymap::{Key, Keyboard, Purpose};
+use crate::fingers::Finger;
 
 /// What the main panel shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -628,6 +629,8 @@ pub struct State {
     pub popover: Option<Popover>,
     /// What the keyboard is for, while it is open.
     pub keyboard: Option<Typing>,
+    /// The hands that type on it.
+    pub fingers: Vec<Finger>,
     /// Keys of the keyboard and what they type.
     pub keys: Keyboard,
     /// The runtime's settings, changes that are on their way included.

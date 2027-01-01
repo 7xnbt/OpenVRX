@@ -35,6 +35,7 @@ use openvrx_ipc::shared::{Placement, RUNTIME_DASHBOARD_OPEN};
 use crate::cues::Cues;
 use crate::desktop::{DesktopInput, DesktopSource};
 use crate::easel::Panel;
+use crate::fingers::Fingers;
 use crate::gpu::GpuError;
 use crate::hands::Hands;
 use crate::notices::{Batteries, Notices};
@@ -195,6 +196,7 @@ pub(crate) struct App {
     look: news::Look,
     hands: Hands,
     pointer: Pointer,
+    fingers: Fingers,
     /// What is seen of the hands: it comes and goes softly.
     lights: beams::Lights,
     pc: pc::Pc,
@@ -263,6 +265,7 @@ impl App {
             view: View::new(),
             hands: Hands::default(),
             pointer: Pointer::default(),
+            fingers: Fingers::default(),
             lights: beams::Lights::default(),
             pc: pc::Pc::default(),
             direct: direct::DirectUse::default(),

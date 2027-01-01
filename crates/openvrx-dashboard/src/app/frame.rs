@@ -142,6 +142,7 @@ impl App {
         self.point_at_desktop(&pointing, seconds);
         self.point_at_programs(&pointing);
         let mut events = self.point_at_panels(stage, &pointing);
+        self.type_with_hands(stage, &states, &pointing, now);
         self.drag(&scene, &pointing, seconds);
         self.bring_forward(&pointing);
         self.drag_screen(&pointing, seconds);
@@ -150,6 +151,7 @@ impl App {
 
         self.draw_desktop(stage)?;
         let clicks = self.draw(stage, &scene, &room, now, &mut events)?;
+        self.state.fingers.iter_mut().for_each(|finger| finger.tapped = false);
         self.feel(stage, &pointing);
         self.place_page(stage, &scene, &room)?;
         self.show_hands(stage, &scene, &pointing, &room)?;
@@ -384,7 +386,8 @@ impl App {
     /// The pointer as egui's mouse.
     fn point_at_panels(&mut self, stage: &Stage, pointing: &Pointing) -> [Vec<Event>; Panel::ALL.len()] {
         let mut events: [Vec<Event>; Panel::ALL.len()] = Default::default();
-        let on = pointing.touch.and_then(|touch| {
+        // Nobody needs a mouse to type.
+        let on = pointing.touch.filter(|touch| touch.part != Part::Keyboard).and_then(|touch| {
             let panel = panel_of(touch.part)?;
             let (uv, size) = (touch.hit.uv, panel.size());
             let at = egui::pos2(uv.x * size.x, uv.y * size.y);
@@ -415,6 +418,25 @@ impl App {
             events_here.push(Event::MouseWheel { unit: MouseWheelUnit::Point, delta, modifiers: Modifiers::NONE });
         }
         events
+    }
+
+    /// Every hand on the keyboard types on its own.
+    fn type_with_hands(&mut self, stage: &Stage, states: &[HandState], pointing: &Pointing, now: Instant) {
+        let size = Panel::Keyboard.size();
+        let at = |device: u32| {
+            let uv = pointing.beams.iter().find(|beam| beam.device == device && beam.types())?.touch?.hit.uv;
+            Some(egui::pos2(uv.x * size.x, uv.y * size.y))
+        };
+        let typed = self.fingers.update(states, at, &stage.easel.marks(Panel::Keyboard).buttons);
+        for (device, pressed) in typed.felt {
+            self.hands.vibrate(&self.link, device, if pressed { CLICK } else { TICK });
+        }
+        self.state.fingers = typed.fingers;
+        if typed.changed {
+            if let Some(due) = &mut self.view.shown[Panel::Keyboard as usize] {
+                *due = now;
+            }
+        }
     }
 
     /// Move the dashboard by its handle.

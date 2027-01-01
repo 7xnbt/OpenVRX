@@ -103,6 +103,7 @@ mod ipd;
 mod library;
 pub mod mailbox;
 mod marker;
+mod openhouse;
 pub mod openvr;
 mod output;
 mod pose;

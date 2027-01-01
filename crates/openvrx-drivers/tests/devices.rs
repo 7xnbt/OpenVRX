@@ -304,6 +304,36 @@ fn a_device_that_is_away_comes_back_as_the_same_one() {
     wait_until("it's back", || left.connected() && left.pose().result == TrackingResult::Valid);
 }
 
+/// A driver whose radio has trouble says for a moment that the headset isn't
+/// connected.  Its picture mustn't go away for that.
+#[test]
+fn a_headset_that_is_away_for_a_moment_keeps_its_picture() {
+    let place = Place::new("a_headset_that_is_away_for_a_moment_keeps_its_picture");
+    let started = with_devices(&place, "headset left");
+    let headset = started.device("mine-headset");
+    wait_until("it is tracked", || headset.pose().result == TrackingResult::Valid);
+    let mut events = started.runtime.events().subscribe();
+    started.ask(&headset, "connected 0");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(headset.connected());
+    started.ask(&headset, "connected 1");
+    wait_until("it is tracked again", || headset.pose().result == TrackingResult::Valid);
+    while let Ok(event) = events.try_recv() {
+        assert!(!matches!(event, RuntimeEvent::DeviceUpdated { device, .. } if device == headset.id()), "nobody hears of it");
+    }
+
+    // One that stays away is gone, and can come back.
+    let away = Instant::now();
+    started.ask(&headset, "connected 0");
+    std::thread::sleep(Duration::from_millis(100));
+    started.ask(&headset, "silent 1");
+    wait_until("it is disconnected", || !headset.connected());
+    assert!(away.elapsed() > Duration::from_secs(8), "{:?}", away.elapsed());
+    started.ask(&headset, "silent 0");
+    started.ask(&headset, "connected 1");
+    wait_until("it is back", || headset.connected() && headset.pose().result == TrackingResult::Valid);
+}
+
 #[test]
 fn a_device_that_rests_stays_connected() {
     let place = Place::new("a_device_that_rests_stays_connected");

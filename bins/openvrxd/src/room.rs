@@ -145,6 +145,11 @@ impl RoomKeeper {
         self.room.borrow().clone()
     }
 
+    /// The numbers of the base stations' rooms that are set up.
+    pub fn set_up_with_base_stations(&self) -> Vec<u64> {
+        lock(&self.kept).rooms.set_up_in("lighthouse")
+    }
+
     /// Be told when it changes.
     pub fn watch(&self) -> watch::Receiver<RoomSetup> {
         self.room.subscribe()

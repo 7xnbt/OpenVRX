@@ -3,11 +3,12 @@
 use egui::{pos2, vec2, Align2, Id, Rect, Ui};
 use openvrx_brand::elements::Element;
 use openvrx_brand::theme::{font, mix, palette};
-use openvrx_brand::{icons, metrics, styled};
+use openvrx_brand::{icons, metrics, motion, styled};
 
-use super::widgets::{self, line, touch, SMALL};
-use super::{begin, mark, whole, KEYBOARD_PLACE};
+use super::widgets::{self, line, Touch, SMALL};
+use super::{begin, mark, mark_button, whole, KEYBOARD_PLACE};
 use crate::desktop::keymap::{rows, Cell, Key, Keyboard, Purpose};
+use crate::fingers::Finger;
 use crate::placement::KEYBOARD;
 use crate::state::{Action, State, Typing};
 
@@ -108,6 +109,19 @@ pub fn keyboard(ctx: &egui::Context, state: &State, act: &mut Vec<Action>) {
     });
 }
 
+/// What the fingers do with a key.
+fn touch(ui: &Ui, rect: Rect, name: &str, fingers: &[Finger]) -> Touch {
+    let ctx = ui.ctx();
+    let hovered = fingers.iter().any(|finger| rect.contains(finger.at));
+    let pressing = || fingers.iter().filter(|finger| finger.down.is_some_and(|at| rect.contains(at)));
+    let (down, pressed) = (pressing().next().is_some(), pressing().any(|finger| finger.tapped));
+    mark(ctx, name, rect, hovered);
+    mark_button(ctx, rect);
+    // Quick, so that it is seen where the hands are.
+    let hover = motion::bool(ctx, Id::new((ctx.viewport_id(), name, "hover")), hovered, 0.06);
+    Touch { rect, hover, clicked: pressed, pressed, down }
+}
+
 fn key(ui: &Ui, state: &State, cell: &Cell, row: usize, place: Rect, act: &mut Vec<Action>) {
     let p = palette();
     let s = styled::of(Element::DashKey);
@@ -120,7 +134,7 @@ fn key(ui: &Ui, state: &State, cell: &Cell, row: usize, place: Rect, act: &mut V
     }
     let name = name(cell, row);
     // No gaps between keys: an unsteady hand always hits one.
-    let touch = touch(ui, place.expand(BETWEEN / 2.0), &name, true);
+    let touch = touch(ui, place.expand(BETWEEN / 2.0), &name, &state.fingers);
     let face = place.shrink(if touch.down { 1.5 } else { 0.0 });
     let writes = matches!(cell.key, Key::Character(_) | Key::Space);
     let on = state.keys.is_on(cell.key);

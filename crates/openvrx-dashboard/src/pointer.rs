@@ -92,6 +92,14 @@ pub struct Beam {
     pub leads: bool,
 }
 
+impl Beam {
+    /// It is on the keyboard, where every hand types for itself (see
+    /// [`crate::fingers`]).
+    pub fn types(&self) -> bool {
+        self.touch.is_some_and(|touch| touch.part == Part::Keyboard)
+    }
+}
+
 /// What the pointer did.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Pointing {
@@ -108,7 +116,8 @@ pub struct Pointing {
     pub secondary: Option<Change>,
     /// A button is held down on something.
     pub held: bool,
-    /// The trigger of some hand was pulled just now, wherever it points.
+    /// The trigger of some hand was pulled just now, wherever it points except
+    /// at the keyboard.
     pub pulled: bool,
     /// How far to scroll, in points; y up.
     pub scroll: Vec2,
@@ -211,7 +220,8 @@ impl Pointer {
             pointing.beams.push(Beam { device: state.device, pose: state.pose, ray, calm: aim.calm, touch, leads: false });
             triggers.push((state.device, change(hand.before.trigger, state.trigger) == Some(Change::Pressed)));
         }
-        pointing.pulled = triggers.iter().any(|(_, pulled)| *pulled);
+        let types = |device: u32| pointing.beams.iter().any(|b| b.device == device && b.types());
+        pointing.pulled = triggers.iter().any(|(device, pulled)| *pulled && !types(*device));
         // A controller that got lost with a button down lets go of it before
         // another hand leads.
         let lost = self.held.is_some() && !pointing.beams.iter().any(|b| Some(b.device) == self.leader);
@@ -275,7 +285,8 @@ impl Pointer {
         if let Some(beam) = self.lent.and_then(|lent| beams.iter().find(|b| b.device == lent && b.touch.is_some())) {
             self.lead(beam.device);
         }
-        let taken = beams.iter().find(|b| Some(b.device) != self.leader && b.touch.is_some() && triggers.contains(&(b.device, true)));
+        // Who types needs no mouse, and doesn't take it from the other hand.
+        let taken = beams.iter().find(|b| Some(b.device) != self.leader && b.touch.is_some() && !b.types() && triggers.contains(&(b.device, true)));
         if let Some(beam) = taken {
             // Nobody is surprised by a first click that counts when there
             // was no beam of another hand to be seen.

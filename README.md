@@ -22,7 +22,7 @@ Linux has a preview for testers.
 [**Download**](https://github.com/7xnbt/OpenVRX/releases/latest) ·
 [A tour](#a-tour) ·
 [What works today](#what-works-today) ·
-[New in 0.1.4](#new-in-014) ·
+[New in 0.1.5](#new-in-015) ·
 [Linux](#linux) ·
 [Questions](#questions)
 
@@ -84,6 +84,8 @@ buttons are right under it, and it works while you play.
 - **Quiet sounds.** Buttons, switches and a game that starts each have a short
   sound of their own. Moving over things, scrolling and typing stay silent, and
   you can turn them down or off.
+- **Type with both hands.** Each controller has a pointer of its own on the
+  keyboard, so the next letter doesn't have to wait for the other hand.
 - **No frozen pictures.** While a game loads, you see a virtual landscape.
 - **See your room.** A double click of the system button shows the headset's
   camera, with the floor and the walls at about their real distance.
@@ -193,7 +195,7 @@ the landscape behind the dashboard are made up for the pictures.</sub>
 For VR you need Windows 10 or 11 with **Steam and SteamVR installed**. OpenVRX takes
 the headset drivers and device icons from there and contains none of them.
 
-1. Get `openvrx-0.1.4-setup.exe` from the
+1. Get `openvrx-0.1.5-setup.exe` from the
    [latest release](https://github.com/7xnbt/OpenVRX/releases/latest) and open
    it. It installs for your account, without administrator rights.
 2. Close SteamVR, plug in the headset and start OpenVRX. With base stations it
@@ -212,7 +214,7 @@ then "Run anyway". To check it first, compare what this prints with
 `SHA256SUMS.txt` in the release:
 
 ```powershell
-Get-FileHash openvrx-0.1.4-setup.exe
+Get-FileHash openvrx-0.1.5-setup.exe
 ```
 
 **To update**, click on **Outdated** in the small status window, then on
@@ -235,7 +237,7 @@ a text that says how.
 
 | | |
 |---|---|
-| **File** | `openvrx-0.1.4-linux-x86_64.tar.gz` |
+| **File** | `openvrx-0.1.5-linux-x86_64.tar.gz` |
 | **Needs** | a 64-bit PC with glibc 2.35 or newer, a graphics card with a current Vulkan driver, SteamVR for its drivers, and a desktop that lends out a headset's display, such as KDE Plasma or GNOME 47 |
 | **Works in tests** | the picture, OpenVR and OpenXR programs with Vulkan, the dashboard, VR View, the app, the command line |
 | **Untried** | every headset, every graphics card, every game, Proton |
@@ -275,6 +277,9 @@ hasn't been checked.
   devices only.
 - **Fixed foveated rendering** needs Direct3D 11 and an NVIDIA GTX 16 or RTX
   card, and has been measured with test programs, not games.
+- **openhouse**, an open replacement for SteamVR's Lighthouse driver, loads in
+  OpenVRX. An HTC Vive and two devices ran on it with 0.1.4. What 0.1.5 changes
+  for it has been tested without a headset only.
 - **Motion smoothing** is off by default and has run on a Vive only. Edges of
   things that move fast can wobble.
 - **A tracker on the headset** has been tried with one real setup, a Windows
@@ -291,38 +296,31 @@ hasn't been checked.
 > driver may break it. If the headset stays black after an update of the driver,
 > go back to the older one and [tell us](https://github.com/7xnbt/OpenVRX/issues).
 
+## New in 0.1.5
+
+It has been played on a Dell Visor for a short time.
+
+- **Type with both hands.** On the dashboard's keyboard each controller types on
+  its own, also while the other trigger is still pulled. Between two letters the
+  trigger only has to go back a little.
+- **The horizon lets go softly.** With a level horizon, VR View used to jump when
+  you tilted your head far to the side. Now it stays level up to about 25
+  degrees, and goes along with your head little by little after that.
+- **Works better with [openhouse](https://github.com/YusufOzmen01/openhouse).** It
+  can use the rooms that you have set up already, as long as "Use SteamVR's
+  rooms" is on in openhouse. Before, OpenVRX asked for a new play area.
+- **A headset that is lost for a moment keeps its picture.** When a driver says
+  that the headset is gone, OpenVRX waits up to 10 seconds before it takes the
+  picture down.
+
 ## New in 0.1.4
 
-It has been played on a Dell Visor for a short time. The rest has been tested
-with simulated devices only.
-
-- **No black lens shapes.** *Combine eyes* in VR View cuts away the black edges
-  that some headsets leave in their pictures. Where the headset doesn't say where
-  they are, OpenVRX finds them after you have looked around for a moment.
-- **Simpler settings.** Shorter names, fewer boxes, and rare settings under
-  **More**, on the desktop and in the headset. The search still finds the old
-  names.
-- **Colors.** New in Video: six looks, and sliders for brightness, contrast,
-  saturation and warmth. They show in the headset and in VR View alike.
-- **Dashboard sounds.** Soft, short sounds for buttons, switches and games that
-  start. They can be turned off in Audio.
-- **The floor is found with worse tracking.** The controller on the floor may
-  tremble a little or be lost for a moment. Before, both made the room setup
-  begin again.
-- **Device icons keep moving while you play.** Animated icons in the status window
-  stood still beside a game.
-- **A headset driver gets another chance.** One bad start used to turn a driver
-  off for good, also when something else had gone wrong. Now it takes several in
-  a row, and the message has a **Try again** button. Drivers that 0.1.3 turned
-  off this way come back by themselves.
-- **After SteamVR.** A driver that couldn't start because SteamVR was running
-  starts by itself once you close SteamVR.
-- **Headsets with an eye distance knob.** Small jitter of the knob's sensor no
-  longer sets up the picture again and again.
-- **Better reports.** More kinds of crashes leave a report, and "Create system
-  report" includes the earlier ones.
-- **A preview for [Linux](#linux) that draws the headset's picture**, for people
-  who want to help test it.
+- **No black lens shapes** in VR View's picture of both eyes.
+- **Simpler settings**, with rare ones under **More**.
+- **Colors** for the headset and VR View, and soft sounds in the dashboard.
+- **The floor is found with worse tracking.**
+- **A headset driver gets another chance** after a bad start.
+- **A preview for [Linux](#linux) that draws the headset's picture.**
 
 ## New in 0.1.3
 

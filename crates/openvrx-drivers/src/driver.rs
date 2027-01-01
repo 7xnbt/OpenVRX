@@ -80,6 +80,10 @@ pub(crate) struct Shared {
     /// The identities of headsets' panels as hardware detection found them:
     /// serial number, if known, and panel.
     pub panels: Mutex<Vec<(Option<String>, openvrx_core::display::EdidId)>>,
+    /// The numbers of the base stations' rooms that are set up, for
+    /// [`crate::openhouse`], and the variables that were set for it.
+    pub rooms: Mutex<Vec<u64>>,
+    pub offered: Mutex<Vec<&'static str>>,
     /// Drivers' mailboxes, and OpenVRX's (`IVRMailbox`).
     pub mailboxes: Arc<crate::mailbox::Mailboxes>,
     /// Four sets of things that can be done, which drivers say and ask for
@@ -115,6 +119,8 @@ impl Shared {
             filters: crate::filters::DriverFilters::default(),
             bridge: crate::bridge::Bridge::default(),
             panels: Mutex::default(),
+            rooms: Mutex::default(),
+            offered: Mutex::default(),
             mailboxes: Arc::default(),
             capabilities: Mutex::default(),
             busy: Mutex::new(None),
