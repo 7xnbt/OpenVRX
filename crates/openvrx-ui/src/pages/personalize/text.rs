@@ -77,7 +77,7 @@ pub fn show_text(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     size_line(ui, ctx.prefs);
     let state = &mut ctx.state.personalize.text;
     let name = ctx.prefs.look.font.name();
-    widgets::setting_row(ui, "Font", "Signs the font doesn't have come from OpenVRX's own.", |ui| {
+    widgets::setting_row(ui, "Font", "", |ui| {
         let label = if state.choosing { "Close the list" } else { "Choose…" };
         if ui.add(Btn::secondary(label).icon(icons::TEXT_T)).clicked() {
             state.choosing = !state.choosing;
@@ -174,7 +174,7 @@ pub fn show_shape(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     widgets::setting_row(ui, "Corners", "", |ui| {
         widgets::segmented(ui, "corners", &mut look.corners, &Corners::ALL.map(|corners| (corners, corners.label())));
     });
-    widgets::setting_row(ui, "Spacing", "How close together settings, lists and menus are", |ui| {
+    widgets::setting_row(ui, "Spacing", "", |ui| {
         widgets::segmented(ui, "density", &mut look.density, &Density::ALL.map(|density| (density, density.label())));
     });
     if look != ctx.prefs.look {
@@ -193,7 +193,7 @@ pub fn reset_size(prefs: &mut Prefs) {
 
 pub fn show_size(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     const SIZES: [(u32, &str); 5] = [(90, "90%"), (100, "100%"), (110, "110%"), (125, "125%"), (150, "150%")];
-    widgets::setting_row(ui, "Interface size", "Every window with everything in it. Ctrl and + or − change it too.", |ui| {
+    widgets::setting_row(ui, "Interface size", "Ctrl and + or − change it too", |ui| {
         let mut percent = (ctx.prefs.zoom * 100.0).round() as u32;
         if widgets::segmented(ui, "zoom", &mut percent, &SIZES).changed() {
             ctx.prefs.zoom = percent as f32 / 100.0;
@@ -202,5 +202,5 @@ pub fn show_size(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     if !SIZES.iter().any(|(percent, _)| *percent == (ctx.prefs.zoom * 100.0).round() as u32) {
         ui.label(RichText::new(format!("Now {:.0}%.", ctx.prefs.zoom * 100.0)).color(palette().text_dim));
     }
-    widgets::setting_row(ui, "Reduce motion", "Turn off animations, pulsing and transitions", |ui| widgets::toggle(ui, &mut ctx.prefs.reduce_motion));
+    widgets::setting_row(ui, "Reduce motion", "Turns animations off", |ui| widgets::toggle(ui, &mut ctx.prefs.reduce_motion));
 }

@@ -3,14 +3,14 @@
 
 use glam::{Mat4, Quat};
 use openvrx_core::display::{DisplayGeometry, Fov};
-use windows::core::Result;
-use windows::Win32::Graphics::Direct3D11::ID3D11RenderTargetView;
 
+use super::grade::{program, Grade};
 use super::shaders::Program;
 use super::targets::Image;
 use super::tools::{Depth, Edges, Mesh, Mix, Tools};
 use crate::gpu::Gpu;
 use crate::lens;
+use crate::renderer::backend::{Result, TargetView};
 
 /// `cbuffer Final` of `lens.hlsl`.
 #[repr(C)]
@@ -50,21 +50,24 @@ impl Lenses {
 
 /// Draw the eye images onto the panel, corrected for the lenses.  `size` is
 /// that of the target, which shows the whole panel.
+#[allow(clippy::too_many_arguments)]
 pub fn correct(
     tools: &Tools,
     lenses: &Lenses,
     geometry: &DisplayGeometry,
     eyes: &[Image; 2],
-    target: &ID3D11RenderTargetView,
+    grade: Option<&Grade>,
+    target: &TargetView,
     size: [u32; 2],
 ) -> Result<()> {
+    let pixel = program(tools, grade, [Program::LensPs, Program::LensGradedPs])?;
     tools.target(Some(target), None, [0.0, 0.0, size[0] as f32, size[1] as f32]);
     tools.clear(target, [0.0, 0.0, 0.0, 1.0]);
     tools.beyond(Edges::Black);
     for (eye, image) in eyes.iter().enumerate() {
         let Some(mesh) = &lenses.correction[eye] else { continue };
         tools.target(Some(target), None, lens::viewport(geometry, eye, size));
-        tools.programs(Program::LensVs, Program::LensPs, Mix::Replace, Depth::Ignored);
+        tools.programs(Program::LensVs, pixel, Mix::Replace, Depth::Ignored);
         tools.image(&image.view);
         tools.mesh(mesh);
     }
@@ -75,7 +78,8 @@ pub fn correct(
 
 /// Show the part `from` (u0, v0, width, height) of an image in the rectangle
 /// `into` (x, y, width, height) of a target, in whatever size that is.
-pub fn copy(tools: &Tools, image: &Image, from: [f32; 4], target: &ID3D11RenderTargetView, into: [f32; 4]) -> Result<()> {
+pub fn copy(tools: &Tools, image: &Image, from: [f32; 4], grade: Option<&Grade>, target: &TargetView, into: [f32; 4]) -> Result<()> {
+    let pixel = program(tools, grade, [Program::CopyPs, Program::CopyGradedPs])?;
     tools.target(Some(target), None, into);
     tools.constants(&Constants {
         from,
@@ -83,7 +87,7 @@ pub fn copy(tools: &Tools, image: &Image, from: [f32; 4], target: &ID3D11RenderT
         texels: [image.size[0] as f32, image.size[1] as f32, 0.0, 0.0],
         ..Default::default()
     })?;
-    tools.programs(Program::FullVs, Program::CopyPs, Mix::Replace, Depth::Ignored);
+    tools.programs(Program::FullVs, pixel, Mix::Replace, Depth::Ignored);
     tools.image(&image.view);
     tools.draw(3);
     tools.no_image();
@@ -121,10 +125,21 @@ impl ViewConstants {
 
 /// Show an eye image, which has the view `seen`, as a camera has it that is
 /// turned against the eye by `turn` and looks through `window`.
-pub fn turned(tools: &Tools, image: &Image, seen: Fov, turn: Quat, window: Fov, target: &ID3D11RenderTargetView, into: [f32; 4]) -> Result<()> {
+#[allow(clippy::too_many_arguments)]
+pub fn turned(
+    tools: &Tools,
+    image: &Image,
+    seen: Fov,
+    turn: Quat,
+    window: Fov,
+    grade: Option<&Grade>,
+    target: &TargetView,
+    into: [f32; 4],
+) -> Result<()> {
+    let pixel = program(tools, grade, [Program::CameraViewPs, Program::CameraViewGradedPs])?;
     tools.target(Some(target), None, into);
     tools.constants(&ViewConstants::new(image.size, seen, turn, window, into))?;
-    tools.programs(Program::FullVs, Program::CameraViewPs, Mix::Replace, Depth::Ignored);
+    tools.programs(Program::FullVs, pixel, Mix::Replace, Depth::Ignored);
     tools.image(&image.view);
     tools.draw(3);
     tools.no_image();

@@ -255,7 +255,7 @@ fn the_keyboard_types_for_programs() {
     let pixels = [255u8; 4 * 2];
     assert_eq!(call!(overlays.0, SetOverlayRaw(overlay, pixels.as_ptr(), 2u32, 1u32, 4u32) -> i32), 0);
     let avoid = Rect2([Vector2([0.0, 1.0]), Vector2([1.0, 0.0])]);
-    call!(overlays.0, SetKeyboardPositionForOverlay(overlay, &avoid));
+    call!(overlays.0, SetKeyboardPositionForOverlay(overlay, avoid));
     let place = Matrix34(opened().unwrap().transform.unwrap()).position();
     // Its lower edge is a quarter of a metre below its middle.
     assert!(place.distance(glam::Vec3::new(0.0, -0.5, 0.05)) < 1e-5, "{place}");

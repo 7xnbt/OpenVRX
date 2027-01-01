@@ -22,9 +22,6 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
 
 use super::{connect, SECOND};
 
-/// Programs can draw.
-pub const HAS_PICTURES: bool = true;
-
 const RGBA8: u32 = 28;
 
 /// A program with a Direct3D 11 device.

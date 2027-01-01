@@ -35,7 +35,8 @@ pub(super) fn keys() -> Vec<Button> {
     let all = Hotkey::ALL.into_iter().map(|key| {
         let (name, label, icon) = match key {
             Hotkey::Escape => ("hotkey-escape", "Esc", ""),
-            Hotkey::Start => ("hotkey-start", "Start menu", icons::WINDOWS_LOGO),
+            Hotkey::Start if cfg!(windows) => ("hotkey-start", "Start menu", icons::WINDOWS_LOGO),
+            Hotkey::Start => ("hotkey-start", "Applications menu", icons::SQUARES_FOUR),
             Hotkey::LastWindow => ("hotkey-last", "Last window (Alt+Tab)", icons::SWAP),
             Hotkey::AllWindows => ("hotkey-all", "All windows", icons::CARDS),
             Hotkey::Copy => ("hotkey-copy", "Copy", icons::COPY),

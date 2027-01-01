@@ -1,0 +1,5 @@
+dxcompiler.dll: 1.9(5512-01b62ad4)(1.9.0.5512) - 1.9.0.5512 (01b62ad47)
+shape_vertex 3092bbd70470923c 1320
+shape_pixel b113961f2c78b030 876
+full_vertex ca2b373b3f7c7958 848
+to_linear_pixel 7dd1283a67c01cb6 1676

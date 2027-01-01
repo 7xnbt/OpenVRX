@@ -4,6 +4,7 @@ use openvrx_ipc::shared::Placement;
 
 use super::bench::{close, facing, light, Bench, Pixels, FOV, SIDE};
 use crate::reprojection;
+use crate::renderer::backend::hand_over;
 use crate::renderer::picture::{Motion, Sampled};
 
 /// Time between two frames, that is two refreshes.
@@ -253,8 +254,7 @@ fn what_it_costs() {
             progress.begin();
             show.bench.painter.draw(&show.bench.canvas, &show.bench.picture).expect("drawing works");
             progress.end().expect("signalling works");
-            // SAFETY: plain COM call on this thread's context.
-            unsafe { show.bench.gpu.context.Flush() };
+            hand_over(&show.bench.gpu).expect("it goes to the card");
             let time = loop {
                 if let Some((_, time)) = progress.measured() {
                     break time;

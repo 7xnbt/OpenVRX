@@ -5,6 +5,10 @@
 //! * [`mirror`]: textures with what the eyes see.
 
 mod frames;
+#[cfg(windows)]
+mod mirror;
+#[cfg(not(windows))]
+#[path = "no_mirror.rs"]
 mod mirror;
 pub mod timing;
 
@@ -124,6 +128,8 @@ impl From<&Problem> for CompositorError {
             Problem::Missing(_) => Self::INVALID_TEXTURE,
             Problem::WrongDevice => Self::TEXTURE_IS_ON_WRONG_DEVICE,
             Problem::Format(_) => Self::TEXTURE_USES_UNSUPPORTED_FORMAT,
+            #[cfg(target_os = "linux")]
+            Problem::VulkanFormat(_) => Self::TEXTURE_USES_UNSUPPORTED_FORMAT,
             Problem::NotShared(_) => Self::SHARED_TEXTURES_NOT_SUPPORTED,
             Problem::Unsupported(_) | Problem::Busy => Self::REQUEST_FAILED,
         }
@@ -147,6 +153,7 @@ pub struct State {
     cover: Mutex<Change<1>>,
     /// Its own surroundings.
     sky: Mutex<Vec<Canvas>>,
+    #[cfg(windows)]
     mirrors: mirror::Mirrors,
 }
 
@@ -164,6 +171,7 @@ impl Default for State {
             background: Mutex::default(),
             cover: Mutex::default(),
             sky: Mutex::default(),
+            #[cfg(windows)]
             mirrors: mirror::Mirrors::default(),
         }
     }

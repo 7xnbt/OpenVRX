@@ -17,6 +17,7 @@ use std::time::Duration;
 use egui::{vec2, Color32, TextureHandle, TextureOptions, Ui, Vec2};
 use openvrx_assets::devices::request_for;
 pub use openvrx_assets::devices::{kind_of, state_of};
+use openvrx_assets::library::IconImage;
 use openvrx_assets::tint::{DeviceIcon, IconArt, IconColors, IconMotion, IconSkin};
 use openvrx_assets::{AssetLibrary, IconRequest, IconState, Slot};
 use openvrx_brand::gradient::Rgba8;
@@ -25,15 +26,27 @@ use openvrx_core::DeviceSnapshot;
 
 /// Icons that move are drawn again this often.
 const FRAME: Duration = Duration::from_millis(33);
+/// The same in the status window beside a game, in pictures a second.  At the
+/// highest speed, an icon that bobs as far as it can moves 1.4 of its 41 points
+/// from one to the next, and one that blinks goes from bright to dark in six.
+const BESIDE_A_GAME: f64 = 20.0;
+/// With more textures than this, those that weren't shown for so many seconds
+/// are given up.
+const MANY: usize = 128;
+const KEEP_S: f64 = 5.0;
 
 // ---------------------------------------------------------------------------
 // Icons
 
 struct Icon {
+    /// What the library gave, and that in any color.
+    image: Arc<IconImage>,
     art: IconArt,
     texture: TextureHandle,
     /// How the texture is painted ([`openvrx_assets::tint::Coat::key`]).
     painted: u64,
+    /// When it was shown last.
+    shown: f64,
 }
 
 /// A device icon ready to paint.
@@ -60,6 +73,74 @@ pub fn time(now: f64) -> Option<f64> {
     (!motion::reduce_motion()).then_some(now)
 }
 
+/// Where the icons of the status window are in their movement, and when they
+/// are to be drawn again for it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Clock {
+    /// The time for what moves ([`time`]).
+    now: Option<f64>,
+    /// The time for the colors, whose textures are painted anew when it goes on.
+    colors: Option<f64>,
+    /// How long until they look different; `None` while they need no frame of
+    /// their own.
+    wait: Option<Duration>,
+    /// The same for the colors.
+    colors_wait: Option<Duration>,
+}
+
+impl Clock {
+    /// As with less motion.
+    #[cfg(test)]
+    pub const STILL: Clock = Clock { now: None, colors: None, wait: None, colors_wait: None };
+
+    /// As often as the screen shows them.
+    pub fn new(now: f64) -> Clock {
+        let now = time(now);
+        Clock { now, colors: now, wait: Some(FRAME), colors_wait: Some(FRAME) }
+    }
+
+    /// Beside a game, which needs the PC: in even steps, however often the
+    /// window is drawn for something else.  They have it drawn for
+    /// themselves after `rest` seconds at the earliest, or not at all.
+    pub fn beside_a_game(ctx: &egui::Context, now: f64, skin: &IconSkin, rest: Option<f64>) -> Clock {
+        let step = (now * BESIDE_A_GAME).floor();
+        let at = |step: f64| step / BESIDE_A_GAME;
+        // Painting the textures takes more than all the rest, so colors wait
+        // for more than one step: as many as they are slow, and as many as it
+        // takes them to change by four of 255 levels.
+        let speed = f64::from(skin.gradient.speed.max(0.05));
+        let stops = skin.gradient.stops.windows(2);
+        let between = stops.map(|two| two[0].0.iter().zip(two[1].0).map(|(a, b)| a.abs_diff(b)).max().unwrap_or(0));
+        // They go there and back in eight seconds (Gradient::phase).
+        let levels = between.map(f64::from).sum::<f64>() * 2.0 / 8.0 * speed;
+        let slow = (2.0 / speed).max(4.0 * BESIDE_A_GAME / levels.max(1.0)).floor().clamp(1.0, 4.0);
+        // egui draws earlier than it is asked to, by the time of a frame.  The
+        // next step isn't there yet then, and it would take two frames.
+        let early = f64::from(ctx.input(|i| i.predicted_dt).clamp(0.0, 0.1)) + 0.001;
+        let wait = |next: f64| rest.map(|rest| Duration::from_secs_f64((at(next) - now).max(rest) + early));
+        let colored = (step / slow).floor() * slow;
+        Clock {
+            now: time(at(step)),
+            // A hair later, or some of them are rounded down to the one before.
+            colors: time(at(colored) + 1e-6),
+            wait: wait(step + 1.0),
+            colors_wait: wait(colored + slow),
+        }
+    }
+
+    /// The time for colors that move; `None` while they stand still.
+    pub fn colors(&self) -> Option<f64> {
+        self.colors
+    }
+
+    /// Ask for the frame in which colors that move look different.
+    pub fn color_again(&self, ctx: &egui::Context) {
+        if let Some(wait) = self.colors_wait.filter(|_| self.colors.is_some()) {
+            ctx.request_repaint_after(wait);
+        }
+    }
+}
+
 /// What a device's icon has for itself.
 pub fn own(skin: &IconSkin, dev: &DeviceSnapshot) -> DeviceIcon {
     skin.own(kind_of(dev), &dev.descriptor.serial)
@@ -70,21 +151,34 @@ pub fn own(skin: &IconSkin, dev: &DeviceSnapshot) -> DeviceIcon {
 /// device searches, and those of connected devices move the way the user
 /// chose.  `slot` is the icon's place among the others, 0 for the first.
 pub fn movement(ui: &Ui, dev: &DeviceSnapshot, skin: &IconSkin, slot: f32, now: Option<f64>) -> IconMotion {
-    let Some(now) = now else { return IconMotion::STILL };
+    let moved = now.and_then(|now| moved(dev, skin, slot, now));
+    if moved.is_some() {
+        ui.ctx().request_repaint_after(FRAME);
+    }
+    moved.unwrap_or(IconMotion::STILL)
+}
+
+/// The same for the status window.
+pub fn movement_at(ui: &Ui, dev: &DeviceSnapshot, skin: &IconSkin, slot: f32, clock: &Clock) -> IconMotion {
+    let moved = clock.now.and_then(|now| moved(dev, skin, slot, now));
+    if let Some(wait) = clock.wait.filter(|_| moved.is_some()) {
+        ui.ctx().request_repaint_after(wait);
+    }
+    moved.unwrap_or(IconMotion::STILL)
+}
+
+/// `None` for an icon that stands still.
+fn moved(dev: &DeviceSnapshot, skin: &IconSkin, slot: f32, now: f64) -> Option<IconMotion> {
     let searching = matches!(state_of(dev), IconState::Searching | IconState::SearchingAlert);
     // Only devices that are there move; a searching one blinks instead.
     let own = own(skin, dev);
     let animation = own.animation.unwrap_or(skin.animation);
-    let moved = if searching && skin.blink {
+    if searching && skin.blink {
         let phase = (now * 1.6).fract() as f32 * std::f32::consts::TAU;
-        IconMotion { alpha: 0.35 + 0.65 * (0.5 + 0.5 * phase.cos()), ..IconMotion::STILL }
-    } else if skin.moves(animation) && dev.connected && !searching {
-        skin.motion_of(animation, now, slot)
+        Some(IconMotion { alpha: 0.35 + 0.65 * (0.5 + 0.5 * phase.cos()), ..IconMotion::STILL })
     } else {
-        return IconMotion::STILL;
-    };
-    ui.ctx().request_repaint_after(FRAME);
-    moved
+        (skin.moves(animation) && dev.connected && !searching).then(|| skin.motion_of(animation, now, slot))
+    }
 }
 
 /// A device's icon, or why there is none.
@@ -136,12 +230,11 @@ pub struct DeviceIcons {
     library: Arc<AssetLibrary>,
     /// By what is shown, its height in pixels, and its own colors.
     icons: HashMap<(IconRequest, u32, (Option<Rgba8>, bool)), Icon>,
-    generation: u64,
 }
 
 impl DeviceIcons {
     pub fn new(library: Arc<AssetLibrary>) -> Self {
-        DeviceIcons { generation: library.generation(), library, icons: HashMap::new() }
+        DeviceIcons { library, icons: HashMap::new() }
     }
 
     /// Paint a device's icon into `place`, as large as fits, with what it has
@@ -167,10 +260,6 @@ impl DeviceIcons {
     /// The colors of an icon depend on nothing but its request, or devices
     /// that share a texture would paint it over again and again.
     pub fn get(&mut self, ctx: &egui::Context, dev: &DeviceSnapshot, height: f32, colors: &IconColors<'_>, role: Color32, own: &DeviceIcon) -> DevicePicture {
-        if self.library.generation() != self.generation {
-            self.generation = self.library.generation();
-            self.icons.clear();
-        }
         let ppp = ctx.pixels_per_point();
         let height_px = (height * ppp).round().clamp(8.0, 512.0) as u32;
 
@@ -186,19 +275,30 @@ impl DeviceIcons {
 
         let coat = colors.coat(request.state, role, own, image.own);
 
-        // Keep the cache bounded: state changes and new sizes add icons.
         // Two devices can have the same picture and colors of their own.
         let key = (request, height_px, own.paint_key());
-        if self.icons.len() > 128 && !self.icons.contains_key(&key) {
-            self.icons.clear();
+        let now = ctx.input(|i| i.time);
+        // Keep the cache bounded: state changes and new sizes add icons.  One
+        // that was just shown stays.  This frame may have it already, and its
+        // texture would be gone before the frame is on the screen: egui frees
+        // textures with the next window that is painted, and the windows beside
+        // the status window are painted before it.
+        if self.icons.len() > MANY && !self.icons.contains_key(&key) {
+            self.icons.retain(|_, icon| (0.0..KEEP_S).contains(&(now - icon.shown)));
         }
         let wanted = coat.key();
         let icon = self.icons.entry(key).or_insert_with(|| {
             let art = IconArt::new(&image.image);
             let texture = ctx.load_texture("device-icon", art.coated(&coat), TextureOptions::LINEAR);
-            Icon { art, texture, painted: wanted }
+            Icon { image: image.clone(), art, texture, painted: wanted, shown: now }
         });
-        if icon.painted != wanted {
+        icon.shown = now;
+        // The library may have read it again.
+        let another = !Arc::ptr_eq(&icon.image, &image);
+        if another {
+            (icon.art, icon.image) = (IconArt::new(&image.image), image);
+        }
+        if another || icon.painted != wanted {
             icon.texture.set(icon.art.coated(&coat), TextureOptions::LINEAR);
             icon.painted = wanted;
         }

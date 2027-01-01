@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use egui::{Event, PointerButton, Pos2, Rect, Shape};
+use egui::{vec2, Event, PointerButton, Pos2, Rect, Shape};
 use openvrx_assets::{AssetLibrary, SteamVrInstall};
 use openvrx_core::device::DeviceClass;
 use openvrx_room_setup::RoomSetup;
@@ -236,7 +236,7 @@ fn a_play_area_of_another_tracking_space_comes_with_a_warning() {
     let mut bench = Bench::new("other-space");
     bench.model.room_status.space = Some("lighthouse:99".into());
     let texts = bench.texts();
-    assert!(has(&texts, "None of them belongs to the tracking space") && !has(&texts, "Import it anyway"), "{texts:#?}");
+    assert!(has(&texts, "None of them was made with your headset") && !has(&texts, "Import it anyway"), "{texts:#?}");
     bench.state.steamvr.boundary.pick(2);
     let texts = bench.texts();
     assert!(has(&texts, "in the wrong place") && has(&texts, "Import it anyway"), "{texts:#?}");
@@ -291,11 +291,11 @@ fn without_a_runtime_a_play_area_can_be_seen_but_not_imported() {
     let mut bench = Bench::new("no-runtime");
     bench.model.conn = Conn::Down("it isn't there".into());
     let texts = bench.texts();
-    assert!(has(&texts, "While the runtime runs") && !has(&texts, "None of them"), "nobody knows that: {texts:#?}");
+    assert!(has(&texts, "Start VR to find the one of your headset") && !has(&texts, "None of them"), "nobody knows that: {texts:#?}");
     bench.state.steamvr.boundary.pick(26);
     let texts = bench.texts();
-    assert!(has(&texts, "The runtime keeps your play area, so it has to run") && !has(&texts, "It replaces"), "{texts:#?}");
-    bench.click(show, "Start runtime");
+    assert!(has(&texts, "VR has to run for the import") && !has(&texts, "It replaces"), "{texts:#?}");
+    bench.click(show, "Start VR");
     assert!(bench.actions.iter().any(|action| matches!(action, AppAction::StartRuntime)));
 }
 
@@ -331,7 +331,7 @@ fn bindings_are_copied_and_chosen_but_never_replace_the_users_by_themselves() {
     bench.model.config = Some(config);
 
     let texts = bench.texts();
-    assert!(has(&texts, "You chose another") && has(&texts, "another controller (Oculus Touch)"), "{texts:#?}");
+    assert!(has(&texts, "You chose another") && has(&texts, "Not quite the same as in SteamVR"), "{texts:#?}");
     assert!(has(&texts, "Also saved in SteamVR (1)") && has(&texts, "Can't be imported (2)"));
     bench.click(show, "Import 2 bindings");
     bench.answer();

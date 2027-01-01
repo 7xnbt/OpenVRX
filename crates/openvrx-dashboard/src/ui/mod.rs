@@ -76,6 +76,8 @@ pub struct Marks {
     pub hovered: Option<String>,
     /// Where something can be clicked now, for [`crate::snap`].
     pub buttons: Vec<Rect>,
+    /// What the user has just switched a switch to.
+    pub switched: Option<bool>,
 }
 
 #[derive(Clone, Default)]
@@ -106,6 +108,18 @@ pub(crate) fn mark(ctx: &egui::Context, name: &str, rect: Rect, hovered: bool) {
 pub(crate) fn mark_button(ctx: &egui::Context, rect: Rect) {
     let view = ctx.viewport_id();
     ctx.data_mut(|d| d.get_temp_mut_or_default::<AllMarks>(marks_id()).0.entry(view).or_default().buttons.push(rect));
+}
+
+/// Note down that the user switched something.
+pub(crate) fn mark_switched(ctx: &egui::Context, on: bool) {
+    let view = ctx.viewport_id();
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<AllMarks>(marks_id()).0.entry(view).or_default().switched = Some(on));
+}
+
+/// What was switched on the panel that is being drawn.
+pub(crate) fn switched(ctx: &egui::Context) -> Option<bool> {
+    let view = ctx.viewport_id();
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<AllMarks>(marks_id()).0.get(&view)?.switched)
 }
 
 /// Where the things on a panel were when it was drawn last.

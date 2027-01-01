@@ -16,6 +16,7 @@ name = "openvrx_dashboard"
 openvrx-brand = { workspace = true, features = ["egui", "png"] }
 openvrx-client.workspace = true
 openvrx-assets = { workspace = true, features = ["devices", "tint"] }
+openvrx-audio.workspace = true
 openvrx-config.workspace = true
 openvrx-core.workspace = true
 openvrx-ipc.workspace = true
@@ -54,6 +55,12 @@ windows = { workspace = true, features = [
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+openvrx-vulkan.workspace = true
+icu_normalizer = { version = "2.2", default-features = false, features = ["compiled_data"] }
+libc = "0.2"
+xkbcommon-dl = "0.4"
 
 [dev-dependencies]
 openvrx-compositor = { workspace = true, features = ["renderer", "testing"] }

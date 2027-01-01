@@ -30,8 +30,8 @@ fn all(settings: &Interface, section: &CStr, key: &CStr) -> [(i32, String); 4] {
 
 #[test]
 fn settings_are_read_and_changed() {
-    let _test = TestRuntime::start();
     let library = Library::load();
+    let _test = TestRuntime::start();
     let tool = library.start(BACKGROUND).unwrap();
     let values = |bool: &str, int: &str, float: &str, text: &str| [bool, int, float, text].map(|value| (0, value.to_owned()));
     for form in Form::BOTH {
@@ -80,8 +80,8 @@ fn settings_are_read_and_changed() {
 
 #[test]
 fn programs_hear_of_changed_settings() {
-    let _test = TestRuntime::start();
     let library = Library::load();
+    let _test = TestRuntime::start();
     let tool = library.start(BACKGROUND).unwrap();
     let (settings, system) = (tool.object("IVRSettings_003"), tool.object("IVRSystem_022"));
     call!(settings, SetBool(c"steamvr".as_ptr(), c"motionSmoothing".as_ptr(), true, std::ptr::null_mut::<i32>()));
@@ -114,10 +114,10 @@ fn music() -> RegisteredApplication {
 
 #[test]
 fn applications_are_listed() {
+    let library = Library::load();
     let test = TestRuntime::start();
     let template = RegisteredApplication { key: "theater".into(), name: "Theater".into(), template: true, hidden: true, ..Default::default() };
     test.set_applications(vec![music(), template]);
-    let library = Library::load();
     let game = library.start(SCENE).unwrap();
     let pid = std::process::id();
     for form in Form::BOTH {
@@ -166,15 +166,16 @@ fn applications_are_listed() {
 
 #[test]
 fn manifests_come_and_go() {
-    let _test = TestRuntime::start();
     let library = Library::load();
+    let _test = TestRuntime::start();
     let tool = library.start(OVERLAY).unwrap();
     let applications = tool.object("IVRApplications_007");
     let installed = |key: &CStr| call!(applications, IsApplicationInstalled(key.as_ptr()) -> bool);
     assert!(!installed(c"my.tool"));
     assert_eq!(call!(applications, IdentifyApplication(0u32, c"my.tool".as_ptr()) -> i32), 104, "SteamVR wants the manifest first");
     assert_eq!(call!(applications, AddApplicationManifest(c"".as_ptr(), false) -> i32), 203);
-    assert_eq!(call!(applications, AddApplicationManifest(c"C:\\tool\\my.tool.vrmanifest".as_ptr(), false) -> i32), 0);
+    let manifest = if cfg!(windows) { c"C:\\tool\\my.tool.vrmanifest" } else { c"/tool/my.tool.vrmanifest" };
+    assert_eq!(call!(applications, AddApplicationManifest(manifest.as_ptr(), false) -> i32), 0);
     assert!(installed(c"my.tool"));
 
     assert_eq!(call!(applications, IdentifyApplication(0u32, c"my.tool".as_ptr()) -> i32), 0);
@@ -189,7 +190,7 @@ fn manifests_come_and_go() {
     assert_eq!(call!(applications, SetApplicationAutoLaunch(c"my.tool".as_ptr(), true) -> i32), 0);
     assert!(auto());
     assert_eq!(call!(applications, SetApplicationAutoLaunch(c"nonsense".as_ptr(), true) -> i32), 104);
-    assert_eq!(call!(applications, RemoveApplicationManifest(c"C:\\tool\\my.tool.vrmanifest".as_ptr()) -> i32), 0);
+    assert_eq!(call!(applications, RemoveApplicationManifest(manifest.as_ptr()) -> i32), 0);
     assert!(!auto());
 }
 
@@ -201,12 +202,12 @@ struct Override {
 
 #[test]
 fn applications_are_started() {
+    let library = Library::load();
     let test = TestRuntime::start();
     let template = RegisteredApplication { key: "theater".into(), template: true, ..Default::default() };
     let game = RegisteredApplication { key: "steam.app.42".into(), url: "steam://launch/42/VR".into(), ..Default::default() };
     let running = RegisteredApplication { key: "running".into(), pid: Some(4), ..Default::default() };
     test.set_applications(vec![music(), template, game, running]);
-    let library = Library::load();
     let tool = library.start(BACKGROUND).unwrap();
     let applications = tool.object("IVRApplications_008");
     let launch = |key: &CStr| call!(applications, LaunchApplication(key.as_ptr()) -> i32);
@@ -234,21 +235,26 @@ fn applications_are_started() {
 /// was given through the name of a file.
 #[test]
 fn a_program_can_go_on_in_another_process() {
-    let _test = TestRuntime::start();
     let library = Library::load();
+    let _test = TestRuntime::start();
     let launcher = library.start(OVERLAY).unwrap();
     let applications = launcher.object("IVRApplications_008");
     let start = |binary: &CStr, arguments: &CStr| {
         call!(applications, LaunchInternalProcess(binary.as_ptr(), arguments.as_ptr(), c"".as_ptr()) -> i32)
     };
-    assert_eq!(start(c"C:\\nowhere\\nothing.exe", c""), 109);
+    assert_eq!(start(if cfg!(windows) { c"C:\\nowhere\\nothing.exe" } else { c"/nowhere/nothing" }, c""), 109);
     assert_eq!(start(c"", c""), 203);
 
     let folder = std::env::temp_dir().join(format!("openvrx-internal-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     let file = folder.join("key.txt");
-    let arguments = std::ffi::CString::new(format!("/d /c echo %OPENVRX_APP_KEY%> \"{}\"", file.display())).unwrap();
-    let shell = std::ffi::CString::new(std::env::var("ComSpec").unwrap()).unwrap();
+    let (shell, arguments) = if cfg!(windows) {
+        (std::env::var("ComSpec").unwrap(), format!("/d /c echo %OPENVRX_APP_KEY%> \"{}\"", file.display()))
+    } else {
+        ("/bin/sh".to_owned(), format!("-c 'echo $OPENVRX_APP_KEY > \"{}\"'", file.display()))
+    };
+    let arguments = std::ffi::CString::new(arguments).unwrap();
+    let shell = std::ffi::CString::new(shell).unwrap();
     assert_eq!(start(&shell, &arguments), 0);
     let written_key = || std::fs::read_to_string(&file).unwrap_or_default().trim().to_owned();
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -267,8 +273,8 @@ fn a_program_can_go_on_in_another_process() {
 
 #[test]
 fn the_running_game_is_known() {
-    let _test = TestRuntime::start();
     let library = Library::load();
+    let _test = TestRuntime::start();
     {
         let tool = library.start(BACKGROUND).unwrap();
         let applications = tool.object("IVRApplications_007");
@@ -294,8 +300,8 @@ fn the_running_game_is_known() {
 
 #[test]
 fn the_display_is_described() {
-    let test = TestRuntime::start();
     let library = Library::load();
+    let test = TestRuntime::start();
     let game = library.start(SCENE).unwrap();
     for form in Form::BOTH {
         let display = game.interface("IVRExtendedDisplay_001", form);
@@ -319,13 +325,13 @@ fn the_display_is_described() {
 
 #[test]
 fn drivers_are_listed() {
+    let library = Library::load();
     let test = TestRuntime::start();
     let folder = std::env::temp_dir().join(format!("openvrx-driver-{}", std::process::id()));
-    std::fs::create_dir_all(folder.join(r"resources\icons")).unwrap();
-    std::fs::write(folder.join(r"resources\icons\ready.png"), b"a picture").unwrap();
+    std::fs::create_dir_all(folder.join("resources/icons")).unwrap();
+    std::fs::write(folder.join("resources/icons/ready.png"), b"a picture").unwrap();
     let driver = |name: &str, enabled| InstalledDriver { name: name.into(), folder: folder.to_string_lossy().into_owned(), enabled };
     test.set_drivers(vec![driver("htc", true), driver("oasis", false)]);
-    let library = Library::load();
     let tool = library.start(BACKGROUND).unwrap();
     for form in Form::BOTH {
         let manager = tool.interface("IVRDriverManager_001", form);
@@ -354,8 +360,8 @@ fn drivers_are_listed() {
 
 #[test]
 fn drivers_can_be_asked() {
-    let _test = TestRuntime::start();
     let library = Library::load();
+    let _test = TestRuntime::start();
     let tool = library.start(BACKGROUND).unwrap();
     for interface in [tool.object("IVRSystem_019"), tool.object("IVRDebug_001"), tool.table("IVRDebug_001")] {
         let mut buffer = [7u8; 32];
@@ -387,8 +393,8 @@ struct PropertyRead {
 
 #[test]
 fn properties_are_read_together() {
-    let _test = TestRuntime::start();
     let library = Library::load();
+    let _test = TestRuntime::start();
     let tool = library.start(BACKGROUND).unwrap();
     let properties = tool.object("IVRProperties_001");
     let container = call!(properties, TrackedDeviceToPropertyContainer(HEADSET) -> u64);
@@ -413,8 +419,8 @@ fn properties_are_read_together() {
 
 #[test]
 fn no_headset_has_cameras() {
-    let _test = TestRuntime::start();
     let library = Library::load();
+    let _test = TestRuntime::start();
     let game = library.start(SCENE).unwrap();
     for version in ["IVRTrackedCamera_003", "IVRTrackedCamera_006"] {
         let camera = game.object(version);
@@ -434,8 +440,8 @@ fn no_headset_has_cameras() {
 /// them have to get along without.
 #[test]
 fn some_interfaces_are_not_there() {
-    let _test = TestRuntime::start();
     let library = Library::load();
+    let _test = TestRuntime::start();
     let tool = library.start(BACKGROUND).unwrap();
     for name in ["IVRIOBuffer_002", "IVRPaths_001", "IVRBlockQueue_005", "IVRIPCResourceManagerClient_002", "IVRControlPanel_006"] {
         assert_eq!(tool.get(name), Err(105), "{name}");
@@ -446,8 +452,8 @@ fn some_interfaces_are_not_there() {
 /// an answer.
 #[test]
 fn a_model_that_nobody_has_is_reported() {
-    let _test = TestRuntime::start();
     let library = Library::load();
+    let _test = TestRuntime::start();
     let game = library.start(SCENE).unwrap();
     for version in ["IVRRenderModels_005", "IVRRenderModels_006"] {
         let models = game.object(version);
@@ -476,14 +482,20 @@ fn a_model_that_nobody_has_is_reported() {
     }
 }
 
+/// Every test here loads the library first, which chooses the folder.  On Linux
+/// a test runtime would choose one too, and take it away again at its end.
 #[test]
 fn the_logs_of_these_tests_stay_out_of_the_users_folder() {
-    let _test = TestRuntime::start();
     let library = Library::load();
+    let _test = TestRuntime::start();
     let _program = library.start(BACKGROUND).unwrap();
     let mut log = openvrx_core::logging::app_log_dir().join(std::env::current_exe().unwrap().file_stem().unwrap());
     log.as_mut_os_string().push(".log");
     assert!(log.is_file(), "{log:?}");
-    let users = std::env::var_os("LOCALAPPDATA").map(|folder| std::path::PathBuf::from(folder).join("OpenVRX"));
+    let users = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(|folder| std::path::PathBuf::from(folder).join("OpenVRX"))
+    } else {
+        std::env::var_os("HOME").map(std::path::PathBuf::from)
+    };
     assert!(users.is_some_and(|users| !log.starts_with(users)), "{log:?}");
 }

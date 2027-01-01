@@ -1,4 +1,4 @@
-//! OpenVRX' OpenXR runtime, `openvrx_openxr.dll`.
+//! OpenVRX' OpenXR runtime: `openvrx_openxr.dll`, on Linux `libopenvrx_openxr.so`.
 //!
 //! A program that uses OpenXR talks to the OpenXR loader, and the loader
 //! loads the library that the active runtime's manifest names ([`manifest`]).
@@ -13,7 +13,7 @@
 //!  instance.rs  system.rs  session.rs  frame.rs  swapchain.rs  space.rs  views.rs  input/
 //!                                        │
 //!                                        ▼
-//!                                  openvrx-client ─► shared memory, pipe
+//!                                  openvrx-client ─► shared memory, pipe or socket
 //! ```
 //!
 //! # Rules
@@ -28,8 +28,6 @@
 //! * Extensions are offered only when they are implemented ([`extensions`]).
 //! * No lock is held while something waits, calls back into the program or
 //!   asks the daemon, except where a comment says why it has to be.
-
-#![cfg(windows)]
 
 mod border;
 mod debug;

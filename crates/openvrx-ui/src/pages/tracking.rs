@@ -20,8 +20,6 @@ pub(crate) mod targets;
 pub struct State {
     /// Whose filter is shown.
     pub target: FilterTarget,
-    /// The filter's raw numbers are unfolded.
-    pub advanced: bool,
     live: live::Live,
     /// The tracker on the headset.
     pub headset: headset::HeadsetTracker,
@@ -44,9 +42,8 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
         return;
     }
     headset::card(ui, ctx);
-    ui.add_space(8.0);
     let Some(mut config) = ctx.config() else {
-        let why = ctx.model.config_error.as_deref().unwrap_or("Waiting for the runtime…");
+        let why = ctx.model.config_error.as_deref().unwrap_or("One moment…");
         widgets::card(ui, |ui| widgets::empty_state(ui, icons::SLIDERS, "Settings unavailable", why));
         return;
     };

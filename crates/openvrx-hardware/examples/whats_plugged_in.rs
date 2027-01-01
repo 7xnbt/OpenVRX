@@ -6,7 +6,7 @@
 //!
 //! What the watcher does, and how long it takes, goes to the error output.
 //!
-//! The keys contain the serial numbers of the devices. Mind that before you
+//! The keys, and on Linux the list of displays, contain the serial numbers of the devices. Mind that before you
 //! show the output to others.
 
 use std::error::Error;
@@ -33,6 +33,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let report = watcher.report();
     println!("The first look took {} ms and found {} things.", start.elapsed().as_millis(), report.items.len());
     report.items.iter().for_each(print);
+    #[cfg(not(windows))]
+    print_connectors(&report)?;
 
     // The first look is told as a change too. It's printed already.
     changes.recv()?;
@@ -64,6 +66,21 @@ fn print(item: &HardwareItem) {
     if let Some(advice) = explanation.advice {
         println!("  advice: {advice}");
     }
+}
+
+/// What is at the graphics cards, and where each headset's display is.
+#[cfg(not(windows))]
+fn print_connectors(report: &openvrx_core::hardware::HardwareReport) -> std::io::Result<()> {
+    let connectors = openvrx_hardware::connectors()?;
+    println!("\nDisplays at the graphics cards: {}", connectors.len());
+    connectors.iter().for_each(|connector| println!("{connector:#?}"));
+    for headset in report.headsets() {
+        match openvrx_hardware::connector_of(headset) {
+            Ok(connector) => println!("The display of the {} is at {} of {}.", headset.name, connector.name, connector.card.name),
+            Err(error) => println!("The {} has no connector: {error}.", headset.name),
+        }
+    }
+    Ok(())
 }
 
 /// SteamVR's drivers and the ones that other programs have registered with it.

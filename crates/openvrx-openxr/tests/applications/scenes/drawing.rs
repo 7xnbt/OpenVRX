@@ -158,7 +158,7 @@ fn eyes_can_stay_with_the_head() {
         // In this world everything is half as large.
         world.set_limits(Limits { world_scale: 0.5, field_of_view: 1.0, render_scale: 1.0, frame_rate_cap: 0.0 });
         world.set_motion(HEADSET, Motion::at([0.5, 1.5, -0.2]).turned(glam::Quat::from_rotation_y(1.0)));
-        let mut app = App::focused(&Wants::default(), Drawing::Direct3D11);
+        let mut app = App::focused(&Wants::default(), Drawing::USUAL);
         let canvas = app.canvas([32, 32, 2]);
         app.paint(&canvas, &[(0, [0, 0, 32, 32], HALVES[0][0]), (1, [0, 0, 32, 32], HALVES[1][0])]);
         let tilt = glam::Quat::from_rotation_x(0.2);
@@ -195,7 +195,7 @@ fn every_shape_of_layer_arrives() {
             "XR_KHR_composition_layer_equirect2",
             "XR_KHR_composition_layer_color_scale_bias",
         ];
-        let mut app = App::focused(&Wants { extensions: &extensions, ..Default::default() }, Drawing::Direct3D11);
+        let mut app = App::focused(&Wants { extensions: &extensions, ..Default::default() }, Drawing::USUAL);
         let canvas = app.canvas([32, 16, 1]);
         let (local, stage) = (app.space(XR_REFERENCE_SPACE_TYPE_LOCAL), app.space(XR_REFERENCE_SPACE_TYPE_STAGE));
         let [upper, lower] = app.halves(&canvas);
@@ -321,7 +321,7 @@ pub fn depth(world: &World, drawing: Drawing) {
 #[test]
 fn a_frame_may_be_empty() {
     play(Setup::default(), |world| {
-        let mut app = App::focused(&Wants::default(), Drawing::Direct3D11);
+        let mut app = App::focused(&Wants::default(), Drawing::USUAL);
         let frame = app.begin_frame();
         app.end_frame(&frame, &[]);
         assert_eq!(world.frame(frame.predicted_display_time).layer_count, 0);

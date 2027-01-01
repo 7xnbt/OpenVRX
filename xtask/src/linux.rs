@@ -1,16 +1,17 @@
 //! The package for Linux: one folder with the program, its entry for the menu
-//! and the texts, in a `.tar.gz`.
-//!
-//! The libraries that VR programs load can't be built for Linux yet, so the
-//! program is made without them.
+//! and the texts, in a `.tar.gz`.  The program carries the two libraries that VR
+//! programs load, and the `vrpathreg` that drivers' installers run, as it does
+//! on Windows, and writes them into its own folder.
 
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use crate::{build, cargo_home, failed, home, mentions, Options};
+use crate::{build, cargo_home, carries, failed, home, mentions, Options};
 
 const TARGET: &str = "x86_64-unknown-linux-gnu";
+/// What the program carries and writes into its runtime folder.
+const LIBRARIES: [&str; 3] = ["libopenvrx_openvr.so", "libopenvrx_openxr.so", "vrpathreg"];
 /// Files of the source, and their names in the package.
 const FILES: [(&str, &str); 5] = [
     ("xtask/linux/openvrx.desktop", "openvrx.desktop"),
@@ -22,19 +23,36 @@ const FILES: [(&str, &str); 5] = [
 const README: &str = "README-LINUX.txt";
 /// Parts of glibc, whose version the package's text names.
 const GLIBC: [&str; 3] = ["libc.so.6", "libm.so.6", "ld-linux-x86-64.so.2"];
+/// What the libraries may need besides.  They are loaded into games, in the
+/// container of Steam too, where nobody has read which packages are missing.
+const EVERYWHERE: &str = "libgcc_s.so.1";
 
 /// Build the program and pack it.
 pub fn dist(root: &Path, folder: &Path, options: &Options) -> Result<(), String> {
     if options.art.is_some() {
         return Err("--art is only for Windows".into());
     }
-    build(root, folder, TARGET, &["openvrx"], options, None)?;
-    let program = folder.join(TARGET).join("release").join("openvrx");
+    let built = folder.join(TARGET).join("release");
+    build(root, folder, TARGET, &["openvrx-openvr", "openvrx-openxr", "openvrx-vrpathreg"], options, None)?;
+    let embed = folder.join("embed");
+    fs::create_dir_all(&embed).map_err(failed(&embed))?;
+    for name in LIBRARIES {
+        fs::copy(built.join(name), embed.join(name)).map_err(failed(&built.join(name)))?;
+        for library in libraries(&embed.join(name))? {
+            if !GLIBC.contains(&library.as_str()) && library != EVERYWHERE {
+                return Err(format!("{name} needs {library}, which not every game has"));
+            }
+        }
+    }
+    build(root, folder, TARGET, &["openvrx"], options, Some(&embed))?;
+    let program = built.join("openvrx");
     let content = fs::read(&program).map_err(failed(&program))?;
+    carries(&content, &embed, &LIBRARIES)?;
     if let Some(path) = path_of_this_pc(&content, root) {
         return Err(format!("the program contains paths of this PC ({path}...)"));
     }
 
+    // What it carries names its versions in there, too.
     let glibc = glibc(&content).ok_or("the program doesn't say which glibc it needs")?;
     let readme = root.join("xtask").join("linux").join(README);
     let text = fs::read_to_string(&readme).map_err(failed(&readme))?;

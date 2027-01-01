@@ -8,6 +8,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use openvrx_core::crash_report::CrashReport;
 use openvrx_core::logging;
 
 use crate::clean::{Cleaner, Names};
@@ -20,8 +21,10 @@ const END: u64 = 256 * 1024;
 
 /// What goes in, in the folder of the runtime.  The logs of single games
 /// (`logs/apps`) stay out: their names alone say what somebody plays.
-const FILES: [&str; 10] = [
+const FILES: [&str; 11] = [
     "logs/openvrxd.crash.txt",
+    // The next run puts the report of a crash there when it starts.
+    "logs/openvrxd.crash.previous.txt",
     // The log of a run that crashed, put aside before the next one.
     "logs/openvrxd.crashed.log",
     "logs/openvrxd.log",
@@ -33,6 +36,10 @@ const FILES: [&str; 10] = [
     "logs/openvrx-dashboard.previous.log",
     "logs/compat.log",
 ];
+
+/// Where the notes are that OpenVRX leaves while it starts and stops drivers:
+/// those of a run that crashed meanwhile stay.
+const NOTES: &str = "driver-data/running";
 
 const INTRODUCTION: &str = "\
 Read this file before you share it. Names of people and of this PC, serial numbers and e-mail addresses that OpenVRX
@@ -59,18 +66,34 @@ pub fn write_bundle(home: &Path, names: &Names, notes: &str) -> Result<PathBuf, 
     Ok(path)
 }
 
+/// Everything that goes in, by its name in the runtime's folder: [`FILES`],
+/// whether they are there or not, and what there is of older crashes and of
+/// [`NOTES`].
+fn contents(home: &Path) -> Vec<String> {
+    let mut names: Vec<String> = FILES.map(str::to_owned).into();
+    let older = CrashReport::earlier(&home.join(FILES[0]));
+    let older = older.iter().skip(1).filter(|file| file.exists()).filter_map(|file| file.file_name());
+    names.extend(older.map(|name| format!("logs/{}", name.to_string_lossy())));
+    // Without the folder no driver was ever started.
+    let notes = std::fs::read_dir(home.join(NOTES)).into_iter().flatten().flatten().map(|entry| entry.file_name());
+    let mut notes: Vec<String> = notes.map(|name| format!("{NOTES}/{}", name.to_string_lossy())).collect();
+    notes.sort();
+    names.extend(notes);
+    names
+}
+
 fn bundle(home: &Path, names: &Names, notes: &str) -> String {
-    let parts: Vec<(&str, String)> = FILES.into_iter().map(|name| (name, part(&home.join(name)))).collect();
+    let parts: Vec<(String, String)> = contents(home).into_iter().map(|name| (part(&home.join(&name)), name)).collect();
     // A serial number may be recognized in one file only, so all are read
     // before the first is cleaned.
     let mut cleaner = Cleaner::new(names);
     cleaner.learn(notes);
-    for (_, text) in &parts {
+    for (text, _) in &parts {
         cleaner.learn(text);
     }
     let system = format!("{} {}", std::env::consts::OS, std::env::consts::ARCH);
     let mut all = format!("OpenVRX problem report\nMade by OpenVRX {} on {system}\n\n{INTRODUCTION}\n{}\n", logging::build_id(), cleaner.clean(notes.trim_end()));
-    for (name, text) in &parts {
+    for (text, name) in &parts {
         all.push_str(&format!("\n==== {name} ====\n{}\n", cleaner.clean(text.trim_end())));
     }
     all
@@ -161,6 +184,10 @@ mod tests {
     fn a_report_has_the_logs_and_no_names() {
         let home = Home::new("logs");
         home.write("logs/openvrxd.crash.txt", "it crashed in C:\\Users\\jodoe\\x\n");
+        home.write("logs/openvrxd.crash.previous.txt", "it crashed in driver_a.dll\n");
+        home.write("logs/openvrxd.crash.previous-5.txt", "the oldest one, of jodoe\n");
+        home.write("logs/openvrxd.crashed.log", "the last words\n");
+        home.write("driver-data/running/lighthouse.json", r#"{ "driver": "lighthouse", "stage": "start", "of": "jodoe" }"#);
         home.write("logs/openvrxd.log", "s/n 12AB3456CD: a dongle\n");
         home.write("logs/openvrxd.previous.log", "Attempting HID Open IMU: 12AB3456CD\n");
         home.write("logs/apps/some game.log", "a game's log\n");
@@ -171,6 +198,14 @@ mod tests {
             "The runtime of <user> isn't running. <device 1> is on.",
             "==== logs/openvrxd.crash.txt ====",
             "it crashed in C:\\Users\\<user>\\x",
+            "==== logs/openvrxd.crash.previous.txt ====",
+            "it crashed in driver_a.dll",
+            "==== logs/openvrxd.crash.previous-5.txt ====",
+            "the oldest one, of <user>",
+            "==== driver-data/running/lighthouse.json ====",
+            r#""stage": "start", "of": "<user>""#,
+            "==== logs/openvrxd.crashed.log ====",
+            "the last words",
             "s/n <device 2>: a dongle",
             "Attempting HID Open IMU: <device 2>",
             r#""host": "<pc> (windows)""#,

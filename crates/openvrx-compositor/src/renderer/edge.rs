@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 
+use super::backend::Result;
 use super::paint::boundary::BoundaryMesh;
 use super::plan::{Boundary, NewLine};
 use super::workshop::Device;
@@ -27,7 +28,7 @@ pub struct Edge {
     made: Option<Made>,
 }
 
-fn logged(mesh: windows::core::Result<BoundaryMesh>) -> Option<Arc<BoundaryMesh>> {
+fn logged(mesh: Result<BoundaryMesh>) -> Option<Arc<BoundaryMesh>> {
     mesh.map(Arc::new).inspect_err(|e| tracing::error!("the edge of the play area can't be drawn: {e}")).ok()
 }
 

@@ -34,7 +34,7 @@ mod tour;
 mod windows;
 mod zoom;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 pub use announce::Announcements;
@@ -115,6 +115,27 @@ fn parse_args(arguments: &[String]) -> Result<CommandLine, String> {
     Ok(CommandLine::Run(args))
 }
 
+/// Become the one OpenVRX of this user session with `acquire`, and only then
+/// begin its log in `folder`: a second launch brings the first one to the
+/// front instead, and must leave that one's log and the one before it alone.
+/// `None` when there is another one already.
+///
+/// The tour runs beside another OpenVRX, without an instance and with a log of
+/// its own.
+fn begin<T>(folder: &Path, tour: bool, acquire: impl FnOnce() -> Option<T>, begin_log: impl FnOnce(&Path)) -> Option<Option<T>> {
+    if tour {
+        begin_log(&folder.join("openvrx-ui-tour.log"));
+        return Some(None);
+    }
+    let (instance, said) = openvrx_core::logging::overhear(acquire);
+    let instance = instance?;
+    begin_log(&folder.join("openvrx-ui.log"));
+    for line in said {
+        tracing::warn!("{line}");
+    }
+    Some(Some(instance))
+}
+
 /// Run the app until its window closes, and the runtime has ended if it is to
 /// end with it; the windows are gone before that.  `arguments` don't include
 /// the program's name.  Returns the process's exit code.
@@ -134,24 +155,16 @@ pub fn main(arguments: &[String], programs: Programs) -> i32 {
         }
     };
 
-    let log_path = openvrx_core::logging::log_dir().join("openvrx-ui.log");
-    if let Err(e) = openvrx_core::logging::init_tracing_with_file("info,wgpu=warn,eframe=warn,egui_glow=warn", &log_path) {
-        eprintln!("openvrx: logging to {} unavailable: {e}", log_path.display());
-    }
-    tracing::info!(version = env!("CARGO_PKG_VERSION"), "OpenVRX starting");
-
-    // One OpenVRX per user session; a second launch brings the first one to
-    // the front instead.
-    let instance = if args.tour.is_some() {
-        None
-    } else {
-        match platform::SingleInstance::acquire() {
-            Some(i) => Some(i),
-            None => {
-                tracing::info!("already running; asked the open window to come forward");
-                return 0;
-            }
+    let begin_log = |log_path: &Path| {
+        if let Err(e) = openvrx_core::logging::init_tracing_with_file("info,wgpu=warn,eframe=warn,egui_glow=warn", log_path) {
+            eprintln!("openvrx: logging to {} unavailable: {e}", log_path.display());
         }
+        tracing::info!(version = env!("CARGO_PKG_VERSION"), "OpenVRX starting");
+    };
+    let folder = openvrx_core::logging::log_dir();
+    let Some(instance) = begin(&folder, args.tour.is_some(), platform::SingleInstance::acquire, begin_log) else {
+        eprintln!("openvrx: already running; asked the open window to come forward");
+        return 0;
     };
     let instance = Arc::new(Mutex::new(instance));
 
@@ -165,7 +178,7 @@ pub fn main(arguments: &[String], programs: Programs) -> i32 {
     // The status window is the main window: small, borderless and
     // transparent around its rounded panel.  It sizes itself to its content.
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("OpenVRX")
+        .with_title(status::TITLE)
         .with_app_id("openvrx")
         .with_inner_size([325.0, 178.0])
         .with_decorations(false)
@@ -293,6 +306,30 @@ mod tests {
 
     fn parse(arguments: &[&str]) -> Result<CommandLine, String> {
         parse_args(&arguments.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn a_second_launch_leaves_the_logs_of_the_first_alone() {
+        let folder = std::env::temp_dir().join(format!("openvrx-second-launch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("openvrx-ui.log"), "yesterday").unwrap();
+        let taken = std::cell::Cell::new(false);
+        // The first to come gets it, as with the real one.
+        let launch = |says: &str, tour: bool| {
+            let begun = begin(&folder, tour, || (!taken.replace(true)).then_some("the one"), |path| {
+                let mut file = openvrx_core::logging::begin_log(path).unwrap();
+                std::io::Write::write_all(&mut file, says.as_bytes()).unwrap();
+            });
+            let read = |name: &str| std::fs::read_to_string(folder.join(name)).unwrap();
+            (begun, read("openvrx-ui.log"), read("openvrx-ui.previous.log"))
+        };
+        let logs = ("the first".to_owned(), "yesterday".to_owned());
+        assert_eq!(launch("the first", false), (Some(Some("the one")), logs.0.clone(), logs.1.clone()));
+        assert_eq!(launch("the second", false), (None, logs.0.clone(), logs.1.clone()));
+        assert_eq!(launch("the third", false), (None, logs.0.clone(), logs.1.clone()));
+        assert_eq!(launch("the tour", true), (Some(None), logs.0, logs.1));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

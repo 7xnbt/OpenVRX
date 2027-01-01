@@ -35,7 +35,7 @@ impl App {
                 icons::BOUNDING_BOX,
                 Tone::Warn,
                 "Your play area isn't set up",
-                "Set it up on the Room page, or in Settings, Play Area on the PC. You are asked again when you put the headset on.",
+                "Set it up on the Room page, or in Settings, Play area on the PC. You are asked again when you put the headset on.",
             ),
         }
     }

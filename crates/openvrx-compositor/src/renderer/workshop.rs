@@ -26,10 +26,11 @@ use super::paint::models::picture;
 use super::paint::shaders::Compiled;
 use super::paint::Canvas;
 use super::picture::Sampled;
+use super::rank;
 use super::reports::lock;
 use super::settings::Settings;
 use crate::api::{BoundaryShape, CompositorServices, Headset};
-use crate::gpu::{AdapterChoice, Card, Gpu, Rank};
+use crate::gpu::{AdapterChoice, Card, Gpu};
 
 /// How often to look for new devices and models.
 const ROUND: Duration = Duration::from_millis(250);
@@ -266,7 +267,7 @@ impl Workshop {
 
     fn deliver(&self, part: Part) {
         if matches!(part, Part::NoOutput(_)) {
-            lower_rank();
+            rank::lower();
         }
         self.tools.link.send(Command::Made(self.current.generation, part));
     }
@@ -277,8 +278,7 @@ impl Workshop {
             self.calm.look();
         }
         self.pass_on_settings();
-        // Whoever chooses an output again wants it to be tried again.
-        if old.output != self.settings.output || (self.open.is_none() && self.headset.is_some()) {
+        if opens_again(&old, &self.settings, self.open.is_none() && self.headset.is_some()) {
             self.open_output();
         }
     }
@@ -308,7 +308,7 @@ impl Workshop {
             self.followed.clear();
             self.drawable = false;
             self.open = None;
-            lower_rank();
+            rank::lower();
             self.tools.link.send(Command::Panel(None));
             return;
         };
@@ -316,7 +316,8 @@ impl Workshop {
         let old = self.headset.replace(known);
         let Some(known) = &self.headset else { return };
         self.tools.link.send(Command::Panel(Some(Panel { geometry: Arc::clone(&known.geometry) })));
-        self.drawable &= old.as_ref().is_some_and(|o| o.geometry == known.geometry);
+        // Of eyes that only move the frame loop takes the new places by itself.
+        self.drawable &= old.as_ref().is_some_and(|o| o.geometry.is_same_but_for_places(&known.geometry));
         let same = old.as_ref().zip(self.headset.as_ref()).is_some_and(|(old, new)| {
             // Only a driver that takes the images of the eyes sees how large
             // they are.
@@ -383,7 +384,7 @@ impl Workshop {
                 }
                 self.said = None;
                 tracing::info!("the headset's picture goes to: {}", output.name());
-                report_rank(output.rank());
+                rank::report(output.rank());
                 self.deliver(Part::Output(Opened { number: self.outputs, output }));
             }
             Ok(None) => self.deliver(Part::NoOutput(None)),
@@ -405,7 +406,7 @@ impl Workshop {
     /// The compositor can draw on this card.  The processor draws only because
     /// no card worked, and mustn't be given up for one that still doesn't.
     fn works(&self, card: &Card) -> bool {
-        Gpu::new(AdapterChoice::Luid(card.luid), self.tools.debug)
+        rank::open(AdapterChoice::Luid(card.luid), self.tools.debug)
             .and_then(|gpu| Machine::new(&gpu, self.current.generation + 1, &self.tools.shaders))
             .inspect_err(|e| tracing::debug!("{} can't be used yet: {e}", card.name))
             .is_ok()
@@ -475,18 +476,18 @@ impl Workshop {
     /// Try to get a graphics device again, and make everything on it.
     fn replace_device(&mut self) {
         let generation = self.current.generation + 1;
-        let made = Gpu::new(self.adapter, self.tools.debug)
+        let made = rank::open(self.adapter, self.tools.debug)
             .or_else(|e| match self.adapter {
                 AdapterChoice::Software => Err(e),
                 // The adapter itself is gone, or has another number after its
                 // driver was replaced.
-                _ => Gpu::new(AdapterChoice::Fastest, self.tools.debug),
+                _ => rank::open(AdapterChoice::Fastest, self.tools.debug),
             })
             .and_then(|gpu| Ok((Machine::new(&gpu, generation, &self.tools.shaders)?, gpu)));
         match made {
             Ok((machine, gpu)) => {
                 tracing::info!("the graphics device works again: {}", gpu.name);
-                report_precedence(&gpu);
+                rank::report_device(&gpu);
                 self.said = None;
                 self.lost = false;
                 self.drawable = false;
@@ -509,38 +510,16 @@ impl Workshop {
     }
 }
 
+/// Whether the output is opened (again) for these settings.  Whoever changes
+/// something while there is none wants it to be tried again; but a slider of the
+/// colours sends one change after the other, and they help no output.
+fn opens_again(old: &Settings, new: &Settings, missing: bool) -> bool {
+    old.output != new.output || (missing && old.grade == new.grade)
+}
+
 fn load_panorama(gpu: &Gpu, wanted: &Picture) -> Result<Sampled, String> {
     let image = wanted.load().map_err(|e| e.to_string())?.limited(PANORAMA_WIDTH);
     picture(gpu, &image).map_err(|e| format!("the graphics card doesn't take it: {e}"))
-}
-
-/// Put the compositor's work first on the graphics card, and say so if that
-/// doesn't work.
-pub(super) fn report_precedence(gpu: &Gpu) {
-    if let Err(error) = gpu.go_first() {
-        tracing::warn!("the compositor's device can't go before others on the graphics card: {error}");
-    }
-    report_rank(Rank::High);
-}
-
-/// There is no panel any more that needs the highest rank.  Comes before a
-/// driver is asked for anything, which may set up a video encoder.
-fn lower_rank() {
-    if let Err(refused) = Rank::High.take() {
-        // Said already when the device was made.
-        tracing::debug!("no rank on the graphics card: {refused}");
-    }
-}
-
-/// Take a rank on the graphics card, and say which one it became.
-fn report_rank(wanted: Rank) {
-    match wanted.take() {
-        Ok(rank) => tracing::info!(?rank, "the graphics card runs the compositor's work before that of programs"),
-        Err(refused) => tracing::warn!(
-            "the compositor's work may wait behind that of programs on the graphics card ({refused}); the picture may stutter when a game keeps \
-             it busy"
-        ),
-    }
 }
 
 #[cfg(test)]
@@ -607,6 +586,18 @@ mod tests {
         assert!(opens_the_panel(&OutputChoice::Automatic, &HeadsetOutput::Display, &real));
         assert!(!opens_the_panel(&OutputChoice::Window, &HeadsetOutput::Display, &real));
         assert!(!opens_the_panel(&OutputChoice::Automatic, &HeadsetOutput::Display, &DisplayGeometry { real: false, ..real }));
+    }
+
+    #[test]
+    fn colors_are_no_reason_to_try_an_output_again() {
+        let mut config = openvrx_config::RuntimeConfig::default();
+        let old = Settings::from(&config);
+        assert!(opens_again(&old, &old, true) && !opens_again(&old, &old, false));
+        config.compositor.color.contrast = 1.2;
+        let colored = Settings::from(&config);
+        assert!(!opens_again(&old, &colored, true) && !opens_again(&colored, &old, true));
+        config.output = OutputChoice::Window;
+        assert!(opens_again(&old, &Settings::from(&config), true) && opens_again(&old, &Settings::from(&config), false));
     }
 
     #[test]

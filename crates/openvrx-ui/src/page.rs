@@ -31,15 +31,15 @@ impl Page {
         Page::Room,
         Page::Devices,
         Page::Bluetooth,
-        Page::Tracking,
         Page::Video,
         Page::Audio,
         Page::Camera,
         Page::Dashboard,
         Page::Apps,
-        Page::SteamVr,
-        Page::Startup,
         Page::Personalize,
+        Page::Startup,
+        Page::SteamVr,
+        Page::Tracking,
         Page::Drivers,
         Page::Developer,
         Page::About,
@@ -82,21 +82,32 @@ impl Page {
             Page::Camera => "Camera",
             Page::Dashboard => "Dashboard",
             Page::Devices => "Devices",
-            Page::Bluetooth => "Bluetooth",
+            Page::Bluetooth => "Base stations",
             Page::Tracking => "Tracking",
-            Page::Room => "Play Area",
+            Page::Room => "Play area",
             Page::Drivers => "Drivers",
             Page::Apps => "Apps",
             Page::Personalize => "Personalize",
             Page::Developer => "Developer",
-            Page::SteamVr => "SteamVR",
-            Page::Startup => "Startup / Shutdown",
+            Page::SteamVr => "Import from SteamVR",
+            Page::Startup => "Startup",
             Page::About => "About",
         }
     }
 
-    /// One line under the title.
+    /// One line under the title, for the pages whose title doesn't say it all.
     pub fn subtitle(self) -> &'static str {
+        match self {
+            Page::SteamVr => "Copies what you set up in SteamVR. SteamVR itself stays as it is",
+            Page::Tracking => "Smooth shaky tracking and see how good it is",
+            Page::Drivers => "The programs that connect headsets and controllers",
+            Page::Developer => "Logs, events and tools for finding a problem",
+            _ => "",
+        }
+    }
+
+    /// Words the search finds it by, besides its title.
+    pub fn words(self) -> &'static str {
         match self {
             Page::General => "Picture, play area, power, appearance and updates",
             Page::Video => "Where the picture goes, refresh rate and render resolution",
@@ -104,15 +115,16 @@ impl Page {
             Page::Camera => "The headset's camera in the headset or in a window, and how it looks",
             Page::Dashboard => "The panel in the headset: its look, its place and what is on it",
             Page::Devices => "Headsets, controllers, trackers and base stations",
-            Page::Bluetooth => "Base stations over this PC's Bluetooth",
+            Page::Bluetooth => "Bluetooth lighthouses power",
             Page::Tracking => "A tracker on the headset, filtering, prediction and live quality",
-            Page::Room => "Play area, boundary, floor height and seated position",
+            Page::Room => "Boundary, floor height and seated position",
             Page::Drivers => "SteamVR's drivers and what else provides devices",
-            Page::Apps => "Your VR applications and their settings",
+            Page::Apps => "Your VR applications, games and their settings",
             Page::Personalize => "Themes, colors, text, the status window and notifications",
             Page::Developer => "Logs, events, connection and tools",
             Page::SteamVr => "Import the boundary, controller bindings and settings you have in SteamVR",
-            Page::Startup => if cfg!(windows) { "What happens when OpenVRX and Windows start" } else { "What happens when OpenVRX and the PC start" },
+            Page::Startup if cfg!(windows) => "Startup / Shutdown: what happens when OpenVRX, Windows or the PC start and end",
+            Page::Startup => "Startup / Shutdown: what happens when OpenVRX or the PC start and end",
             Page::About => "Version, updates, source code, folders and where device art comes from",
         }
     }

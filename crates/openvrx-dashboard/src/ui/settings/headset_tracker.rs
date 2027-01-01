@@ -3,7 +3,7 @@
 //! with the headset on, so this is the better place for it.
 
 use egui::{Id, Ui};
-use openvrx_ipc::headset_tracker::{BY_ITSELF, PURPOSE, WHAT_TO_CONNECT};
+use openvrx_ipc::headset_tracker::{PURPOSE, WHAT_TO_CONNECT};
 use openvrx_ipc::tools::{HeadMovement, HeadsetTrackerDevice, HeadsetTrackerState, HeadsetTrackerStatus, ToolRequest};
 
 use super::{group, Rows, Weight};
@@ -14,8 +14,8 @@ const TITLE: &str = "Tracker on your headset";
 
 pub(super) fn headset_tracker(ui: &mut Ui, state: &State, act: &mut Vec<Action>) {
     let status = match &state.headset_tracker {
-        None => return group(ui, TITLE, |ui, rows| rows.read(ui, "", "Asking the runtime…", None)),
-        Some(Err(problem)) => return group(ui, TITLE, |ui, rows| rows.read(ui, "The runtime can't tell", problem, None)),
+        None => return group(ui, TITLE, |ui, rows| rows.read(ui, "", "One moment…", None)),
+        Some(Err(problem)) => return group(ui, TITLE, |ui, rows| rows.read(ui, "This can't be shown", problem, None)),
         Some(Ok(status)) => status,
     };
     if let HeadsetTrackerState::Calibrating { progress, missing, .. } = &status.state {
@@ -64,7 +64,9 @@ fn calibrating(ui: &mut Ui, rows: &mut Rows, status: &HeadsetTrackerStatus, prog
 /// How it is, and what can be changed about it.  `device` is the one to
 /// calibrate, when that is possible.
 fn at_rest(ui: &mut Ui, rows: &mut Rows, status: &HeadsetTrackerStatus, device: Option<&HeadsetTrackerDevice>, act: &mut Vec<Action>) {
-    rows.read(ui, "", PURPOSE, None);
+    if status.calibration.is_none() && !status.enabled {
+        rows.read(ui, "", PURPOSE, None);
+    }
     rows.read(ui, status.title(), &status.words(), None);
     if let Some(problem) = &status.problem {
         rows.read(ui, "It doesn't fit at the moment", problem, None);
@@ -79,20 +81,15 @@ fn at_rest(ui: &mut Ui, rows: &mut Rows, status: &HeadsetTrackerStatus, device: 
             Some(device) if !status.enabled => match status.calibrated_with_other(&device.serial) {
                 _ if !device.connected => format!("With {}, which is switched off", device.serial),
                 Some(_) => format!("With {}, which calibrates itself anew", device.serial),
-                None => BY_ITSELF.to_owned(),
+                // The line above says how it goes.
+                None => String::new(),
             },
-            _ => "Off, your devices are where their driver has them".to_owned(),
+            _ => String::new(),
         };
         if let Some(on) = rows.toggle(ui, "headset-tracker-on", "Use it", &detail, status.enabled) {
             let serial = device.filter(|_| on).map(|device| device.serial.clone());
             act.push(Action::HeadsetTracker(ToolRequest::UseHeadsetTracker { on, serial }));
         }
-    }
-    if let Some(off) = &status.disagreement {
-        rows.value(ui, "Difference now", &off.words());
-    }
-    if let Some(made) = &status.calibration {
-        rows.value(ui, "Calibration", &made.words());
     }
     match device {
         // The first time it begins by itself, as soon as it is on.
@@ -101,18 +98,27 @@ fn at_rest(ui: &mut Ui, rows: &mut Rows, status: &HeadsetTrackerStatus, device: 
         None if status.can_calibrate() => rows.read(ui, "No device to choose", WHAT_TO_CONNECT, None),
         None => {}
     }
-    if status.calibration.is_some() {
-        let detail = "Turns it off too";
-        if rows.button(ui, "headset-tracker-forget", "Forget the calibration", detail, Weight::Plain, "Forget", true) {
-            act.push(Action::HeadsetTracker(ToolRequest::ForgetHeadsetTrackerCalibration));
-        }
+    if status.calibration.is_none() && status.disagreement.is_none() {
+        return;
     }
+    rows.fold(ui, "headset-tracker", "More", "", false, |ui, rows| {
+        if let Some(off) = &status.disagreement {
+            rows.value(ui, "Difference now", &off.words());
+        }
+        if let Some(made) = &status.calibration {
+            rows.value(ui, "Calibration", &made.words());
+            let detail = "Turns it off too";
+            if rows.button(ui, "headset-tracker-forget", "Forget the calibration", detail, Weight::Plain, "Forget", true) {
+                act.push(Action::HeadsetTracker(ToolRequest::ForgetHeadsetTrackerCalibration));
+            }
+        }
+    });
 }
 
 /// The button that begins a calibration.
 fn calibrate(ui: &mut Ui, rows: &mut Rows, device: &HeadsetTrackerDevice, act: &mut Vec<Action>) {
     let serial = &device.serial;
-    let detail = if device.connected { "It does so by itself when the device slips".to_owned() } else { format!("Switch on {serial} first") };
+    let detail = if device.connected { "Only if the device slipped".to_owned() } else { format!("Switch on {serial} first") };
     if rows.button(ui, "headset-tracker-calibrate", "Start over", &detail, Weight::Plain, "Calibrate again", device.connected) {
         act.push(Action::HeadsetTracker(ToolRequest::CalibrateHeadsetTracker { serial: serial.clone() }));
     }

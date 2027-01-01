@@ -221,11 +221,11 @@ mod tests {
             let mut properties = vec![XrExtensionProperties::default(); count as usize];
             assert_eq!(enumerate_extensions(std::ptr::null(), count, &mut count, properties.as_mut_ptr()), XrResult::SUCCESS);
             let names: Vec<_> = properties.iter().map(|p| fixed_text(&p.extension_name, "name").unwrap()).collect();
-            assert!(names.contains(&"XR_KHR_D3D11_enable") && names.contains(&"XR_MND_headless"));
+            assert!(names.contains(&"XR_KHR_vulkan_enable") && names.contains(&"XR_MND_headless"));
             assert!(names.iter().all(|name| enabled_extensions(&[name]).is_ok()));
             let layer = c"XR_APILAYER_test".as_ptr();
             assert_eq!(enumerate_extensions(layer, 0, &mut count, std::ptr::null_mut()), XrResult::ERROR_API_LAYER_NOT_PRESENT);
         }
-        assert_eq!(enabled_extensions(&["XR_KHR_D3D11_enable", "XR_made_up"]).unwrap_err().code, XrResult::ERROR_EXTENSION_NOT_PRESENT);
+        assert_eq!(enabled_extensions(&["XR_KHR_vulkan_enable", "XR_made_up"]).unwrap_err().code, XrResult::ERROR_EXTENSION_NOT_PRESENT);
     }
 }

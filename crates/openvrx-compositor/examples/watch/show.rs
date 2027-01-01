@@ -16,11 +16,10 @@ use openvrx_ipc::shared::MIRROR_BOTH;
 use openvrx_ipc::status::RefreshTiming;
 use openvrx_room_setup::RoomSetup;
 use openvrx_sessions::testing::{HEADSET, LEFT};
-use windows::Win32::Foundation::FILETIME;
-use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 
 use crate::common::{connect, Panel, Patch, Program, Room, Setup, Stop};
 use crate::scene;
+use crate::system::processor_time;
 
 /// What to show and how.
 pub struct Options {
@@ -75,16 +74,6 @@ struct Part {
     /// Processor cores that were busy with everything in this program: the
     /// compositor, the session manager, and whoever draws.
     busy: f32,
-}
-
-/// Time the processor has spent on this program so far.
-fn processor_time() -> Duration {
-    let mut times = [FILETIME::default(); 4];
-    let [created, ended, kernel, user] = &mut times;
-    // SAFETY: plain call for this process that fills in the four times.
-    unsafe { GetProcessTimes(GetCurrentProcess(), created, ended, kernel, user) }.expect("every process may ask that");
-    let ticks = |time: &FILETIME| u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime);
-    Duration::from_nanos((ticks(&times[2]) + ticks(&times[3])) * 100)
 }
 
 /// Lowest, middle, 99th percentile and highest.

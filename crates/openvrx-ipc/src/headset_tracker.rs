@@ -12,11 +12,11 @@ use serde::{Deserialize, Serialize};
 pub mod sample;
 
 /// What it is for, in words for the user.
-pub const PURPOSE: &str = "Use Vive and Index controllers and trackers with a headset that base stations don't track. One of them has to be fixed to it.";
+pub const PURPOSE: &str = "Use Vive and Index controllers and trackers with a headset that base stations don't track.";
 /// What to do during a calibration.
 pub const HOW_TO_MOVE: &str = "Put the headset on and look around: turn your head, look up and down, and tilt it.";
 /// What nobody has to do.
-pub const BY_ITSELF: &str = "It calibrates itself while you look around, and gets better the more you move.";
+pub const BY_ITSELF: &str = "It calibrates itself while you look around.";
 /// What to connect while base stations track nothing that could be fixed to
 /// the headset.
 pub const WHAT_TO_CONNECT: &str = "There is no controller or tracker that base stations track. \
@@ -67,7 +67,7 @@ impl HeadsetTrackerStatus {
     pub fn words(&self) -> String {
         match &self.state {
             HeadsetTrackerState::Off if self.calibration.is_none() => {
-                format!("Fix a controller or tracker to the headset so that it can't move, choose it and turn this on. {BY_ITSELF}")
+                format!("Fix a controller or tracker firmly to the headset, choose it and turn this on. {BY_ITSELF}")
             }
             HeadsetTrackerState::Off => "It is calibrated and off. Your devices are where their driver has them.".into(),
             HeadsetTrackerState::NeedsDevice => "It is on. Choose the device that is fixed to the headset.".into(),

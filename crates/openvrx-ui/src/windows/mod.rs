@@ -10,7 +10,7 @@ pub mod console;
 pub mod device_tools;
 pub mod firmware;
 pub mod guide;
-mod herald;
+pub mod herald;
 pub mod pairing;
 pub mod perf;
 pub mod report;

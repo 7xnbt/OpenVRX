@@ -320,7 +320,8 @@ fn header(page: Page, ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     let (title_style, sub_style) = (styled::of(Element::PageTitle), styled::of(Element::PageSubtitle));
     let (title, subtitle) = (title_style.font(Weight::Semibold, 18.0), font::regular(sub_style.text_size(12.5)));
     let width_of = |text: &str, font: FontId| ui.fonts(|f| f.layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER).size().x);
-    let sub_w = if sub_style.shown() { width_of(page.subtitle(), subtitle.clone()) } else { 0.0 };
+    let with_subtitle = sub_style.shown() && !page.subtitle().is_empty();
+    let sub_w = if with_subtitle { width_of(page.subtitle(), subtitle.clone()) } else { 0.0 };
     let text_w = width_of(page.title(), title.clone()).max(sub_w);
     let row_w = ui.available_width();
     let fits = |buttons_w: f32| text_w + 24.0 + buttons_w <= row_w;
@@ -338,7 +339,7 @@ fn header(page: Page, ui: &mut Ui, ctx: &mut PageCtx<'_>) {
                     widgets::status_pill(ui, "Saving…", Tone::Info, true);
                 }
             });
-            if sub_style.shown() {
+            if with_subtitle {
                 ui.label(RichText::new(page.subtitle()).font(subtitle).color(sub_style.text(p.text_dim)));
             }
         });

@@ -4,35 +4,28 @@
 //! but memory.
 //!
 //! With `OPENVRX_TEST_PICTURES` set to a folder, the pictures are kept there.
-#![cfg(windows)]
 
 mod bench;
 
-use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use bench::{wait_until, Bench, Program, TestOptions, TestRuntime, HEADSET, LEFT, RIGHT};
+use bench::{drawing, wait_until, Bench, Program, TestOptions, TestRuntime, CARD, HEADSET, LEFT, LONGEST, RIGHT};
 use glam::{Quat, Vec2, Vec3};
-use openvrx_client::graphics::d3d11::Direct3D11;
-use openvrx_client::graphics::{GraphicsDevice, OpenSwapchain};
+use openvrx_client::graphics::OpenSwapchain;
 use openvrx_client::Overlay;
 use openvrx_compositor::api::CompositorApi;
-use openvrx_compositor::gpu::AdapterChoice;
 use openvrx_compositor::renderer::{Renderer, RendererOptions};
 use openvrx_config::{HexColor, OutputChoice, Steadiness};
 use openvrx_core::pose::{Pose, TrackingResult};
 use openvrx_core::time::shared_now_ns;
-use openvrx_dashboard::gpu::{Adapter, Canvas, Gpu, Target};
+use openvrx_dashboard::gpu::{Canvas, Gpu};
 use openvrx_dashboard::pointer::Part;
 use openvrx_dashboard::stage::laser::RAYS_SIZE;
 use openvrx_ipc::formats::RGBA8_SRGB;
 use openvrx_ipc::session::{AppKind, OverlayAnchor, OverlayInput, OverlayPurpose, OverlayState, SwapchainRequest};
 use openvrx_ipc::shared::{mirror_block_name, MirrorBlock, MirrorRequest, Placement, SharedBlock, MIRROR_LEFT};
-use windows::core::Interface;
-use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
 
 /// Pixels of an eye, and of one unit across at the distance of one: 20 for
 /// each degree.
@@ -79,7 +72,7 @@ impl Eye {
         mirror.publish();
         let view = SharedBlock::open(&name, true).expect("the same memory");
         let services = test.manager.compositor_services(Some(Arc::new(mirror)));
-        let options = RendererOptions { adapter: AdapterChoice::First, assets: None, debug: false };
+        let options = RendererOptions { adapter: CARD, assets: None, debug: false };
         let renderer = Renderer::start(services, options).expect("the compositor starts");
         test.manager.set_compositor(Some(Arc::clone(&renderer) as _));
         wait_until("the compositor knows the headset", || renderer.status().refresh_hz > 0.0);
@@ -108,7 +101,7 @@ impl Eye {
         let (mut rgba, mut seen) = (Vec::new(), 0);
         let start = Instant::now();
         loop {
-            assert!(start.elapsed() < Duration::from_secs(8), "the headset shows nothing");
+            assert!(start.elapsed() < LONGEST.max(Duration::from_secs(8)), "the headset shows nothing");
             let now_ns = shared_now_ns();
             let block: &MirrorBlock = &self.view;
             block.watch(request, now_ns);
@@ -173,7 +166,9 @@ struct Window {
     overlay: Overlay,
     _program: Program,
     _chain: OpenSwapchain,
-    _device: Direct3D11,
+    // The device after what uses it.
+    _graphics: drawing::Graphics,
+    _gpu: Gpu,
 }
 
 impl Window {
@@ -182,25 +177,18 @@ impl Window {
     fn new(name: &str, size: [u32; 2], paint: impl Fn(f32, f32) -> [u8; 4]) -> Self {
         let program = Program::start(name, AppKind::Overlay);
         let session = &program.session;
-        let gpu = Gpu::new(Adapter::Luid(session.link().display().and_then(|d| d.adapter_luid).expect("the compositor's adapter"))).unwrap();
-        let device = Direct3D11::new(&gpu.device).unwrap();
-        device.import_fence(session.take_fence().unwrap()).unwrap();
+        let (gpu, device) = drawing::open(session);
         let [width, height] = size;
         let request = SwapchainRequest { mip_count: 5, images: 1, ..SwapchainRequest::new(width, height, 1, RGBA8_SRGB) };
         let chain = session.open_swapchain(&device, request).unwrap();
-        let pointer = chain.images.native()[0] as *mut c_void;
-        // SAFETY: the number is a pointer to the texture, which lives as long
-        // as `chain`.
-        let texture = unsafe { ID3D11Texture2D::from_raw_borrowed(&pointer) }.expect("a texture");
-        let target = Target::new(&gpu, texture, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB).unwrap();
         let places = (0..height).flat_map(|y| (0..width).map(move |x| ((x as f32 + 0.5) / width as f32, (y as f32 + 0.5) / height as f32)));
         let pixels: Vec<u8> = places.flat_map(|(u, v)| paint(u, v)).collect();
-        gpu.publish(&Canvas::with_pixels(&gpu, width, height, &pixels).unwrap(), &target);
+        drawing::put(&gpu, &chain, &Canvas::with_pixels(&gpu, width, height, &pixels).unwrap());
         let image = chain.swapchain.next_image(Duration::from_secs(1)).unwrap();
         let drawn = session.signal(&device).unwrap();
         let overlay = session.create_overlay(&format!("{name}.main"), name, OverlayPurpose::World).unwrap();
         overlay.set_image(&chain.swapchain, image, 0, drawn).unwrap();
-        Self { overlay, _program: program, _chain: chain, _device: device }
+        Self { overlay, _program: program, _chain: chain, _graphics: device, _gpu: gpu }
     }
 
     /// Put it straight ahead of the user, this far away.
@@ -309,7 +297,7 @@ fn the_light_of_the_hands_goes_out_softly_after_the_dashboard_and_nothing_is_lef
         bench.test().set_input(RIGHT, "/input/system/click", 1.0);
         let start = Instant::now();
         while !bench.visible().is_empty() || bench.seen().open {
-            assert!(start.elapsed() < Duration::from_secs(5), "{:?} is still there", bench.visible());
+            assert!(start.elapsed() < LONGEST, "{:?} is still there", bench.visible());
             seen.push((bench.visible().iter().any(|name| name == "main"), LIGHTS.map(|name| strength(&bench, name))));
             if start.elapsed() > Duration::from_millis(30) {
                 bench.test().set_input(RIGHT, "/input/system/click", 0.0);
@@ -365,7 +353,7 @@ fn a_hand_that_loses_tracking_leaves_its_light_where_it_was_until_that_is_out() 
     bench.test().set_pose(RIGHT, Pose { result: TrackingResult::Lost, ..Pose::identity_valid() });
     let (start, mut seen) = (Instant::now(), Vec::new());
     while bench.overlay(name).state.visible {
-        assert!(start.elapsed() < Duration::from_secs(5), "it is still there: {seen:?}");
+        assert!(start.elapsed() < LONGEST, "it is still there: {seen:?}");
         let state = bench.overlay(name).state;
         if state.visible && state.color[3] < before - 1e-3 {
             assert!(matches!(state.anchor, OverlayAnchor::Room { .. }), "{:?}", state.anchor);

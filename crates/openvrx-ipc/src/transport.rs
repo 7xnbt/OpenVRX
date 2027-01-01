@@ -235,6 +235,9 @@ pub struct Listener {
     endpoint: Endpoint,
     #[cfg(unix)]
     listener: tokio::net::UnixListener,
+    /// Where programs fetch textures.  Before the claim, which it needs.
+    #[cfg(target_os = "linux")]
+    _offers: crate::descriptors::Offers,
     /// Locked as long as this listener is there.
     #[cfg(unix)]
     _claim: std::fs::File,
@@ -310,7 +313,13 @@ impl Listener {
                 }
                 let listener = tokio::net::UnixListener::bind(path).map_err(failed)?;
                 std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).map_err(failed)?;
-                Ok(Self { endpoint: endpoint.clone(), listener, _claim: claim })
+                Ok(Self {
+                    endpoint: endpoint.clone(),
+                    listener,
+                    #[cfg(target_os = "linux")]
+                    _offers: crate::descriptors::Offers::open_for_runtime(path).map_err(failed)?,
+                    _claim: claim,
+                })
             }
             #[cfg(windows)]
             Endpoint::NamedPipe(name) => {

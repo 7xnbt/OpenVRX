@@ -121,6 +121,12 @@ fn the_picture_around_gets_a_size_at_once_and_only_where_the_floor_is_known() {
     // Taken from lower, the same picture shows a point that is closer.
     set(|dome| dome.camera_height = 0.8);
     room.see("the spot closer by", on_floor(1.5, [0.6, 0.9, 0.0]));
+    // Somebody turns the IPD knob, a good deal further than there are any.
+    let eyes = |half: f32| room.test.display().change(|g| [g.eyes[0].eye_to_head[0][3], g.eyes[1].eye_to_head[0][3]] = [-half, half]);
+    eyes(0.25);
+    room.see("the spot from the eye's new place", is_at(100.0 - 100.0 * (0.6 - 0.25) / 1.5, 100.0 + 100.0 * 0.9 / 1.5));
+    eyes(half);
+    room.see("the spot closer by, as before", on_floor(1.5, [0.6, 0.9, 0.0]));
 
     // A program's own sky has no size, whatever the user has chosen.
     let program = Program::scene("spot");

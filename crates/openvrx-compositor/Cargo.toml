@@ -32,6 +32,13 @@ testing = []
 renderer = [
     "dep:openvrx-assets",
     "dep:image",
+    # Displays on Linux.
+    "dep:libloading",
+    "dep:openvrx-hardware",
+    "dep:wayland-backend",
+    "dep:wayland-client",
+    "dep:wayland-protocols",
+    "dep:x11rb",
     "windows/Devices_Display_Core",
     "windows/Foundation",
     "windows/Foundation_Collections",
@@ -73,6 +80,18 @@ windows = { workspace = true, features = [
     "Win32_System_LibraryLoader",
     "Win32_System_Threading",
 ] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+openvrx-vulkan.workspace = true
+libc = "0.2"
+openvrx-hardware = { workspace = true, optional = true }
+# Vulkan shows pictures in windows of these libraries of the system, so they are
+# used, and loaded only when there is a desktop of their kind.
+libloading = { version = "0.8", optional = true }
+wayland-backend = { version = "0.3", features = ["client_system", "dlopen"], optional = true }
+wayland-client = { version = "0.31", optional = true }
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"], optional = true }
+x11rb = { version = "0.13", features = ["allow-unsafe-code", "dl-libxcb", "randr"], optional = true }
 
 [dev-dependencies]
 openvrx-assets = { workspace = true, features = ["test-models"] }

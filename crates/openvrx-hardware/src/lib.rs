@@ -22,8 +22,8 @@
 //!
 //! # How a look at the PC works
 //!
-//! 1. Windows lists its USB devices and the input devices that are connected by
-//!    Bluetooth.
+//! 1. Windows or Linux lists its USB devices and the input devices that are
+//!    connected by Bluetooth.
 //! 2. Devices in the same housing become one product. A table has the numbers
 //!    of the known ones, each with its source; other devices count when an
 //!    installed driver claims them.
@@ -36,20 +36,27 @@
 //! Everything is only read. Nothing here changes a display, a driver, or the
 //! direct mode that can hide a headset's display from Windows.
 //!
+//! On Linux `connectors` also tells where on which graphics card a headset's
+//! display is, for whoever draws on it, and [`HardwareItem::blocked`] says when
+//! the user isn't allowed to use a headset.
+//!
+//! [`HardwareItem::blocked`]: openvrx_core::hardware::HardwareItem::blocked
+//!
 //! # What it can't see
 //!
 //! * A headset whose display is hidden by AMD's or Intel's graphics driver.
 //!   Only NVIDIA's is asked. Such a display counts as missing.
+//! * On Linux, a headset's display that neither says it's one nor is in the
+//!   table. It counts as missing.
 //! * Headsets that aren't connected to this PC, such as a Quest on Wi-Fi, and
 //!   controllers behind a radio receiver. Their drivers know about them.
-
-// The parts that don't talk to Windows are only used by it.
-#![cfg_attr(not(windows), allow(dead_code))]
 
 mod drivers;
 mod edid;
 mod identify;
 mod ids;
+#[cfg(not(windows))]
+mod linux;
 mod panel;
 mod pending;
 mod products;
@@ -63,7 +70,14 @@ mod words;
 #[cfg(test)]
 mod testing;
 
+#[cfg(not(windows))]
+use linux as system;
+#[cfg(windows)]
+use windows as system;
+
 pub use drivers::KnownDriver;
+#[cfg(not(windows))]
+pub use linux::{connector_of, connector_with, connectors, Card, Connector, ConnectorError, DeviceNumber, PciAddress};
 pub use state::HardwareChange;
 pub use watcher::HardwareWatcher;
 pub use words::{explain, Explanation};
@@ -74,7 +88,6 @@ pub use words::{explain, Explanation};
 /// is plugged in; or an installed driver says it is for every headset
 /// (`*.*`), as drivers that stream to wireless headsets do.  SteamVR's
 /// `null` driver, which is off unless someone turns it on, doesn't count.
-#[cfg(windows)]
 pub fn headset_is_present(installed: Vec<KnownDriver>) -> std::io::Result<bool> {
     let drivers = drivers::Drivers::new(installed);
     let for_any = drivers
@@ -85,20 +98,17 @@ pub fn headset_is_present(installed: Vec<KnownDriver>) -> std::io::Result<bool> 
         return Ok(true);
     }
     let mut state = state::State::new(drivers);
-    let change = state.look(&mut windows::OneLook, state::How::default())?;
+    let change = state.look(&mut system::OneLook::default(), state::How::default())?;
     Ok(change.is_some_and(|change| change.report.headsets().next().is_some()))
 }
 
 /// Why the hardware can't be watched.
 #[derive(Debug, thiserror::Error)]
 pub enum HardwareError {
-    /// Windows didn't say which devices there are.
-    #[error("Windows can't list the devices that are plugged in: {0}")]
+    /// The system didn't say which devices there are.
+    #[error("{system} can't list the devices that are plugged in: {0}", system = words::SYSTEM)]
     Devices(std::io::Error),
     /// The thread that watches isn't running.
     #[error("the thread that watches the hardware didn't start: {0}")]
     Thread(std::io::Error),
-    /// Only Windows is supported so far.
-    #[error("that isn't possible on Linux yet")]
-    Unsupported,
 }

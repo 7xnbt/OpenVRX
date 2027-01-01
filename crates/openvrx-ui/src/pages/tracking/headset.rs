@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use egui::{vec2, RichText, Ui};
 use openvrx_brand::icons;
-use openvrx_brand::theme::{font, palette, Tone};
+use openvrx_brand::theme::{palette, Tone};
 use openvrx_brand::widgets::{self, Btn};
-use openvrx_ipc::headset_tracker::{PURPOSE, WHAT_TO_CONNECT};
+use openvrx_ipc::headset_tracker::WHAT_TO_CONNECT;
 use openvrx_ipc::tools::{HeadMovement, HeadsetTrackerDevice, HeadsetTrackerState, HeadsetTrackerStatus, ToolRequest, ToolResponse};
 
 use super::PageCtx;
@@ -112,7 +112,7 @@ pub fn card(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     let tracker = &mut ctx.state.tracking.headset;
     let mut wanted = None;
     widgets::card(ui, |ui| {
-        widgets::card_header(ui, icons::VIRTUAL_REALITY, TITLE, Some(PURPOSE), |ui| {
+        widgets::card_header(ui, icons::VIRTUAL_REALITY, TITLE, None, |ui| {
             if let Some(status) = &tracker.status {
                 widgets::status_pill(ui, status.title(), tone(&status.state), false);
             }
@@ -125,7 +125,7 @@ pub fn card(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
             if tracker.error.is_none() {
                 ui.horizontal(|ui| {
                     widgets::spinner(ui, 16.0);
-                    ui.label(RichText::new("Asking the runtime…").color(palette().text_dim));
+                    ui.label(RichText::new("One moment…").color(palette().text_dim));
                 });
             }
             return;
@@ -181,17 +181,16 @@ fn at_rest(ui: &mut Ui, status: &HeadsetTrackerStatus, chosen: &mut Option<Strin
     // It can always be turned off.
     if status.enabled || device.is_some() {
         let mut on = status.enabled;
-        widgets::setting_row(ui, "Use it", "Off, your devices are where their driver has them.", |ui| widgets::toggle(ui, &mut on));
+        widgets::setting_row(ui, "Use it", "Vive and Index controllers with a headset of another maker", |ui| widgets::toggle(ui, &mut on));
         if on != status.enabled {
             wanted = Some(ToolRequest::UseHeadsetTracker { on, serial: device.filter(|_| on).map(|device| device.serial.clone()) });
         }
     }
     if let Some(off) = &status.disagreement {
-        let help = "How far the headset and the device on it are from where the calibration has them. When the device slips, this grows until it is calibrated again.";
-        widgets::setting_row(ui, "Difference now", help, |ui| ui.label(off.words()));
+        widgets::setting_row(ui, "Difference now", "Grows when the device has slipped", |ui| ui.label(off.words()));
     }
     if let Some(made) = &status.calibration {
-        widgets::setting_row(ui, "Calibration", "How well the two fit together. It gets better while you move.", |ui| ui.label(made.words()));
+        widgets::setting_row(ui, "Calibration", "Gets better while you move", |ui| ui.label(made.words()));
     }
     if status.calibration.is_none() {
         return wanted;
@@ -226,8 +225,8 @@ fn choose<'a>(ui: &mut Ui, status: &'a HeadsetTrackerStatus, chosen: &mut Option
         widgets::callout(ui, icons::INFO, Tone::Info, WHAT_TO_CONNECT);
         return None;
     };
-    widgets::setting_row(ui, "Device on your headset", "It has to be fixed so that it can't move.", |ui| {
-        egui::ComboBox::from_id_salt("headset-tracker-device").selected_text(label(device)).width(font::grown(320.0)).truncate().show_ui(ui, |ui| {
+    widgets::setting_row(ui, "Device on your headset", "Fix it so that it can't move", |ui| {
+        egui::ComboBox::from_id_salt("headset-tracker-device").selected_text(label(device)).width(ui.available_width()).truncate().show_ui(ui, |ui| {
             for listed in &status.devices {
                 if ui.selectable_label(listed.serial == device.serial, label(listed)).clicked() {
                     *chosen = Some(listed.serial.clone());
@@ -244,7 +243,7 @@ fn choose<'a>(ui: &mut Ui, status: &'a HeadsetTrackerStatus, chosen: &mut Option
         None => None,
     };
     if let Some(note) = note {
-        ui.add(egui::Label::new(RichText::new(note).font(font::regular(12.5)).color(palette().text_dim)).wrap());
+        widgets::note(ui, note);
     }
     Some(device)
 }

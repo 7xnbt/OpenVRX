@@ -211,6 +211,9 @@ mod tests {
         let block = SharedBlock::<MirrorBlock>::create(&there).unwrap();
         block.publish();
         let warnings = Arc::new(AtomicU32::new(0));
+        // With a single listener `tracing` asks only the thread that logs a
+        // line first whether anybody wants it, which may be another test's.
+        let _second_listener = tracing::Dispatch::new(Warnings(Arc::default()));
         let (ctx, mut mirror) = (Context::default(), Mirror::default());
         tracing::subscriber::with_default(Warnings(Arc::clone(&warnings)), || {
             for (name, seconds, logged) in [(&missing, 0..20, 1), (&there, 20..22, 1), (&missing, 22..40, 2)] {

@@ -144,17 +144,31 @@ fn leads_to_openvrx(order: &Order, runtime: &RuntimeFiles, defaults: &DefaultRun
     ];
     let used: Vec<_> = ways.iter().filter(|(api, ..)| uses(order.apis, *api)).collect();
     let others: Vec<&str> = used.iter().filter(|(_, ours, _)| !ours).map(|(.., name)| *name).collect();
+    if others.len() == used.len() {
+        return Err(format!(
+            "Steam starts it, and then it uses the PC's default runtime for {}, which isn't OpenVRX at the moment. {} on the \
+             Startup page first.",
+            others.join(" and "),
+            if others == ["OpenXR"] { "Make OpenVRX the OpenXR runtime" } else { "Turn on \"Act as SteamVR\"" }
+        ));
+    }
+    // Proton asks for the file of OpenVR's runtimes to find out whether there is
+    // VR at all, for games that only use OpenXR too.
+    if uses(order.apis, AppApi::OpenXr) && defaults.openvr.is_none() && is_for_windows(order.program) {
+        let note = "It is a game for Windows. Proton believes that there is no VR until \"Act as SteamVR\" is on, on the Startup page.";
+        notes.push(note.into());
+        return Ok(());
+    }
     if others.is_empty() {
         return Ok(());
     }
-    if others.len() == used.len() {
-        return Err(format!(
-            "Steam starts it, and then it uses the PC's default runtime for {}, which isn't OpenVRX at the moment. Make OpenVRX the default first.",
-            others.join(" and ")
-        ));
-    }
     notes.push(format!("OpenVRX isn't the PC's default runtime for {}. If it uses that interface, it doesn't run on OpenVRX.", others[0]));
     Ok(())
+}
+
+/// Steam runs it with Proton.
+fn is_for_windows(program: &Path) -> bool {
+    program.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("exe") || extension.eq_ignore_ascii_case("bat"))
 }
 
 /// Ask Steam to start one of its apps.
@@ -403,5 +417,26 @@ mod tests {
         assert!(look(&[OpenVr, OpenXr], ours_vr, other).unwrap()[0].contains("OpenXR"));
         assert!(look(&[OpenVr], other, ours_xr).unwrap_err().contains("OpenVR"));
         assert!(look(&[], None, None).unwrap_err().contains("OpenVR and OpenXR"));
+        // They name the setting that helps, and the app's page it is on.
+        assert!(look(&[OpenVr], other, ours_xr).unwrap_err().contains("on the Startup page"));
+        assert!(look(&[OpenVr], other, ours_xr).unwrap_err().contains("\"Act as SteamVR\""));
+        assert!(look(&[OpenXr], ours_vr, other).unwrap_err().contains("Make OpenVRX the OpenXR runtime"));
+    }
+
+    #[test]
+    fn a_game_for_windows_needs_the_file_of_openvrs_runtimes() {
+        let folder = TempFolder::new("launch-proton");
+        let runtime = runtime(&folder);
+        let notes = |program: &str, openvr: Option<&Path>| {
+            let (openvr, openxr) = (openvr.map(Path::to_owned), Some(runtime.openxr_manifest.clone()));
+            let defaults = DefaultRuntimes { openvr, openxr, openxr_32: None };
+            let order = Order { apis: &[OpenXr], ..order(Path::new(program), Path::new(""), "") };
+            let mut notes = Vec::new();
+            leads_to_openvrx(&order, &runtime, &defaults, &mut notes).unwrap();
+            notes
+        };
+        assert!(notes("Game.exe", None)[0].contains("Proton"));
+        assert_eq!(notes("Game.exe", Some(Path::new("/other"))), [""; 0], "somebody is there");
+        assert_eq!(notes("game.x86_64", None), [""; 0]);
     }
 }

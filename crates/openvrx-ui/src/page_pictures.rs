@@ -11,6 +11,7 @@
 
 mod camera;
 mod dome;
+mod every;
 mod filters;
 mod general;
 mod menus;
@@ -76,6 +77,9 @@ fn entry(number: u32, name: &str, art: Option<&Path>) -> ApplicationEntry {
 enum Of<'a> {
     /// A page of the Settings window, scrolled down this far.
     Page(Page, f32),
+    /// A page, or a section of Personalize, in a window of this size, with
+    /// everything unfolded or not.
+    Whole(Page, Option<crate::pages::personalize::Section>, Vec2, bool),
     /// The top of a page in a window that is wide enough for two columns.
     Wide(Page),
     /// The Tracking page with a headset tracker in this state.
@@ -145,6 +149,15 @@ fn picture(gpu: &Gpu, prefs: &mut Prefs, model: &Model, of: Of<'_>, file: &Path)
     match of {
         Of::Page(page, down) => (settings.page, scroll) = (page, down),
         Of::Wide(page) => settings.page = page,
+        Of::Whole(page, section, _, open) => {
+            if open {
+                openvrx_brand::widgets::open_folds(&ctx);
+            }
+            settings.page = page;
+            if let Some(section) = section {
+                state.personalize.go(section);
+            }
+        }
         Of::Tracker(name) => {
             settings.page = Page::Tracking;
             state.tracking.headset = HeadsetTracker::showing(headset_tracker(name));
@@ -163,11 +176,13 @@ fn picture(gpu: &Gpu, prefs: &mut Prefs, model: &Model, of: Of<'_>, file: &Path)
     let size = match of {
         Of::Tall(_) | Of::Filter(..) => Vec2::new(600.0, SIZE.y * 3.0),
         Of::Wide(_) => Vec2::new(1300.0, SIZE.y),
+        Of::Whole(_, _, size, _) => size,
         _ => SIZE,
     };
     let pixels = (size * SCALE).round();
     let canvas = Canvas::new(gpu, pixels.x as u32, pixels.y as u32).unwrap();
-    for pass in 0..60 {
+    let passes = if matches!(of, Of::Whole(..)) { 20 } else { 60 };
+    for pass in 0..passes {
         let now = 1.0 + f64::from(pass) * 0.1;
         let info = ViewportInfo { native_pixels_per_point: Some(SCALE), focused: Some(true), ..Default::default() };
         let input = RawInput {
@@ -205,7 +220,7 @@ fn picture(gpu: &Gpu, prefs: &mut Prefs, model: &Model, of: Of<'_>, file: &Path)
                 };
                 match of {
                     Of::Window(show) | Of::Pointed(_, show) | Of::Tall(show) | Of::Filter(_, show) => show(ui, &mut page),
-                    Of::Page(..) | Of::Wide(_) | Of::Tracker(_) | Of::App(_) | Of::Updates(..) => settings.show(ui, &mut page),
+                    Of::Page(..) | Of::Wide(_) | Of::Whole(..) | Of::Tracker(_) | Of::App(_) | Of::Updates(..) => settings.show(ui, &mut page),
                     Of::Search(query, open) => {
                         // Its mark is still there at the end.
                         if open && pass == 50 {
@@ -366,7 +381,7 @@ fn waiting_game_picture() {
 #[test]
 #[ignore = "only makes pictures"]
 fn report_and_driver_pictures() {
-    use openvrx_ipc::protocol::{NativeDriverSummary, RuntimeInfo};
+    use openvrx_ipc::protocol::{LeftOutDriver, NativeDriverSummary, RuntimeInfo};
 
     let folder = PathBuf::from(std::env::var_os("OVX_PAGE_PICTURES").expect("OVX_PAGE_PICTURES names a folder"));
     let home = PathBuf::from(std::env::var_os("OPENVRX_HOME").expect("OPENVRX_HOME names a folder with copied logs"));
@@ -386,7 +401,13 @@ fn report_and_driver_pictures() {
     };
     let mut model = Model::default();
     (model.conn, model.config) = (Conn::Connected, Some(Default::default()));
-    model.info = Some(RuntimeInfo { native_drivers: vec![driver("lighthouse", true), driver("sample", false)], ..Default::default() });
+    let left_out = LeftOutDriver { name: "gamepad".into(), text: "gamepad crashed twice while starting.".into() };
+    model.info = Some(RuntimeInfo {
+        native_drivers: vec![driver("lighthouse", true), driver("sample", false)],
+        problems: vec![left_out.text.clone()],
+        left_out: vec![left_out],
+        ..Default::default()
+    });
     let gpu = Gpu::new(Adapter::Software).unwrap();
     let mut prefs = Prefs { advanced: true, ..Default::default() };
     for (of, name) in [(Of::Window(show), "report"), (Of::Page(Page::Drivers, 0.0), "drivers"), (Of::Page(Page::Developer, 0.0), "developer")] {

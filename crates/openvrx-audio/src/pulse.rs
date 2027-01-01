@@ -7,6 +7,21 @@ use std::process::{Command, Stdio};
 use crate::route::{Endpoint, Endpoints, Flow};
 use crate::AudioError;
 
+/// A device and how loud it is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Loudness {
+    /// The device.
+    pub endpoint: Endpoint,
+    /// From 0 to 1, as the desktops show it.  It can be more: the server makes
+    /// things louder than they are if the user wants it.
+    pub level: f32,
+    /// It is silent whatever the level.
+    pub muted: bool,
+}
+
+/// The sound server's number for a level of 1.
+const FULL: f32 = 65536.0;
+
 /// The sound devices of the user's sound server.
 pub struct PulseEndpoints {
     pactl: PathBuf,
@@ -18,10 +33,28 @@ impl PulseEndpoints {
         Self::through("pactl".into())
     }
 
-    fn through(pactl: PathBuf) -> Result<Self, AudioError> {
+    /// The same with another program in place of `pactl`, for tests.
+    #[doc(hidden)]
+    pub fn through(pactl: PathBuf) -> Result<Self, AudioError> {
         let endpoints = Self { pactl };
         endpoints.ask(&["info"])?;
         Ok(endpoints)
+    }
+
+    /// The devices of one direction with their loudness.
+    pub fn loudness(&mut self, flow: Flow) -> Result<Vec<Loudness>, AudioError> {
+        Ok(devices_in(&self.ask(&["list", kind(flow, "sinks", "sources")])?))
+    }
+
+    /// Make a device as loud as this, from 0 to 1.
+    pub fn set_level(&mut self, flow: Flow, id: &str, level: f32) -> Result<(), AudioError> {
+        let level = format!("{:.0}", level.clamp(0.0, 1.0) * FULL);
+        self.ask(&[kind(flow, "set-sink-volume", "set-source-volume"), id, &level]).map(|_| ())
+    }
+
+    /// Silence a device, or have it heard again.
+    pub fn set_muted(&mut self, flow: Flow, id: &str, muted: bool) -> Result<(), AudioError> {
+        self.ask(&[kind(flow, "set-sink-mute", "set-source-mute"), id, if muted { "1" } else { "0" }]).map(|_| ())
     }
 
     fn ask(&self, arguments: &[&str]) -> Result<String, AudioError> {
@@ -38,31 +71,46 @@ impl PulseEndpoints {
     }
 }
 
+fn kind(flow: Flow, playback: &'static str, recording: &'static str) -> &'static str {
+    match flow {
+        Flow::Playback => playback,
+        Flow::Recording => recording,
+    }
+}
+
+/// The loudest channel in `front-left: 32768 /  50% / -18.06 dB,   front-right: ...`.
+fn level_in(text: &str) -> Option<f32> {
+    let channels = text.split(',').filter_map(|channel| channel.split_once(':')?.1.split('/').next()?.trim().parse::<f32>().ok());
+    channels.reduce(f32::max).map(|loudest| loudest / FULL)
+}
+
 /// The devices in what `pactl list sinks` or `pactl list sources` prints: a
 /// line at the margin for each, and what is known about it below, once
 /// indented.
-fn devices_in(text: &str) -> Vec<Endpoint> {
-    let mut found: Vec<Endpoint> = Vec::new();
+fn devices_in(text: &str) -> Vec<Loudness> {
+    let mut found: Vec<Loudness> = Vec::new();
     let mut in_device = false;
     for line in text.lines() {
         if !line.starts_with(['\t', ' ']) {
             in_device = line.starts_with("Sink #") || line.starts_with("Source #");
             if in_device {
-                found.push(Endpoint { id: String::new(), name: String::new() });
+                found.push(Loudness { endpoint: Endpoint { id: String::new(), name: String::new() }, level: 1.0, muted: false });
             }
             continue;
         }
         let Some(device) = found.last_mut().filter(|_| in_device) else { continue };
         let Some(line) = line.strip_prefix('\t').filter(|line| !line.starts_with(['\t', ' '])) else { continue };
         match line.split_once(": ") {
-            Some(("Name", id)) => device.id = id.trim().to_owned(),
-            Some(("Description", name)) => device.name = name.trim().to_owned(),
+            Some(("Name", id)) => device.endpoint.id = id.trim().to_owned(),
+            Some(("Description", name)) => device.endpoint.name = name.trim().to_owned(),
+            Some(("Mute", muted)) => device.muted = muted.trim() == "yes",
+            Some(("Volume", channels)) => device.level = level_in(channels).unwrap_or(device.level),
             _ => {}
         }
     }
     // What a sound card plays can be recorded, too; that is no microphone.
-    found.retain(|device| !device.id.is_empty() && !device.id.ends_with(".monitor"));
-    for device in &mut found {
+    found.retain(|device| !device.endpoint.id.is_empty() && !device.endpoint.id.ends_with(".monitor"));
+    for Loudness { endpoint: device, .. } in &mut found {
         if device.name.is_empty() || device.name == "(null)" {
             device.name = device.id.clone();
         }
@@ -72,11 +120,7 @@ fn devices_in(text: &str) -> Vec<Endpoint> {
 
 impl Endpoints for PulseEndpoints {
     fn list(&mut self, flow: Flow) -> Result<Vec<Endpoint>, AudioError> {
-        let kind = match flow {
-            Flow::Playback => "sinks",
-            Flow::Recording => "sources",
-        };
-        Ok(devices_in(&self.ask(&["list", kind])?))
+        Ok(self.loudness(flow)?.into_iter().map(|device| device.endpoint).collect())
     }
 
     fn default_id(&mut self, flow: Flow) -> Result<Option<String>, AudioError> {
@@ -108,11 +152,20 @@ mod tests {
 
     #[test]
     fn devices_are_read_from_what_pactl_prints() {
+        let devices_in = |text| devices_in(text).into_iter().map(|device| device.endpoint).collect::<Vec<_>>();
         let device = |id: &str, name: &str| Endpoint { id: id.into(), name: name.into() };
         assert_eq!(devices_in(SINKS), [device("alsa_output.pci-0000_00.analog-stereo", "Built-in Audio Analog Stereo"), device("headset", "headset")]);
         let sources = "Source #1\n\tName: out.monitor\n\tDescription: Monitor of Speakers\n\nSource #2\n\tName: mic\n\tDescription: Microphone\n";
         assert_eq!(devices_in(sources), [device("mic", "Microphone")]);
         assert!(devices_in("").is_empty());
+    }
+
+    #[test]
+    fn the_loudness_is_read_as_well() {
+        let text = "Sink #3\n\tName: a\n\tMute: yes\n\tVolume: front-left: 16384 /  25% / -36.12 dB,   front-right: 32768 /  50% / -18.06 dB\n\t        \
+                    balance 0.33\n\tBase Volume: 65536 / 100% / 0.00 dB\nSink #4\n\tName: b\n\tMute: no\n\tVolume: (invalid)\n";
+        let found = devices_in(text);
+        assert_eq!(found.iter().map(|device| (device.level, device.muted)).collect::<Vec<_>>(), [(0.5, true), (1.0, false)]);
     }
 
     /// A script stands in for `pactl` and keeps the default in a file.

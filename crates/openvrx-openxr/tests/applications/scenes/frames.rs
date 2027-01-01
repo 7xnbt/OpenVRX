@@ -5,28 +5,24 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use openvrx_openxr::sys::*;
-use windows::Win32::System::Performance::QueryPerformanceCounter;
 
 use crate::app::{layer, App, Wants};
-use crate::call;
+use crate::{call, clock};
 use crate::host::{play, Setup};
 use crate::painter::Drawing;
 use crate::xr::ok;
 
-/// The time of the runtime's clock, from Windows' counter.
+/// The time of the runtime's clock, from the system's.
 fn now(app: &App) -> XrTime {
-    let (mut counter, mut time) = (0, 0);
-    unsafe { QueryPerformanceCounter(&mut counter) }.expect("the counter");
-    ok(call!(app.xr.xrConvertWin32PerformanceCounterToTimeKHR(app.instance, &counter, &mut time)));
-    time
+    clock::to_time(app, clock::now())
 }
 
-const CLOCK: &[&str] = &["XR_KHR_win32_convert_performance_counter_time"];
+const CLOCK: &[&str] = &[clock::EXTENSION];
 
 #[test]
 fn frames_come_at_the_rate_of_the_display() {
     play(Setup::default(), |world| {
-        let app = App::focused(&Wants { extensions: CLOCK, ..Default::default() }, Drawing::Direct3D11);
+        let app = App::focused(&Wants { extensions: CLOCK, ..Default::default() }, Drawing::USUAL);
         let period = 1_000_000_000 / 90;
         let (start, mut last) = (Instant::now(), 0);
         for _ in 0..45 {
@@ -42,10 +38,8 @@ fn frames_come_at_the_rate_of_the_display() {
         let elapsed = start.elapsed();
         assert!((Duration::from_millis(400)..Duration::from_secs(2)).contains(&elapsed), "45 frames took {elapsed:?} instead of half a second");
 
-        // Times and the counter convert into each other.
-        let (mut counter, mut time) = (0, 0);
-        ok(call!(app.xr.xrConvertTimeToWin32PerformanceCounterKHR(app.instance, last, &mut counter)));
-        ok(call!(app.xr.xrConvertWin32PerformanceCounterToTimeKHR(app.instance, &counter, &mut time)));
+        // Times and those of the system convert into each other.
+        let time = clock::to_time(&app, clock::from_time(&app, last));
         assert!((time - last).abs() < 1000, "{time} instead of {last}");
 
         // The display slows down, and the frames with it.
@@ -65,7 +59,7 @@ fn frames_come_at_the_rate_of_the_display() {
 #[test]
 fn a_program_that_loads_never_waits_longer_than_a_refresh() {
     play(Setup::default(), |world| {
-        let app = App::focused(&Wants::default(), Drawing::Direct3D11);
+        let app = App::focused(&Wants::default(), Drawing::USUAL);
         let mut last = 0;
         let mut draw = |frames: usize| -> Vec<Duration> {
             let turn = |_| {
@@ -105,7 +99,7 @@ fn a_program_that_loads_never_waits_longer_than_a_refresh() {
 #[test]
 fn the_order_of_frame_calls_matters() {
     play(Setup::default(), |world| {
-        let mut app = App::focused(&Wants::default(), Drawing::Direct3D11);
+        let mut app = App::focused(&Wants::default(), Drawing::USUAL);
         let begin = |app: &App| call!(app.xr.xrBeginFrame(app.session, std::ptr::null()));
         assert_eq!(begin(&app), XrResult::ERROR_CALL_ORDER_INVALID, "nobody has waited");
         let late = app.try_end_frame(1, &[]);
@@ -147,7 +141,7 @@ fn the_order_of_frame_calls_matters() {
 #[test]
 fn waiting_and_drawing_take_turns_on_two_threads() {
     play(Setup::default(), |_| {
-        let app = App::focused(&Wants::default(), Drawing::Direct3D11);
+        let app = App::focused(&Wants::default(), Drawing::USUAL);
         let (xr, session) = (app.xr, app.session);
         let (sender, frames) = mpsc::channel::<XrTime>();
         std::thread::scope(|scope| {
@@ -177,7 +171,7 @@ fn waiting_and_drawing_take_turns_on_two_threads() {
 fn a_waiting_thread_is_let_go() {
     // Not allowed, but programs that quit do it.
     play(Setup { careless: true, ..Default::default() }, |_| {
-        let app = App::focused(&Wants::default(), Drawing::Direct3D11);
+        let app = App::focused(&Wants::default(), Drawing::USUAL);
         let (xr, session) = (app.xr, app.session);
         let mut state = XrFrameState::default();
         ok(call!(xr.xrWaitFrame(session, std::ptr::null(), &mut state)));

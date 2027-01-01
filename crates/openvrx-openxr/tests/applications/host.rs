@@ -26,6 +26,7 @@ use openvrx_openxr::manifest;
 use openvrx_room_setup::SeatedOrigin;
 use openvrx_sessions::testing::{wait_until, NoRuntime, TestOptions, TestRuntime};
 use serde_json::{json, Value};
+#[cfg(windows)]
 use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 
 use crate::devices::Devices;
@@ -92,7 +93,10 @@ pub fn play<F: Fn(&World)>(setup: Setup, program: F) {
     let mut host = Host::new(setup.runtime);
     let mut child = start(&name, &folder, setup.careless);
     let report = host.serve(&mut child);
-    let written = read_all(&folder);
+    let mut written = read_all(&folder);
+    if home_for(&folder) != folder {
+        written.extend(read_all(&home_for(&folder)));
+    }
     let complaints: Vec<_> = written.iter().flat_map(|(_, text)| complaints(text)).collect();
     if std::env::var_os(VERBOSE).is_some() || !report.well || complaints.is_empty() == setup.complaints {
         eprintln!("--- {name}: the program wrote\n{}", report.output);
@@ -113,8 +117,13 @@ pub fn play<F: Fn(&World)>(setup: Setup, program: F) {
 fn outlive(name: &str) {
     let mut command = Command::new(std::env::current_exe().expect("the path of this program"));
     command.args([name, "--exact", "--nocapture", "--test-threads=1"]).env(MORTAL, "1");
+    // On Linux it makes a folder of its own, and doesn't disturb the runtimes of
+    // the other tests in this process.
+    if cfg!(not(windows)) {
+        command.env_remove("OPENVRX_HOME");
+    }
     let child = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().expect("the process starts");
-    let folder = folder_of(child.id(), 0);
+    let (process, folder) = (child.id(), folder_of(child.id(), 0));
     // The program writes its errors to the same pipe, so this returns when
     // both of them have ended.
     let output = child.wait_with_output().expect("what it wrote");
@@ -127,6 +136,10 @@ fn outlive(name: &str) {
         for (path, text) in &written {
             eprintln!("--- {}\n{text}", path.display());
         }
+    }
+    if cfg!(not(windows)) {
+        // The runtime's folder, which nobody was left to remove.
+        let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("openvrx-test-{process}")));
     }
     assert!(well, "the program of {name} failed, see above");
     assert!(complaints.is_empty(), "the validation layer complains:\n{}", complaints.join("\n"));
@@ -159,7 +172,7 @@ pub fn library() -> PathBuf {
     let here = std::env::current_exe().expect("the path of this program");
     let folder = here.parent().expect("it is in a folder");
     let found = [folder, folder.parent().unwrap_or(folder)].map(|f| f.join(manifest::LIBRARY_NAME));
-    found.into_iter().find(|path| path.is_file()).expect("openvrx_openxr.dll next to the test")
+    found.into_iter().find(|path| path.is_file()).unwrap_or_else(|| panic!("{} isn't next to the test", manifest::LIBRARY_NAME))
 }
 
 /// Start this program again, as the program of a scene.
@@ -173,7 +186,7 @@ fn start(name: &str, folder: &Path, careless: bool) -> Child {
         .args([name, "--exact", "--nocapture", "--test-threads=1"])
         .env(SCENE, name)
         .env(INSTANCE_VARIABLE, instance)
-        .env("OPENVRX_HOME", folder)
+        .env("OPENVRX_HOME", home_for(folder))
         .env("OPENVRX_APP_KEY", APP_KEY)
         .env("OPENVRX_APP_LOG", "debug")
         .env("XR_RUNTIME_JSON", &manifest_path)
@@ -196,6 +209,15 @@ fn start(name: &str, folder: &Path, careless: bool) -> Child {
         _ => {}
     }
     command.spawn().expect("the program starts")
+}
+
+/// The folder for the program's logs.  Linux has the way to the runtime there
+/// as well, so programs need the one of the test's runtime.
+fn home_for(folder: &Path) -> PathBuf {
+    if cfg!(windows) {
+        return folder.to_owned();
+    }
+    std::env::var_os("OPENVRX_HOME").expect("the test runtime has a folder").into()
 }
 
 /// Whether the validation layer is there.
@@ -468,9 +490,7 @@ impl Host {
             }
             "die" => {
                 assert!(std::env::var_os(MORTAL).is_some(), "this scene isn't mortal");
-                // SAFETY: ends this process, as the task manager does it.
-                let error = unsafe { TerminateProcess(GetCurrentProcess(), 1) };
-                return Err(format!("the process lives on: {error:?}"));
+                return Err(format!("the process lives on: {:?}", die()));
             }
             "start" => self.start(),
             "vibrations" => {
@@ -519,6 +539,21 @@ impl Host {
         let frame = frame.ok_or("no frame")?;
         Ok(json!({ "frame": hex(crate::world::bytes_of(&frame)) }))
     }
+}
+
+/// End this process, as the task manager does it.
+#[cfg(windows)]
+fn die() -> windows::core::Result<()> {
+    // SAFETY: that is what is wanted.
+    unsafe { TerminateProcess(GetCurrentProcess(), 1) }
+}
+
+/// End this process, as `kill -9` does it.
+#[cfg(not(windows))]
+fn die() -> std::io::Error {
+    // SAFETY: that is what is wanted.
+    unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
+    std::io::Error::last_os_error()
 }
 
 /// The program's session.  A moment after it opened a second one the first

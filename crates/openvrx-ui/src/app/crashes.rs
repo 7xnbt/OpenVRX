@@ -3,8 +3,9 @@
 //! Drivers run inside the runtime, so a mistake in one takes everything down.
 //! Whoever wears the headset then sees nothing and would have to take it off
 //! to press Start.  So the app starts the runtime again, but not forever: not
-//! more than [`MOST_RESTARTS`] times in [`SHORT_TIME`], and not a second time
-//! with a driver that has just done it again.
+//! more than [`MOST_RESTARTS`] times in [`SHORT_TIME`].  That is enough for a
+//! driver that crashes at every start: the runtime leaves it out after the
+//! second time, and the others can be used.
 
 use std::path::PathBuf;
 
@@ -19,8 +20,8 @@ const SHORT_TIME: f64 = 600.0;
 pub(super) struct Crashes {
     /// The folder with the runtime's logs.
     pub logs: PathBuf,
-    /// Those of the last [`SHORT_TIME`]: when, and in which driver.
-    recent: Vec<(f64, Option<String>)>,
+    /// When those of the last [`SHORT_TIME`] were.
+    recent: Vec<f64>,
 }
 
 impl Crashes {
@@ -29,20 +30,18 @@ impl Crashes {
     }
 
     /// Note a crash.  Returns whether the runtime may be started again.
-    pub fn note(&mut self, driver: Option<&str>, now: f64) -> bool {
-        self.recent.retain(|(at, _)| now - at < SHORT_TIME);
-        let same_driver = driver.is_some_and(|driver| self.recent.iter().any(|(_, other)| other.as_deref() == Some(driver)));
-        let again = self.recent.len() < MOST_RESTARTS && !same_driver;
-        self.recent.push((now, driver.map(str::to_owned)));
+    pub fn note(&mut self, now: f64) -> bool {
+        self.recent.retain(|at| now - at < SHORT_TIME);
+        let again = self.recent.len() < MOST_RESTARTS;
+        self.recent.push(now);
         again
     }
 
-    /// What the process wrote down when it crashed.  A program may have started
-    /// the next runtime already, which has put it aside then.
-    pub fn report(&self, process: u32) -> Option<CrashReport> {
-        let file = CrashReport::path_in(&self.logs);
-        let reports = [CrashReport::previous(&file), file].map(|file| CrashReport::read(&file));
-        reports.into_iter().flatten().rfind(|report| report.process == process)
+    /// What the process that was started then wrote down when it crashed.  A
+    /// program may have started the next runtime already, which has put it
+    /// aside then.
+    pub fn report(&self, process: u32, started: Option<u64>) -> Option<CrashReport> {
+        CrashReport::kept_in(&self.logs).into_iter().rfind(|report| report.is_about(process, started))
     }
 
     /// The runtime's log.
@@ -89,20 +88,9 @@ mod tests {
     #[test]
     fn the_runtime_is_started_again_twice_in_a_short_time() {
         let mut crashes = Crashes::new(PathBuf::new());
-        let again: Vec<_> = [0.0, 10.0, 20.0, 599.0].map(|now| crashes.note(None, now)).into();
+        let again: Vec<_> = [0.0, 10.0, 20.0, 599.0].map(|now| crashes.note(now)).into();
         assert_eq!(again, [true, true, false, false]);
-        assert!(crashes.note(None, 1300.0), "long ago");
-    }
-
-    #[test]
-    fn a_driver_that_crashes_again_isnt_tried_a_third_time() {
-        let mut crashes = Crashes::new(PathBuf::new());
-        assert!(crashes.note(Some("driver_a.dll"), 0.0));
-        assert!(crashes.note(Some("driver_b.dll"), 1.0), "another one");
-        let mut crashes = Crashes::new(PathBuf::new());
-        assert!(crashes.note(Some("driver_a.dll"), 0.0));
-        assert!(!crashes.note(Some("driver_a.dll"), 1.0));
-        assert!(crashes.note(Some("driver_a.dll"), 700.0), "it worked for long enough");
+        assert!(crashes.note(1300.0), "long ago");
     }
 
     #[cfg(windows)]
@@ -113,11 +101,12 @@ mod tests {
         let crashes = Crashes::new(logs.clone());
         // What it does when it starts.
         let file = CrashReport::path_in(&logs);
-        std::fs::write(CrashReport::previous(&file), "process 7\ncode 0xc0000005\n").unwrap();
+        std::fs::write(CrashReport::previous(&file), "process 7\nstarted 100\ncode 0xc0000005\n").unwrap();
         std::fs::write(&file, "").unwrap();
         let open = std::fs::File::create(crashes.log()).unwrap();
-        assert_eq!(crashes.report(7).map(|report| report.code), Some(0xC000_0005));
-        assert_eq!(crashes.report(8), None);
+        assert_eq!(crashes.report(7, Some(100)).map(|report| report.code), Some(0xC000_0005));
+        assert_eq!(crashes.report(8, Some(100)), None);
+        assert_eq!(crashes.report(7, Some(200)), None, "a later process with the same number didn't crash");
         assert_eq!(crashes.keep_log(), logs.join("openvrxd.previous.log"));
         assert!(crashes.log().is_file());
         drop(open);
@@ -129,6 +118,7 @@ mod tests {
     fn the_user_learns_which_library_it_was() {
         let report = |place: &str, callers: &[&str]| CrashReport {
             process: 1,
+            started: None,
             code: 0xC000_0005,
             ending: false,
             place: Some(place.into()),

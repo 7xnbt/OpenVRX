@@ -10,7 +10,8 @@ use crate::identify::{self, Unit};
 use crate::ids;
 use crate::panel::{self, Display, Reach, Wish};
 use crate::products::Picture;
-use crate::scan::{Device, DriverDisplay, Source};
+use crate::scan::{Device, DriverDisplay, Problem, Source};
+use crate::words::{self, SYSTEM};
 
 /// What changed since the last time.
 #[derive(Debug, Clone, PartialEq)]
@@ -148,6 +149,7 @@ impl State {
             kind: unit.kind,
             serial: unit.serial(&self.devices).map(str::to_owned),
             driver: self.drivers.choose(&usb, known_driver),
+            blocked: self.blocked(&unit),
             usb,
             panel,
             display,
@@ -156,11 +158,22 @@ impl State {
         }
     }
 
-    /// Whether a headset lacks something that can still arrive: its display or
-    /// the part that its driver can't do without.
+    /// What keeps the driver from a product, and what to do about it. Only goes
+    /// by the devices that the driver can't do without, so far as they are known;
+    /// the others are in the log.
+    fn blocked(&self, unit: &Unit) -> Option<String> {
+        let needed = unit.product.and_then(|product| product.needs);
+        let mut telling = unit.members.iter().enumerate().filter(|&(place, &i)| place == 0 || Some(self.devices[i].id) == needed);
+        telling.find_map(|(_, &i)| words::blocked(&unit.name, &self.devices[i]))
+    }
+
+    /// Whether a headset lacks something that can still arrive: its display,
+    /// the part that its driver can't do without, or the right to use it, which
+    /// Linux gives a moment after the device is there.
     fn is_incomplete(&self, found: &Found) -> bool {
         let lacks = |part: UsbId| !found.unit.members.iter().any(|&i| self.devices[i].id == part);
-        found.panel == PanelState::Missing || found.unit.product.and_then(|product| product.needs).is_some_and(lacks)
+        let lacks_part = found.unit.product.and_then(|product| product.needs).is_some_and(lacks);
+        found.panel == PanelState::Missing || lacks_part || self.blocked(&found.unit).is_some()
     }
 
     /// The state of every product's display.
@@ -186,7 +199,7 @@ impl State {
                     // every display look as if the graphics driver hid it. As soon as Windows
                     // answers again, whatever it says is a change and leads to a look.
                     (self.from_windows, self.from_drivers) = (None, None);
-                    notes.push(format!("Windows can't list the displays: {error}"));
+                    notes.push(format!("{SYSTEM} can't list the displays: {error}"));
                 }
             }
         }
@@ -198,7 +211,7 @@ impl State {
             states[unit] = match found.map(|display| &self.displays[display]) {
                 Some(display) => {
                     match &display.reach {
-                        Reach::Off => notes.push(format!("the display of the {} is connected, but Windows doesn't use it", units[unit].name)),
+                        Reach::Off => notes.push(format!("the display of the {} is connected, but {SYSTEM} doesn't use it", units[unit].name)),
                         Reach::Copy { monitor } => notes.push(format!("the display of the {} only repeats {monitor}", units[unit].name)),
                         _ => {}
                     }
@@ -254,9 +267,13 @@ impl State {
     fn note_problems(&self, found: &[Found], notes: &mut Vec<String>) {
         for Found { unit, .. } in found {
             for device in unit.members.iter().map(|&i| &self.devices[i]) {
-                if let Some(problem) = device.problem {
-                    notes.push(format!("Windows has a problem with {} in the {}: code {problem} in the Device Manager", device.id, unit.name));
-                }
+                let what = format!("{} in the {}", device.id, unit.name);
+                notes.extend(device.problem.as_ref().map(|problem| match problem {
+                    Problem::Code(code) => format!("Windows has a problem with {what}: code {code} in the Device Manager"),
+                    Problem::Closed(node) => format!("this user may not use {what}: {node} is closed to them"),
+                    Problem::NoNode(node) => format!("{what} can't be used: {node} isn't there"),
+                    Problem::NotAllowed => format!("{what} can't be used: the administrator hasn't allowed it"),
+                }));
             }
         }
     }

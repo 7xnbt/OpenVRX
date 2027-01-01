@@ -3,10 +3,10 @@
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use openvrx_compositor::gpu::AdapterChoice;
 use openvrx_ipc::shared::{ImageRef, LayerView, LAYER_PROJECTION};
 use openvrx_sessions::testing::TestOptions;
 
+use super::apis::CARD;
 use crate::host::{play, Setup};
 use crate::world::{Motion, Room, World, HEADSET, LEFT, RIGHT};
 
@@ -30,7 +30,7 @@ const SIZE: [u32; 2] = [108, 120];
 /// uses the graphics card, as the program will.
 #[test]
 fn a_program_of_somebody_else_runs() {
-    let runtime = TestOptions { adapter: AdapterChoice::First, ..Default::default() };
+    let runtime = TestOptions { adapter: CARD, ..Default::default() };
     play(Setup { runtime, ..Default::default() }, |world| {
         let Ok(line) = std::env::var(PROGRAM) else { world.skip(&format!("{PROGRAM} names no program")) };
         let line: Vec<String> = serde_json::from_str(&line).expect("a list of texts");

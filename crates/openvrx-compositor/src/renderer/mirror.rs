@@ -7,6 +7,7 @@
 //! thread of its own puts it into the shared block.
 
 mod framing;
+mod rim;
 mod steady;
 
 use std::collections::VecDeque;
@@ -19,18 +20,16 @@ use openvrx_ipc::shared::{
     MirrorBlock, MirrorRequest, SharedBlock, MIRROR_BOTH, MIRROR_COMBINED, MIRROR_LEFT, MIRROR_MAX_HEIGHT, MIRROR_MAX_WIDTH, MIRROR_RIGHT,
     MIRROR_STEADY, MIRROR_SYMMETRIC,
 };
-use windows::core::Result;
-use windows::Win32::Graphics::Direct3D11::{
-    ID3D11RenderTargetView, ID3D11Texture2D, D3D11_CPU_ACCESS_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_FLAG_DO_NOT_WAIT, D3D11_MAP_READ,
-    D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
-};
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_SAMPLE_DESC};
 
 use self::framing::{scaled, Eye, Pair, Window};
+use self::rim::{Ends, Learner};
 use self::steady::{middle, Held, Steady, Tuning};
+use super::backend::{Result, TargetView, Texture, RGBA8_IMAGE, RGBA8_SRGB};
+use super::paint::back::{Back, Rows};
 use super::paint::joined::Closeness;
+use super::paint::rim::{Finder, Rims};
 use super::paint::targets::Image;
-use super::paint::tools::{missing, target_view};
+use super::paint::tools::{copy_all, target_view};
 use super::paint::{Canvas, Painter};
 use crate::gpu::Gpu;
 
@@ -42,50 +41,47 @@ const MOST_FPS: u32 = 240;
 /// at the most.
 const MOST_LATENCY_MS: u32 = 200;
 const MOST_WAITING: u64 = 12;
+/// How often it is looked where the images end, for one picture of both eyes.
+const RIM_NS: u64 = 45_000_000;
+/// An image may be this much smaller than what the lens shows, and it still is
+/// for what the program leaves out.
+const LEAST_RIM: f32 = 0.7;
 
 /// A texture programs have opened, with what an eye sees.
 #[derive(Clone)]
 pub struct MirrorTarget {
-    texture: ID3D11Texture2D,
-    target: ID3D11RenderTargetView,
+    texture: Texture,
+    target: TargetView,
     size: [u32; 2],
 }
 
 impl MirrorTarget {
-    /// For a texture of `R8G8B8A8`, typeless.  May be called on any thread.
-    pub fn new(gpu: &Gpu, texture: &ID3D11Texture2D, size: [u32; 2]) -> Result<Self> {
-        Ok(Self { texture: texture.clone(), target: target_view(gpu, texture, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, 1)?, size })
+    /// For a texture of the format [`RGBA8_IMAGE`].  May be called on any thread.
+    pub fn new(gpu: &Gpu, texture: &Texture, size: [u32; 2]) -> Result<Self> {
+        Ok(Self { texture: texture.clone(), target: target_view(gpu, texture, RGBA8_SRGB, 1)?, size })
     }
 
     /// Bring it up to date.
     pub fn update(&self, painter: &Painter, image: &Image) -> Result<()> {
-        if self.size == image.size {
-            // SAFETY: plain COM call on the context of this thread, between
-            // two textures of the same size and format.
-            unsafe { painter.gpu().context.CopyResource(&self.texture, &image.texture) };
+        if self.size == image.size && !painter.is_graded() {
+            copy_all(painter.gpu(), &image.texture, &self.texture);
             return Ok(());
         }
-        // The display's resolution was changed since a program opened it.
-        painter.copy(image, [0.0, 0.0, 1.0, 1.0], &self.target, [0.0, 0.0, self.size[0] as f32, self.size[1] as f32])
+        // The display's resolution was changed since a program opened it, or the
+        // headset shows other colours.
+        painter.copy_as_shown(image, [0.0, 0.0, 1.0, 1.0], &self.target, [0.0, 0.0, self.size[0] as f32, self.size[1] as f32])
     }
 }
 
 /// A picture the processor can read by now.
 struct Parcel {
-    /// Keeps the memory alive that `data` points to.
-    _texture: ID3D11Texture2D,
-    data: *const u8,
-    pitch: usize,
+    rows: Rows,
     size: [u32; 2],
     slot: usize,
     shown_ns: u64,
     /// Where to say that it was copied.
     done: Sender<usize>,
 }
-
-// SAFETY: the pointer is to memory that stays mapped until `done` was told,
-// and that only the thread reads that gets this.
-unsafe impl Send for Parcel {}
 
 /// Copies finished pictures into the shared block.
 pub struct Courier {
@@ -106,15 +102,17 @@ impl Courier {
                 // comes soon.
                 block.publish(width, height, parcel.shown_ns, |rgba| {
                     for (y, into) in rgba.chunks_exact_mut(row).enumerate() {
-                        // SAFETY: the mapped picture has `height` rows of
-                        // `pitch` bytes, at least `row` of which are pixels.
-                        let from = unsafe { std::slice::from_raw_parts(parcel.data.add(y * parcel.pitch), row) };
-                        into.copy_from_slice(from);
+                        // SAFETY: the picture has `height` rows of so many
+                        // bytes, and isn't given back before `done` was told.
+                        into.copy_from_slice(unsafe { parcel.rows.row(y, row) });
                     }
                 });
+                let Parcel { rows, done, slot, .. } = parcel;
+                // Let go of it first, so that its memory can be used again.
+                drop(rows);
                 // Nobody waits any more when the viewer has changed its
-                // size; the texture goes with the parcel then.
-                let _ = parcel.done.send(parcel.slot);
+                // size; the memory went with the parcel then.
+                let _ = done.send(slot);
             }
         })?;
         Ok(Self { parcels: Some(parcels), thread: Some(thread) })
@@ -147,7 +145,7 @@ enum Slot {
 struct Ring {
     size: [u32; 2],
     small: Image,
-    slots: [(ID3D11Texture2D, Slot); SLOTS],
+    slots: [(Back, Slot); SLOTS],
     next: usize,
     oldest: usize,
     done: Receiver<usize>,
@@ -156,28 +154,12 @@ struct Ring {
 
 impl Ring {
     fn new(gpu: &Gpu, size: [u32; 2]) -> Result<Self> {
-        let desc = D3D11_TEXTURE2D_DESC {
-            Width: size[0],
-            Height: size[1],
-            MipLevels: 1,
-            ArraySize: 1,
-            Format: DXGI_FORMAT_R8G8B8A8_TYPELESS,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            Usage: D3D11_USAGE_STAGING,
-            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-            ..Default::default()
-        };
-        let staging = || {
-            let mut texture = None;
-            // SAFETY: plain COM call; the result is checked.
-            unsafe { gpu.device.CreateTexture2D(&desc, None, Some(&mut texture))? };
-            texture.ok_or_else(missing)
-        };
+        let back = || Back::new(gpu, size, RGBA8_IMAGE).map(|back| (back, Slot::Free));
         let (sender, done) = channel();
         Ok(Self {
             size,
             small: Image::new(gpu, size)?,
-            slots: [(staging()?, Slot::Free), (staging()?, Slot::Free), (staging()?, Slot::Free)],
+            slots: [back()?, back()?, back()?],
             next: 0,
             oldest: 0,
             done,
@@ -204,19 +186,86 @@ pub struct View {
     /// What the eyes would see without what the viewer doesn't want.
     apart: Option<[Image; 2]>,
     waiting: Waiting,
+    /// Where the images of a display were found to end last.  It outlives the
+    /// rest, so that it needn't be found out again before every picture.
+    learnt: Option<(Arc<DisplayGeometry>, Rims)>,
 }
 
 /// The eyes of a display.
 struct Known {
     of: Arc<DisplayGeometry>,
     eyes: [Eye; 2],
-    pair: Pair,
+    /// Both as one, once that was wanted.
+    joined: Option<Joined>,
 }
 
 impl Known {
     fn new(geometry: &Arc<DisplayGeometry>) -> Self {
-        let eyes = Eye::both(geometry);
-        Self { of: Arc::clone(geometry), pair: Pair::new(&eyes), eyes }
+        Self { of: Arc::clone(geometry), eyes: Eye::both(geometry), joined: None }
+    }
+
+    /// Go on with a display whose eyes have only moved: what was learnt about
+    /// their images stays.  Returns whether it is one.
+    fn follow(&mut self, geometry: &Arc<DisplayGeometry>) -> bool {
+        if Arc::ptr_eq(&self.of, geometry) {
+            return true;
+        }
+        if !self.of.is_same_but_for_places(geometry) {
+            return false;
+        }
+        self.of = Arc::clone(geometry);
+        self.eyes = [0, 1].map(|eye| self.eyes[eye].moved(geometry, eye));
+        if let Some(joined) = &mut self.joined {
+            joined.pair = joined.pair.moved(geometry);
+        }
+        true
+    }
+}
+
+/// Both eyes as one, whose images end where they were found to.
+struct Joined {
+    pair: Pair,
+    ends: Ends,
+    learner: Learner,
+    /// Asked with how the head was turned for the images, and when that was.
+    finder: Finder<(Quat, u64)>,
+    due_ns: u64,
+}
+
+impl Joined {
+    /// `learnt`: where images of this `size` were found to end before.
+    fn new(gpu: &Gpu, eyes: &[Eye; 2], learnt: Option<&Rims>, size: [u32; 2]) -> Result<Self> {
+        let (ends, pair) = match learnt {
+            Some(ends) => (*ends, Pair::new([0, 1].map(|eye| eyes[eye].ending(&ends[eye], size)))),
+            None => ([eyes[0].rim(), eyes[1].rim()], Pair::new(eyes.clone())),
+        };
+        Ok(Self { pair, ends: Ends::new(ends), learner: Learner::default(), finder: Finder::new(gpu)?, due_ns: 0 })
+    }
+
+    /// Take in what was found, and go on to the picture of `now_ns`.  `size` is
+    /// that of the images.  Returns where they end, if that is news.
+    fn go_on(&mut self, gpu: &Gpu, eyes: &[Eye; 2], size: [u32; 2], now_ns: u64) -> Option<Rims> {
+        let mut news = None;
+        if let Some(((head, at_ns), found)) = self.finder.answer(gpu) {
+            // A lens that shows the corners as well is no more than a guess.
+            let least: Rims = [0, 1].map(|eye| eyes[eye].rim().map(|rim: f32| rim.min(0.5) * LEAST_RIM));
+            if let Some(ends) = self.learner.see(&found, &least, &self.ends.goal, head, at_ns) {
+                news = self.ends.learn(ends).then_some(ends);
+            }
+        }
+        if self.ends.go_on(now_ns) {
+            self.pair = Pair::new([0, 1].map(|eye| eyes[eye].ending(&self.ends.now[eye], size)));
+        }
+        news
+    }
+
+    /// Have the card look where these images end, if it is time to.
+    fn look(&mut self, painter: &Painter, images: [&Image; 2], head: Quat, at_ns: u64) -> Result<()> {
+        if self.finder.is_busy() || at_ns < self.due_ns {
+            return Ok(());
+        }
+        self.due_ns = at_ns + RIM_NS;
+        painter.find_rims(&mut self.finder, images, self.pair.eyes.middles, (head, at_ns))
     }
 }
 
@@ -251,13 +300,18 @@ impl View {
     /// while all pictures are still on their way: it would be thrown away.
     pub fn wanted(&mut self, block: &MirrorBlock, now_ns: u64, refresh_ns: u64) -> Option<MirrorRequest> {
         let Some(request) = block.wanted(now_ns) else {
-            // Nobody looks: nothing of it stays.
-            *self = Self::default();
+            self.start_over();
             return None;
         };
         let room = self.ring.as_ref().is_none_or(Ring::has_room);
         // Half a refresh early is closer than half a refresh late.
         (room && now_ns + refresh_ns / 2 >= self.due_ns).then_some(request)
+    }
+
+    /// Nobody looks, or what was drawn last never got to the card: nothing of it
+    /// stays but a few numbers.
+    pub fn start_over(&mut self) {
+        *self = Self { learnt: self.learnt.take(), ..Self::default() };
     }
 
     /// Images for what the headset shows in another way than the VR View, as
@@ -276,30 +330,50 @@ impl View {
     /// turned for the canvas' images.  `apart`: the ones of [`Self::apart`] are
     /// to be shown instead.
     pub fn draw(&mut self, painter: &Painter, canvas: &Canvas, request: MirrorRequest, head: Quat, apart: bool, now_ns: u64) -> Result<()> {
-        if self.eyes.as_ref().is_none_or(|known| !Arc::ptr_eq(&known.of, &canvas.geometry)) {
+        if !self.eyes.as_mut().is_some_and(|known| known.follow(&canvas.geometry)) {
             self.eyes = Some(Known::new(&canvas.geometry));
             self.steady.forget();
         }
-        let Some(Known { eyes, pair, .. }) = &self.eyes else { return Ok(()) };
-        let joined = request.view == MIRROR_BOTH && request.flags & MIRROR_COMBINED != 0;
-        if !joined {
-            self.closeness = None;
+        let Some(Known { eyes, joined, .. }) = &mut self.eyes else { return Ok(()) };
+        if request.view == MIRROR_BOTH && request.flags & MIRROR_COMBINED != 0 {
+            let size = canvas.eye(0).size;
+            let both = match &mut *joined {
+                Some(both) => both,
+                empty => {
+                    let of_this = |of: &Arc<DisplayGeometry>| of.is_same_but_for_places(&canvas.geometry);
+                    let learnt = self.learnt.as_ref().filter(|(of, _)| of_this(of)).map(|(_, ends)| ends);
+                    empty.insert(Joined::new(painter.gpu(), eyes, learnt, size)?)
+                }
+            };
+            if let Some(ends) = both.go_on(painter.gpu(), eyes, size, now_ns) {
+                self.learnt = Some((Arc::clone(&canvas.geometry), ends));
+            }
+        } else {
+            (*joined, self.closeness) = (None, None);
         }
         let seen: &[usize] = match request.view {
             MIRROR_LEFT => &[0],
             MIRROR_RIGHT => &[1],
             _ => &[0, 1],
         };
+        let one = joined.is_some();
         // How many pictures there are beside each other.
-        let parts = if joined { 1 } else { seen.len() };
+        let parts = if one { 1 } else { seen.len() };
         let shape = request.width.max(1) as f32 / parts as f32 / request.height.max(1) as f32;
-        let mut windows: Vec<Window> =
-            if joined { vec![pair.window(eyes, &request, shape)] } else { seen.iter().map(|eye| eyes[*eye].window(&request, shape)).collect() };
+        let mut windows: Vec<Window> = match joined {
+            Some(both) => vec![both.pair.window(&request, shape)],
+            None => seen.iter().map(|eye| eyes[*eye].window(&request, shape)).collect(),
+        };
         same_scale(&mut windows);
         let image = canvas.eye(seen[0]).size;
         let edges = windows[0].edges;
         let pixels = edges.width() / eyes[seen[0]].fov.width() * image[0] as f32;
         let size = supplied(&request, parts, edges.width() / edges.height(), pixels);
+        // While the window eases, every picture would have another size, and what
+        // is on its way for the last one would be lost.
+        let easing = joined.as_ref().is_some_and(|both| both.ends.now != both.ends.goal);
+        let of_last = self.ring.as_ref().map(|ring| ring.size).filter(|last| easing && same_shape(*last, size));
+        let size = of_last.unwrap_or(size);
         if self.ring.as_ref().is_none_or(|r| r.size != size) {
             // Pictures that are still on their way are for the old size.
             self.ring = None;
@@ -339,8 +413,8 @@ impl View {
         };
         let held = if steadied {
             let fits = |turn: Quat, scale: f32| {
-                if joined {
-                    return pair.holds(eyes, turn * windows[0].plane, scaled(windows[0].edges, scale));
+                if let Some(both) = &joined {
+                    return both.pair.holds(turn * windows[0].plane, scaled(windows[0].edges, scale));
                 }
                 let mut eyes = seen.iter().map(|eye| &eyes[*eye]).zip(&windows);
                 eyes.all(|(eye, window)| eye.holds(eye.cant.inverse() * turn * window.plane, scaled(window.edges, scale)))
@@ -351,27 +425,26 @@ impl View {
             Held { turn: Quat::IDENTITY, scale: 1.0 }
         };
         let target = &ring.small.target;
-        if joined {
+        if let Some(both) = joined {
             let closeness = match &mut self.closeness {
                 Some(closeness) => closeness,
                 empty => empty.insert(Closeness::new(painter.gpu())?),
             };
             let (images, window) = ([source.images[0], source.images[1]], &windows[0]);
             let turn = eyes[0].cant.inverse() * held.turn * window.plane;
-            painter.joined(images, &pair.eyes, closeness, source.at_ns, turn, scaled(window.edges, held.scale), target, into(0))?;
+            painter.joined(images, &both.pair.eyes, closeness, source.at_ns, turn, scaled(window.edges, held.scale), target, into(0))?;
+            both.look(painter, images, source.head, source.at_ns)?;
         }
-        for (n, (eye, window)) in seen.iter().map(|eye| &eyes[*eye]).zip(&windows).enumerate().filter(|_| !joined) {
+        for (n, (eye, window)) in seen.iter().map(|eye| &eyes[*eye]).zip(&windows).enumerate().filter(|_| !one) {
             if !steadied && request.flags & MIRROR_SYMMETRIC == 0 {
-                painter.copy(source.images[n], eye.part(window.edges), target, into(n))?;
+                painter.copy_as_shown(source.images[n], eye.part(window.edges), target, into(n))?;
             } else {
                 let turn = eye.cant.inverse() * held.turn * window.plane;
                 painter.turned(source.images[n], eye.fov, turn, scaled(window.edges, held.scale), target, into(n))?;
             }
         }
         let slot = &mut ring.slots[ring.next];
-        // SAFETY: plain COM call on the context of this thread, between two
-        // textures of the same size and format.
-        unsafe { painter.gpu().context.CopyResource(&slot.0, &ring.small.texture) };
+        slot.0.ask(painter.gpu(), &ring.small.texture)?;
         slot.1 = Slot::Drawn { shown_ns: now_ns };
         ring.next = (ring.next + 1) % SLOTS;
         Ok(())
@@ -381,31 +454,15 @@ impl View {
     pub fn collect(&mut self, gpu: &Gpu, courier: &Courier) -> bool {
         let Some(ring) = &mut self.ring else { return false };
         while let Ok(slot) = ring.done.try_recv() {
-            // SAFETY: plain COM call on the context of this thread; the
-            // courier doesn't read it any more.
-            unsafe { gpu.context.Unmap(&ring.slots[slot].0, 0) };
+            // The courier doesn't read it any more.
+            ring.slots[slot].0.done(gpu);
             ring.slots[slot].1 = Slot::Free;
         }
         while let Slot::Drawn { shown_ns } = ring.slots[ring.oldest].1 {
-            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            let (texture, state) = &mut ring.slots[ring.oldest];
-            // SAFETY: plain COM call on the context of this thread.  It
-            // fails while the picture isn't there yet, and on a lost device,
-            // which the loop finds out by itself.
-            let there = unsafe { gpu.context.Map(&*texture, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32, Some(&mut mapped)) };
-            if there.is_err() {
-                break;
-            }
+            let (back, state) = &mut ring.slots[ring.oldest];
+            let Some(rows) = back.rows(gpu) else { break };
             *state = Slot::Read;
-            let parcel = Parcel {
-                _texture: texture.clone(),
-                data: mapped.pData.cast::<u8>(),
-                pitch: mapped.RowPitch as usize,
-                size: ring.size,
-                slot: ring.oldest,
-                shown_ns,
-                done: ring.sender.clone(),
-            };
+            let parcel = Parcel { rows, size: ring.size, slot: ring.oldest, shown_ns, done: ring.sender.clone() };
             if let Some(parcels) = &courier.parcels {
                 // The courier only stops after the frame loop has.
                 let _ = parcels.send(parcel);
@@ -417,11 +474,16 @@ impl View {
 }
 
 impl Waiting {
-    /// Copy what the eyes see now, in this size.
+    /// Copy what the eyes see now, in this size.  The user's colours come when it
+    /// is shown.
     fn keep(&mut self, painter: &Painter, of: (u32, [u32; 2]), images: &[&Image], head: Quat, at_ns: u64) -> Result<()> {
-        if self.of != of {
-            *self = Self { of, ..Self::default() };
+        if self.of.0 != of.0 {
+            *self = Self::default();
         }
+        // Those that wait are shown in any size, or the view would stand still
+        // whenever the window changes a little.
+        self.of = of;
+        self.spare.retain(|image| image.size == of.1);
         let mut copies = Vec::with_capacity(images.len());
         for image in images {
             let copy = match self.spare.pop() {
@@ -429,9 +491,7 @@ impl Waiting {
                 None => Image::new(painter.gpu(), of.1)?,
             };
             if copy.size == image.size {
-                // SAFETY: plain COM call on the context of this thread, between
-                // two textures of the same size and format.
-                unsafe { painter.gpu().context.CopyResource(&copy.texture, &image.texture) };
+                copy_all(painter.gpu(), &image.texture, &copy.texture);
             } else {
                 painter.copy(image, [0.0, 0.0, 1.0, 1.0], &copy.target, copy.area())?;
             }
@@ -461,6 +521,12 @@ fn same_scale(windows: &mut [Window]) {
     for window in windows {
         window.edges = scaled(window.edges, least / window.edges.height().max(1e-6));
     }
+}
+
+/// Whether two pictures have the same width by height, but for whole pixels.
+fn same_shape(a: [u32; 2], b: [u32; 2]) -> bool {
+    let across = |a: [u32; 2], b: [u32; 2]| u64::from(a[0]) * u64::from(b[1]);
+    across(a, b).abs_diff(across(b, a)) <= [a, b].iter().flatten().map(|side| u64::from(*side)).sum::<u64>()
 }
 
 /// The size of the picture for a viewer who sees `eyes` side by side, each of

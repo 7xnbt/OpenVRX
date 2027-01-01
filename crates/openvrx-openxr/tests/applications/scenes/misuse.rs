@@ -4,16 +4,19 @@
 //! The validation layer would stop these programs before the library sees
 //! what they do, so it isn't there; only the last scene has it.
 
-use std::ffi::{c_char, CString};
+use std::ffi::{c_char, c_void, CString};
 use std::ptr::{null, null_mut};
 
 use openvrx_openxr::sys::*;
+#[cfg(windows)]
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 
 use crate::app::{layer, App, Canvas, Wants, NEW};
 use crate::call;
 use crate::host::{play, Setup};
-use crate::painter::{d3d11, Drawing};
+#[cfg(windows)]
+use crate::painter::d3d11;
+use crate::painter::Drawing;
 use crate::xr::ok;
 
 fn careless() -> Setup {
@@ -30,7 +33,7 @@ fn name_of(call: impl FnOnce(*mut c_char) -> XrResult) -> String {
 #[test]
 fn an_instance_refuses_what_makes_no_sense() {
     play(careless(), |_| {
-        let mut app = App::without_system(&Wants::default(), Drawing::Direct3D11);
+        let mut app = App::without_system(&Wants::default(), Drawing::USUAL);
         let (xr, instance) = (app.xr, app.instance);
 
         // Names of numbers, also of those that don't exist.
@@ -64,7 +67,7 @@ fn an_instance_refuses_what_makes_no_sense() {
             };
             assert_eq!(modes(&mut count), XrResult::ERROR_SYSTEM_INVALID);
         }
-        app.find_system(Drawing::Direct3D11);
+        app.find_system(Drawing::USUAL);
         let (system, mono) = (app.system, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_MONO);
         let mut count = 0;
         assert_eq!(
@@ -112,30 +115,40 @@ fn an_instance_refuses_what_makes_no_sense() {
 fn a_session_needs_everything_it_was_promised() {
     play(careless(), |_| {
         // Nobody asked what the graphics device has to be like.
-        let mut app = App::without_system(&Wants::default(), Drawing::Direct3D11);
+        let mut app = App::without_system(&Wants::default(), Drawing::USUAL);
         let info = XrSystemGetInfo { form_factor: XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY, ..Default::default() };
         ok(call!(app.xr.xrGetSystem(app.instance, &info, &mut app.system)));
-        let device = d3d11::device_of(D3D_DRIVER_TYPE_WARP).expect("Windows' own renderer");
-        let create = |app: &App, system_id, next: *const XrGraphicsBindingD3D11KHR| {
-            let info = XrSessionCreateInfo { next: next.cast_mut().cast(), system_id, ..Default::default() };
+        let create = |app: &App, system_id, next: *const c_void| {
+            let info = XrSessionCreateInfo { next: next.cast_mut(), system_id, ..Default::default() };
             let mut session = XrSession::NULL;
             (call!(app.xr.xrCreateSession(app.instance, &info, &mut session)), session)
         };
-        let binding = XrGraphicsBindingD3D11KHR { device: windows::core::Interface::as_raw(&device), ..Default::default() };
-        assert_eq!(create(&app, app.system, &binding).0, XrResult::ERROR_GRAPHICS_REQUIREMENTS_CALL_MISSING);
-        app.find_system(Drawing::Direct3D11);
+        #[cfg(windows)]
+        let device = d3d11::device_of(D3D_DRIVER_TYPE_WARP).expect("Windows' own renderer");
+        #[cfg(windows)]
+        let early = XrGraphicsBindingD3D11KHR { device: windows::core::Interface::as_raw(&device), ..Default::default() };
+        // Nobody looks at these before the question was asked.
+        #[cfg(not(windows))]
+        let early = XrGraphicsBindingVulkanKHR { instance: null_mut::<c_void>().wrapping_add(16), ..Default::default() };
+        assert_eq!(create(&app, app.system, (&raw const early).cast()).0, XrResult::ERROR_GRAPHICS_REQUIREMENTS_CALL_MISSING);
+        app.find_system(Drawing::USUAL);
+        let binding = app.painter().binding();
 
         // No device, no device behind the pointer, no such headset.
         assert_eq!(create(&app, app.system, null()).0, XrResult::ERROR_GRAPHICS_DEVICE_INVALID);
+        #[cfg(windows)]
         let nothing = XrGraphicsBindingD3D11KHR::default();
-        assert_eq!(create(&app, app.system, &nothing).0, XrResult::ERROR_GRAPHICS_DEVICE_INVALID);
-        assert_eq!(create(&app, 99, &binding).0, XrResult::ERROR_SYSTEM_INVALID);
+        #[cfg(not(windows))]
+        let nothing = XrGraphicsBindingVulkanKHR::default();
+        assert_eq!(create(&app, app.system, (&raw const nothing).cast()).0, XrResult::ERROR_GRAPHICS_DEVICE_INVALID);
+        assert_eq!(create(&app, 99, binding).0, XrResult::ERROR_SYSTEM_INVALID);
         // The test's headset hangs on Windows' own renderer, so a graphics
-        // card is always the wrong one.
+        // card is always the wrong one.  Linux has only one renderer here.
+        #[cfg(windows)]
         match d3d11::device_of(D3D_DRIVER_TYPE_HARDWARE) {
             Some(device) => {
                 let binding = XrGraphicsBindingD3D11KHR { device: windows::core::Interface::as_raw(&device), ..Default::default() };
-                assert_eq!(create(&app, app.system, &binding).0, XrResult::ERROR_GRAPHICS_DEVICE_INVALID, "another card");
+                assert_eq!(create(&app, app.system, (&raw const binding).cast()).0, XrResult::ERROR_GRAPHICS_DEVICE_INVALID, "another card");
             }
             None => eprintln!("there is no graphics card to be the wrong one"),
         }
@@ -144,7 +157,7 @@ fn a_session_needs_everything_it_was_promised() {
 
         app.open_session();
         let binding = app.painter().binding();
-        assert_eq!(create(&app, app.system, binding.cast()), (XrResult::ERROR_LIMIT_REACHED, XrSession::NULL), "a second one");
+        assert_eq!(create(&app, app.system, binding), (XrResult::ERROR_LIMIT_REACHED, XrSession::NULL), "a second one");
 
         // It hasn't begun.
         let (xr, session) = (app.xr, app.session);
@@ -191,7 +204,7 @@ fn a_session_needs_everything_it_was_promised() {
 #[test]
 fn handles_that_are_nothing_are_harmless() {
     play(careless(), |_| {
-        let mut app = App::focused(&Wants::default(), Drawing::Direct3D11);
+        let mut app = App::focused(&Wants::default(), Drawing::USUAL);
         app.poll();
         let (xr, session) = (app.xr, app.session);
         let space = app.space(XR_REFERENCE_SPACE_TYPE_STAGE);
@@ -249,7 +262,7 @@ fn handles_that_are_nothing_are_harmless() {
 #[test]
 fn images_have_to_be_taken_in_order() {
     play(careless(), |_| {
-        let mut app = App::focused(&Wants::default(), Drawing::Direct3D11);
+        let mut app = App::focused(&Wants::default(), Drawing::USUAL);
         app.poll();
         let canvas = app.canvas([8, 8, 1]);
         let (xr, swapchain) = (app.xr, canvas.swapchain);
@@ -297,7 +310,7 @@ fn images_have_to_be_taken_in_order() {
 #[test]
 fn a_frame_with_wrong_layers_is_refused_as_a_whole() {
     play(careless(), |world| {
-        let mut app = App::focused(&Wants::default(), Drawing::Direct3D11);
+        let mut app = App::focused(&Wants::default(), Drawing::USUAL);
         app.poll();
         let canvas = app.canvas([8, 8, 2]);
         let untouched = app.canvas([8, 8, 1]);
@@ -360,7 +373,7 @@ fn a_frame_with_wrong_layers_is_refused_as_a_whole() {
 #[test]
 fn actions_follow_the_rules() {
     play(careless(), |_| {
-        let app = App::start(&Wants::default(), Drawing::Direct3D11);
+        let app = App::start(&Wants::default(), Drawing::USUAL);
         let (xr, session) = (app.xr, app.session);
         let [left, right] = app.hands();
         let boolean = XR_ACTION_TYPE_BOOLEAN_INPUT;
@@ -439,15 +452,15 @@ fn actions_follow_the_rules() {
 #[test]
 fn versions_matter() {
     play(careless(), |_| {
-        let old = App::without_system(&Wants::default(), Drawing::Direct3D11);
+        let old = App::without_system(&Wants::default(), Drawing::USUAL);
         assert!(old.xr.xrLocateSpaces.is_none());
         old.leave();
-        let new = App::without_system(&NEW, Drawing::Direct3D11);
+        let new = App::without_system(&NEW, Drawing::USUAL);
         assert!(new.xr.xrLocateSpaces.is_some() && new.xr.xrLocateSpacesKHR.is_none());
         new.leave();
         for version in [make_version(0, 9, 0), make_version(2, 0, 0)] {
             let wants = Wants { version, ..Wants::default() };
-            let result = crate::app::create_instance(crate::xr::load(), &wants, Drawing::Direct3D11);
+            let result = crate::app::create_instance(crate::xr::load(), &wants, Drawing::USUAL);
             assert_eq!(result, Err(XrResult::ERROR_API_VERSION_UNSUPPORTED));
         }
     });
@@ -457,7 +470,7 @@ fn versions_matter() {
 #[test]
 fn the_validation_layer_finds_mistakes() {
     play(Setup { complaints: true, ..Default::default() }, |_| {
-        let app = App::without_session(&Wants::default(), Drawing::Direct3D11);
+        let app = App::without_session(&Wants::default(), Drawing::USUAL);
         let wrong = XrSystemGetInfo { ty: XrStructureType::FRAME_END_INFO, form_factor: 1, ..Default::default() };
         let mut system = 0;
         let result = call!(app.xr.xrGetSystem(app.instance, &wrong, &mut system));

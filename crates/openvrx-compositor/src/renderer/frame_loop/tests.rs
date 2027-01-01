@@ -15,6 +15,7 @@ use super::*;
 use crate::api::{OverlayLayer, OverlaySetup};
 use crate::gpu::{AdapterChoice, Gpu};
 use crate::ledger::tests::setup;
+use crate::renderer::backend::hand_over;
 use crate::renderer::command::{Change, Opened};
 use crate::renderer::images::Chain;
 use crate::renderer::output::{Feedback, Output, Refused};
@@ -43,8 +44,7 @@ impl Output for Sink {
     }
 
     fn present(&mut self, _: &Moment) -> Result<Shown, Refused> {
-        // SAFETY: plain COM call on the context of this thread.
-        unsafe { self.0.context.Flush() };
+        hand_over(&self.0).expect("the card has it");
         Ok(Shown::Yes)
     }
 

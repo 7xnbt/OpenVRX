@@ -19,11 +19,9 @@ use openvrx_config::{CameraConfig, CameraEyes, CameraView};
 use openvrx_core::camera::{CameraFeed, CameraFrame, CameraInfo, FrameLayout, Watching};
 use openvrx_core::pose::Pose;
 use openvrx_ipc::shared::{Placement, RoomOrigins};
-use windows::core::Result;
-use windows::Win32::Graphics::Direct3D11::{ID3D11Texture2D, D3D11_BIND_SHADER_RESOURCE, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT};
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_SAMPLE_DESC};
 
-use super::paint::tools::{missing, slice_view};
+use super::backend::{Result, Texture, RGBA8_SRGB};
+use super::paint::tools::{fill, fillable, slice_view, Level};
 use super::picture::{CameraPicture, CameraPlace, CameraTone, Sampled};
 use crate::gpu::Gpu;
 
@@ -36,7 +34,7 @@ const MIDDLE: f32 = 0.18;
 
 /// The camera's picture on the graphics card.
 struct Uploaded {
-    texture: ID3D11Texture2D,
+    texture: Texture,
     image: Sampled,
     /// The picture it holds.
     frame: Arc<CameraFrame>,
@@ -126,9 +124,7 @@ impl CameraLayer {
             Some(Uploaded { texture, image, .. }) => (texture, image),
             None => made(gpu, frame.size)?,
         };
-        // SAFETY: the texture is as large as the picture, whose rows are
-        // `4 * width` bytes; the frame loop owns the immediate context.
-        unsafe { gpu.context.UpdateSubresource(&texture, 0, None, frame.rgba.as_ptr().cast(), frame.size[0] * 4, 0) };
+        fill(gpu, &texture, Level { size: frame.size, pixels: &frame.rgba })?;
         self.distance.learn(frame.distance);
         let tracked = frame.heads.is_none_or(|heads| heads.iter().all(|head| head.result.is_valid()));
         self.uploaded = Some(Uploaded { texture, image, frame, heads: None, tracked });
@@ -213,24 +209,9 @@ impl CameraLayer {
 }
 
 /// A texture of one level for pictures of this size.
-fn made(gpu: &Gpu, size: [u32; 2]) -> Result<(ID3D11Texture2D, Sampled)> {
-    let desc = D3D11_TEXTURE2D_DESC {
-        Width: size[0],
-        Height: size[1],
-        MipLevels: 1,
-        ArraySize: 1,
-        Format: DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-        Usage: D3D11_USAGE_DEFAULT,
-        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
-        CPUAccessFlags: 0,
-        MiscFlags: 0,
-    };
-    let mut texture = None;
-    // SAFETY: the description is complete; the result is checked.
-    unsafe { gpu.device.CreateTexture2D(&desc, None, Some(&mut texture))? };
-    let texture = texture.ok_or_else(missing)?;
-    let view = slice_view(gpu, &texture, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, 0, 1)?;
+fn made(gpu: &Gpu, size: [u32; 2]) -> Result<(Texture, Sampled)> {
+    let texture = fillable(gpu, RGBA8_SRGB, size)?;
+    let view = slice_view(gpu, &texture, RGBA8_SRGB, 0, 1)?;
     Ok((texture, Sampled { view, size, mips: 1, encoded: false }))
 }
 

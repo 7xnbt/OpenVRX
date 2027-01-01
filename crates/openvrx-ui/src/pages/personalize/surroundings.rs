@@ -87,7 +87,7 @@ pub fn reset_scene(prefs: &mut Prefs) {
 
 pub fn show_scene(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     let env = &mut ctx.prefs.environment;
-    widgets::setting_row(ui, "Show surroundings", "Off: devices on a plain backdrop", |ui| widgets::toggle(ui, &mut env.enabled));
+    widgets::setting_row(ui, "Show surroundings", "", |ui| widgets::toggle(ui, &mut env.enabled));
     widgets::setting_row(ui, "Brightness", "", |ui| {
         ui.add(widgets::slider(&mut env.brightness, EnvironmentPrefs::BRIGHTNESS).percent());
     });
@@ -96,7 +96,7 @@ pub fn show_scene(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     }
     ui.label(RichText::new("Background").font(font::regular(14.0)).color(palette().text_strong));
     ui.label(
-        RichText::new("A place all around you, a picture of yours, or plain colors.").font(font::regular(12.5)).color(palette().text_dim),
+        RichText::new("A place all around you, or plain colors").font(font::regular(12.5)).color(palette().text_dim),
     );
     if let Some(name) = backgrounds::tiles(ui, env.panorama.is_none().then_some(env.background.as_str())) {
         (env.panorama, env.background) = (None, name);
@@ -107,7 +107,7 @@ pub fn show_scene(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
         }
     }
     let p = palette();
-    ui.label(RichText::new("Pictures twice as wide as high fit without distortion.").font(font::regular(12.5)).color(p.text_dim));
+    ui.label(RichText::new("Your own picture fits best when it is twice as wide as high").font(font::regular(12.5)).color(p.text_dim));
     editors::pick_button(ui, ctx, "Choose a picture of yours…", icons::PANORAMA, Pick::Panorama);
     if ctx.prefs.environment.picture().is_some() {
         let in_headset = ctx.prefs.headset_environment.follow && dome::lacks_floor(ctx.model);
@@ -145,14 +145,14 @@ pub fn reset_floor(prefs: &mut Prefs) {
 
 pub fn show_floor(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     let env = &mut ctx.prefs.environment;
-    widgets::setting_row(ui, "Grid", "Lines on the floor", |ui| widgets::toggle(ui, &mut env.grid));
+    widgets::setting_row(ui, "Grid", "", |ui| widgets::toggle(ui, &mut env.grid));
     if env.grid && env.enabled {
-        widgets::setting_row(ui, "Between two lines", "", |ui| {
+        widgets::setting_row(ui, "Grid spacing", "", |ui| {
             ui.add(widgets::slider(&mut env.grid_spacing, EnvironmentPrefs::GRID_SPACING).suffix(" m").step_by(0.25).decimals(2));
         });
         let stock = SceneColors::of(&EnvironmentPrefs { grid_color: None, ..env.clone() }, &ctx.prefs.look.swatches);
         editors::optional_color(ui, "Grid color", "", &mut env.grid_color, Rgb::from_linear(stock.grid));
     }
-    widgets::setting_row(ui, "Play area", "The outline of your room setup", |ui| widgets::toggle(ui, &mut env.play_area));
-    widgets::setting_row(ui, "Devices", "Your hardware where it is tracked, with SteamVR's models", |ui| widgets::toggle(ui, &mut env.show_devices));
+    widgets::setting_row(ui, "Play area", "", |ui| widgets::toggle(ui, &mut env.play_area));
+    widgets::setting_row(ui, "Devices", "", |ui| widgets::toggle(ui, &mut env.show_devices));
 }

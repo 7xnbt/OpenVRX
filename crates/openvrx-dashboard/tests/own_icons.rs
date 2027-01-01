@@ -1,7 +1,6 @@
 //! Pictures of the user's in place of the dashboard's icons, drawn with
 //! Windows' software renderer.  A file of its own, because the look belongs
 //! to the whole process.
-#![cfg(windows)]
 
 use std::path::Path;
 use std::time::{Duration, Instant};

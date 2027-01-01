@@ -8,28 +8,29 @@
 //! Everything here happens on the thread the program calls from, with its
 //! own device: OpenVR asks programs to call where they could draw.
 
-use std::ffi::c_void;
-use std::os::windows::io::OwnedHandle;
+#[cfg(target_os = "linux")]
+#[path = "textures/linux.rs"]
+mod platform;
+#[cfg(windows)]
+#[path = "textures/windows.rs"]
+mod platform;
+
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ash::vk::{self, Handle as _};
-use openvrx_client::graphics::d3d11::Direct3D11;
-use openvrx_client::graphics::d3d12::Direct3D12;
-use openvrx_client::graphics::opengl::{self, OpenGl};
 use openvrx_client::graphics::vulkan::{Vulkan, VulkanHandles, VulkanImage};
 use openvrx_client::graphics::{GraphicsDevice, OpenSwapchain, Source, SourceInfo};
+use openvrx_client::handles::Fence;
 use openvrx_client::{ClientError, Session, Swapchain};
 use openvrx_core::display::PixelRect;
 use openvrx_ipc::formats::{self, Format};
 use openvrx_ipc::session::{AppErrorCode, SwapchainRequest, FRAME_IMAGES};
 use openvrx_ipc::shared::{ImageRef, LAYER_FLIPPED, LAYER_GAMMA};
-use windows::core::{IUnknown, Interface};
-use windows::Win32::Graphics::Direct3D11::{ID3D11Texture2D, D3D11_TEXTURE2D_DESC};
-use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 
+use self::platform::{open, recognize, Graphics, Native, Owner};
 use crate::program::{lock, Program};
-use crate::types::{color_space, texture_kind, Direct3D12Texture, Texture, TextureBounds, VulkanTexture, VulkanTextureArray};
+use crate::types::{color_space, Texture, TextureBounds, VulkanTexture, VulkanTextureArray};
 
 /// `EVRSubmitFlags`: what `Submit` can be told about a texture.
 pub mod flags {
@@ -65,6 +66,10 @@ pub enum Problem {
     /// The compositor has no textures of its format.
     #[error("textures of format {0} (DXGI) can't be shown")]
     Format(u32),
+    /// The same for one that has no number of Direct3D.
+    #[cfg(target_os = "linux")]
+    #[error("images of format {0} (VkFormat) can't be shown")]
+    VulkanFormat(i32),
     /// It can't be passed on.
     #[error("the texture can't be passed on: {0}")]
     NotShared(String),
@@ -86,26 +91,6 @@ impl Problem {
     }
 }
 
-/// A device is the same one as before when this is the same.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Owner {
-    /// `ID3D11Device`.
-    Direct3D11(*mut c_void),
-    /// `ID3D12CommandQueue`.
-    Direct3D12(*mut c_void),
-    /// `VkDevice` and `VkQueue`.
-    Vulkan(*mut c_void, *mut c_void),
-    /// The current context, whichever that is.
-    OpenGl,
-}
-
-enum Graphics {
-    Direct3D11(Direct3D11),
-    Direct3D12(Direct3D12),
-    Vulkan(Vulkan),
-    OpenGl(OpenGl),
-}
-
 /// A graphics device of the program.
 pub struct Device {
     owner: Owner,
@@ -120,25 +105,17 @@ unsafe impl Sync for Device {}
 impl Device {
     /// What can be done with it.
     pub fn graphics(&self) -> &dyn GraphicsDevice {
-        match &self.graphics {
-            Graphics::Direct3D11(device) => device,
-            Graphics::Direct3D12(device) => device,
-            Graphics::Vulkan(device) => device,
-            Graphics::OpenGl(device) => device,
-        }
+        self.graphics.device()
     }
 
     /// It is one of Direct3D 11.
+    #[cfg(windows)]
     pub fn is_direct3d11(&self) -> bool {
         matches!(self.graphics, Graphics::Direct3D11(_))
     }
 
     fn is(&self, owner: Owner) -> bool {
-        self.owner == owner
-            && match &self.graphics {
-                Graphics::OpenGl(device) => device.is_current(),
-                _ => true,
-            }
+        self.owner == owner && self.graphics.is_current()
     }
 
     /// The program may have destroyed it without telling, and using its
@@ -146,13 +123,6 @@ impl Device {
     fn may_be_gone(&self) -> bool {
         matches!(self.graphics, Graphics::Vulkan(_))
     }
-}
-
-/// What [`Source::texture`] is for each graphics interface.
-enum Native {
-    Direct3D11(ID3D11Texture2D),
-    Vulkan(VulkanImage),
-    Other(*mut c_void),
 }
 
 /// A texture of the program, after a first look.
@@ -178,12 +148,7 @@ impl Given {
     }
 
     fn source(&self) -> Source {
-        let texture = match &self.native {
-            Native::Direct3D11(texture) => texture.as_raw(),
-            Native::Vulkan(image) => (image as *const VulkanImage).cast_mut().cast(),
-            Native::Other(texture) => *texture,
-        };
-        Source { texture, slice: self.slice }
+        Source { texture: self.native.address(), slice: self.slice }
     }
 }
 
@@ -213,7 +178,7 @@ pub struct Textures(Mutex<Devices>);
 #[derive(Default)]
 struct Devices {
     /// The fence of a session, with the session's number.
-    fence: Option<(u32, OwnedHandle)>,
+    fence: Option<(u32, Fence)>,
     /// The one used last is the last.
     devices: Vec<Arc<Device>>,
 }
@@ -243,17 +208,9 @@ impl Textures {
         let (native, owner, slices) = unsafe { recognize(texture, flags, slice) }?;
         let slice = slices.map_or(slice, Slice::Number);
         // SAFETY: the texture is live, and so is what made it.
-        let device = unsafe { self.device(program, session, texture, flags, owner, &native) }?;
-        let slices = match (&native, texture.kind) {
-            (Native::Direct3D11(texture), _) => description(texture).ArraySize,
-            // SAFETY: it is live; `recognize` made sure that there is one.
-            (Native::Other(texture), texture_kind::DIRECT3D12) => unsafe { ID3D12Resource::from_raw_borrowed(texture) }
-                // SAFETY: plain call.
-                .map_or(1, |resource| u32::from(unsafe { resource.GetDesc() }.DepthOrArraySize)),
-            (Native::Vulkan(image), _) => image.array_size.max(1),
-            _ if flags & flags::GL_ARRAY != 0 => u32::MAX,
-            _ => 1,
-        };
+        let device = unsafe { self.device(program, session, texture, owner, &native) }?;
+        // SAFETY: as above.
+        let slices = unsafe { native.slices(texture, flags) };
         let slice = slice.among(slices);
         if slice >= slices {
             return Err(Problem::Missing(format!("it has {slices} slices, and none with number {slice}")));
@@ -287,7 +244,6 @@ impl Textures {
         program: &Program,
         session: &Session,
         texture: &Texture,
-        flags: i32,
         owner: Owner,
         native: &Native,
     ) -> Result<Arc<Device>, Problem> {
@@ -305,7 +261,7 @@ impl Textures {
             return Ok(device);
         }
         // SAFETY: passed on to the caller.
-        let graphics = unsafe { open(texture, flags, native) }.map_err(|error| Problem::Missing(error.to_string()))?;
+        let graphics = unsafe { open(texture, native) }.map_err(|error| Problem::Missing(error.to_string()))?;
         let device = Device { owner, graphics };
         let (theirs, ours) = (device.graphics().adapter_luid(), program.display().and_then(|display| display.adapter_luid));
         if let (Some(theirs), Some(ours)) = (theirs, ours) {
@@ -329,97 +285,52 @@ impl Textures {
 
 const NOTHING: SourceInfo = SourceInfo { width: 0, height: 0, samples: 1, format: 0 };
 
-fn description(texture: &ID3D11Texture2D) -> D3D11_TEXTURE2D_DESC {
-    let mut description = D3D11_TEXTURE2D_DESC::default();
-    // SAFETY: plain call that fills the structure.
-    unsafe { texture.GetDesc(&mut description) };
-    description
-}
-
 fn missing<T>(what: &str) -> Result<T, Problem> {
     Err(Problem::Missing(what.into()))
 }
 
-/// What a texture is, whose it is, and which slice counts if it says so
-/// itself.
+/// What a Vulkan texture is, whose it is, and which slice counts.
 ///
 /// # Safety
-/// `texture` must be what it says.
-unsafe fn recognize(texture: &Texture, flags: i32, slice: Slice) -> Result<(Native, Owner, Option<u32>), Problem> {
-    if texture.handle.is_null() {
-        return missing("the program passed none");
-    }
-    // SAFETY: for all of this function: the caller says what it is.
-    unsafe {
-        match texture.kind {
-            texture_kind::DIRECT3D => {
-                let object = IUnknown::from_raw_borrowed(&texture.handle).expect("it isn't null");
-                let Ok(texture) = object.cast::<ID3D11Texture2D>() else { return missing("it isn't one of Direct3D 11") };
-                let Ok(device) = texture.GetDevice() else { return missing("it has no device") };
-                Ok((Native::Direct3D11(texture), Owner::Direct3D11(device.as_raw()), None))
-            }
-            texture_kind::DIRECT3D12 => {
-                let data = texture.handle.cast::<Direct3D12Texture>().read_unaligned();
-                if data.resource.is_null() || data.queue.is_null() {
-                    return missing("the program passed no resource or no queue");
-                }
-                Ok((Native::Other(data.resource), Owner::Direct3D12(data.queue), None))
-            }
-            texture_kind::VULKAN => {
-                let (data, index, size) = if flags & flags::VULKAN_ARRAY != 0 {
-                    let array = texture.handle.cast::<VulkanTextureArray>().read_unaligned();
-                    (array.texture, array.index, array.size)
-                } else {
-                    (texture.handle.cast::<VulkanTexture>().read_unaligned(), 0, 1)
-                };
-                let image = VulkanImage {
-                    image: vk::Image::from_raw(data.image),
-                    format: vk::Format::from_raw(data.format as i32),
-                    width: data.width,
-                    height: data.height,
-                    array_size: size,
-                    samples: data.samples,
-                    layout: vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                };
-                let index = if let Slice::Number(number) = slice { number } else { index };
-                Ok((Native::Vulkan(image), Owner::Vulkan(data.device, data.queue), Some(index)))
-            }
-            texture_kind::OPENGL => {
-                let name = texture.handle as usize as u32;
-                let native = if flags & flags::GL_RENDER_BUFFER != 0 { opengl::render_buffer(name) } else { opengl::texture(name) };
-                Ok((Native::Other(native), Owner::OpenGl, None))
-            }
-            other => Err(Problem::Missing(format!("OpenVRX doesn't know textures of kind {other}"))),
-        }
-    }
+/// `texture` must be one, with everything `flags` promises.
+unsafe fn vulkan_image(texture: &Texture, flags: i32, slice: Slice) -> (VulkanImage, Owner, Option<u32>) {
+    let (data, index, size) = if flags & flags::VULKAN_ARRAY != 0 {
+        // SAFETY: the caller says what it is.
+        let array = unsafe { texture.handle.cast::<VulkanTextureArray>().read_unaligned() };
+        (array.texture, array.index, array.size)
+    } else {
+        // SAFETY: as above.
+        (unsafe { texture.handle.cast::<VulkanTexture>().read_unaligned() }, 0, 1)
+    };
+    let image = VulkanImage {
+        image: vk::Image::from_raw(data.image),
+        format: vk::Format::from_raw(data.format as i32),
+        width: data.width,
+        height: data.height,
+        array_size: size,
+        samples: data.samples,
+        layout: vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+    };
+    let index = if let Slice::Number(number) = slice { number } else { index };
+    (image, Owner::Vulkan(data.device, data.queue), Some(index))
 }
 
-/// Make use of the device a texture is on.
+/// Make use of the device a Vulkan texture is on.
 ///
 /// # Safety
 /// The texture and what made it must be live.
-unsafe fn open(texture: &Texture, flags: i32, native: &Native) -> Result<Graphics, ClientError> {
+unsafe fn open_vulkan(texture: &Texture) -> Result<Vulkan, ClientError> {
+    // An array has the same beginning.
+    const _: () = assert!(std::mem::offset_of!(VulkanTextureArray, texture) == 0);
     // SAFETY: passed on to the caller.
     unsafe {
-        Ok(match (native, texture.kind) {
-            (Native::Direct3D11(texture), _) => Graphics::Direct3D11(Direct3D11::of_texture(texture.as_raw())?),
-            (_, texture_kind::DIRECT3D12) => {
-                let data = texture.handle.cast::<Direct3D12Texture>().read_unaligned();
-                Graphics::Direct3D12(Direct3D12::new(std::ptr::null_mut(), data.queue)?)
-            }
-            (Native::Vulkan(_), _) => {
-                // The array has the same beginning.
-                debug_assert!(flags & flags::VULKAN_ARRAY == 0 || std::mem::offset_of!(VulkanTextureArray, texture) == 0);
-                let data = texture.handle.cast::<VulkanTexture>().read_unaligned();
-                Graphics::Vulkan(Vulkan::new(VulkanHandles {
-                    instance: vk::Instance::from_raw(data.instance as u64),
-                    physical_device: vk::PhysicalDevice::from_raw(data.physical_device as u64),
-                    device: vk::Device::from_raw(data.device as u64),
-                    queue: vk::Queue::from_raw(data.queue as u64),
-                    queue_family: data.queue_family,
-                })?)
-            }
-            _ => Graphics::OpenGl(OpenGl::current()?),
+        let data = texture.handle.cast::<VulkanTexture>().read_unaligned();
+        Vulkan::new(VulkanHandles {
+            instance: vk::Instance::from_raw(data.instance as u64),
+            physical_device: vk::PhysicalDevice::from_raw(data.physical_device as u64),
+            device: vk::Device::from_raw(data.device as u64),
+            queue: vk::Queue::from_raw(data.queue as u64),
+            queue_family: data.queue_family,
         })
     }
 }

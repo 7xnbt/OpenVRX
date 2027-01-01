@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use glam::Vec3;
+use glam::{Quat, Vec3};
 use openvrx_room_setup::{FloorSearch, FloorStep};
 
 use crate::hands::HandState;
@@ -21,7 +21,8 @@ impl Measuring {
 
     /// `head` is how high the head is, while it is tracked.
     pub(super) fn follow(&mut self, hands: &[HandState], head: Option<f32>, now: Instant) -> FloorStep {
-        let controllers: Vec<(u32, Vec3)> = hands.iter().filter(|h| h.ray.is_some()).map(|h| (h.device, h.pose.translation())).collect();
+        let measured = |hand: &HandState| hand.measured.map(|at| (hand.device, at.translation(), at.rotation()));
+        let controllers: Vec<(u32, Vec3, Quat)> = hands.iter().filter_map(measured).collect();
         self.search.follow(&controllers, head, now.duration_since(self.start).as_secs_f64())
     }
 }
@@ -30,18 +31,16 @@ impl Measuring {
 mod tests {
     use std::time::Duration;
 
-    use glam::Quat;
     use openvrx_ipc::shared::Placement;
 
     use super::*;
-    use crate::geometry::Ray;
 
     #[test]
     fn controllers_that_are_not_tracked_do_not_count() {
         let start = Instant::now();
         let hand = |device: u32, y: f32, tracked: bool| {
             let pose = Placement::new(Vec3::new(device as f32, y, 0.0), Quat::IDENTITY);
-            HandState { device, pose, ray: tracked.then(|| Ray::along(&pose)), ..HandState::default() }
+            HandState { device, pose, measured: tracked.then_some(pose), ..HandState::default() }
         };
         let mut measuring = Measuring::new(start);
         for i in 0..400_u32 {
@@ -54,6 +53,25 @@ mod tests {
                     return;
                 }
                 step => panic!("{step:?}"),
+            }
+        }
+        panic!("it was never finished");
+    }
+
+    #[test]
+    fn a_moment_without_tracking_takes_nothing_back() {
+        let start = Instant::now();
+        let mut measuring = Measuring::new(start);
+        for i in 0..300_u32 {
+            // Half a second in which its place is only guessed.
+            let pose = Placement::new(Vec3::new(1.0, 0.02, 0.0), Quat::IDENTITY);
+            let hand = HandState { device: 1, pose, measured: (!(100..150).contains(&i)).then_some(pose), ..HandState::default() };
+            match measuring.follow(&[hand], Some(1.6), start + Duration::from_millis(u64::from(i) * 10)) {
+                FloorStep::Waiting(part) => assert!(i < 100 || part > 0.3, "{part} after {i}"),
+                step => {
+                    assert!(matches!(step, FloorStep::Found(_)), "{step:?}");
+                    return;
+                }
             }
         }
         panic!("it was never finished");

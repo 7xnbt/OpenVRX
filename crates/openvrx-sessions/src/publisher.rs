@@ -339,7 +339,13 @@ impl StatePublisher {
                 _ => false,
             };
             if !same_display {
-                happened.push(events::LENS_DISTORTION_CHANGED);
+                // Eyes that only move have an event of their own, and a
+                // program that hears of the lenses makes its meshes again.
+                let both = slot.display.as_ref().zip(display.as_ref());
+                let only_places = both.is_some_and(|(a, b)| Arc::ptr_eq(&a.0, &b.0) && a.1.is_same_but_for_places(&b.1));
+                if !only_places {
+                    happened.push(events::LENS_DISTORTION_CHANGED);
+                }
                 if index == 0 {
                     self.display_changed();
                 }
@@ -767,6 +773,27 @@ mod tests {
         assert!(!changed(), "a controller has none");
         f.publisher.display_changed();
         assert!(changed());
+    }
+
+    #[test]
+    fn eyes_that_move_are_read_again_but_the_lenses_stay() {
+        let f = fixture("moving-eyes");
+        let headset = f.add("H1", DeviceClass::HeadMountedDisplay);
+        let display = Arc::new(openvrx_sim::SimulatedDisplay::new([1440, 1600], 90.0));
+        headset.publish_display(Some(Arc::clone(&display) as _), f.registry.events());
+        f.publisher.refresh(&f.registry);
+        let mut cursor = 0;
+        f.kinds_after(&mut cursor);
+        let mut after = |change: fn(&mut openvrx_core::display::DisplayGeometry)| {
+            let before = f.publisher.block.display_generation.load(Ordering::Acquire);
+            display.change(change);
+            f.publisher.refresh(&f.registry);
+            let lenses = f.kinds_after(&mut cursor).contains(&(events::LENS_DISTORTION_CHANGED, 0));
+            (f.publisher.block.display_generation.load(Ordering::Acquire) > before, lenses)
+        };
+        assert_eq!(after(|g| g.eyes[0].eye_to_head[0][3] -= 0.001), (true, false));
+        assert_eq!(after(|g| g.eyes[0].fov.left -= 0.1), (true, true));
+        assert_eq!(after(|_| ()), (false, false));
     }
 
     #[test]

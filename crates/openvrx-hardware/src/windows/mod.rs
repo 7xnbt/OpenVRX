@@ -16,6 +16,7 @@ use crate::watcher::Nudge;
 /// One look at this PC's devices and displays, for a program that only asks
 /// once and wants to hear of nothing later: no notifications, and none of
 /// the displays NVIDIA hides (a headset is known by its USB devices).
+#[derive(Default)]
 pub(crate) struct OneLook;
 
 impl Source for OneLook {

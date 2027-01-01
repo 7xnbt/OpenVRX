@@ -11,18 +11,17 @@
 //! again.  Afterwards it says how evenly the pictures came and what they cost.
 //! If `OPENVRX_TEST_PICTURES` names a folder, it gets a picture of each part.
 
-#[cfg(windows)]
 #[path = "../../tests/renderer/common.rs"]
 // The tests need more of it.
-#[allow(dead_code)]
+#[allow(dead_code, unused_imports)]
 mod common;
-#[cfg(windows)]
 mod scene;
-#[cfg(windows)]
 mod show;
+#[cfg_attr(windows, path = "windows.rs")]
+#[cfg_attr(target_os = "linux", path = "linux.rs")]
+mod system;
 
 fn main() {
-    #[cfg(windows)]
     match show::Options::read() {
         Ok(options) => show::run(&options),
         Err(problem) => {
@@ -30,6 +29,4 @@ fn main() {
             std::process::exit(2);
         }
     }
-    #[cfg(not(windows))]
-    eprintln!("the compositor only draws on Windows");
 }

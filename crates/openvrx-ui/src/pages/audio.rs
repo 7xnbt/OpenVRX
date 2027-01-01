@@ -13,9 +13,6 @@ use super::{runtime_required, two_columns, PageCtx};
 
 type Scan = Arc<Mutex<Option<Result<Vec<AudioDevice>, String>>>>;
 
-/// The setting that is about the devices of before OpenVRX.
-pub(super) const GIVE_BACK: &str = if cfg!(windows) { "Give Windows its devices back" } else { "Give the desktop its devices back" };
-
 /// Audio page state.
 #[derive(Default)]
 pub struct State {
@@ -59,20 +56,6 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     let before = config.clone();
     let scan = ctx.state.audio.result();
 
-    widgets::callout(
-        ui,
-        icons::INFO,
-        Tone::Info,
-        if cfg!(windows) {
-            "While a headset is connected, OpenVRX makes the chosen devices Windows' default speakers and microphone, so that games \
-            use them. Automatic uses the devices the headset's driver names. A default you pick in Windows meanwhile is left alone."
-        } else {
-            "While a headset is connected, OpenVRX makes the chosen devices the default speakers and microphone, so that games \
-            use them. Automatic uses the devices the headset's driver names. A default you pick in the desktop's settings meanwhile is left alone."
-        },
-    );
-    ui.add_space(14.0);
-
     let devices = match &scan {
         Some(Ok(d)) => d.clone(),
         _ => Vec::new(),
@@ -87,29 +70,28 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
         |ui, (ctx, config)| {
             device_card(ui, ctx, "Microphone", icons::MICROPHONE, AudioDirection::Input, &devices, &scan, &mut config.audio.input_device);
             widgets::card(ui, |ui| {
-                widgets::card_header(ui, icons::SLIDERS_HORIZONTAL, "Behavior", None, |_| {});
-                ui.add_space(8.0);
-                widgets::setting_row(
-                    ui,
-                    "Follow the headset",
-                    "Switch to the headset's audio when it connects and back when it disconnects.",
-                    |ui| {
-                        widgets::toggle(ui, &mut config.audio.auto_switch);
-                    },
-                );
-                widgets::setting_row(
-                    ui,
-                    GIVE_BACK,
-                    "When OpenVRX ends or the headset goes, unless you changed them meanwhile.",
-                    |ui| {
-                        widgets::toggle(ui, &mut config.audio.restore_on_exit);
-                    },
-                );
-                widgets::setting_row(ui, "Mirror to desktop", "Also play headset audio on another device.", |ui| {
-                    widgets::toggle(ui, &mut config.audio.mirror_to_desktop);
+                widgets::card_header(ui, icons::SLIDERS_HORIZONTAL, "Switching", None, |_| {});
+                let audio = &mut config.audio;
+                let hint = "Makes the devices chosen here the PC's default ones, so that games use them. One that you pick yourself meanwhile stays.";
+                widgets::setting_row_hint(ui, "Switch to the headset", "When it connects, and back when it goes", hint, |ui| {
+                    widgets::toggle(ui, &mut audio.auto_switch)
                 });
-                if config.audio.mirror_to_desktop {
-                    mirror_choice(ui, &devices, &mut config.audio.mirror_device);
+                widgets::setting_row(ui, "Switch back afterwards", "When OpenVRX closes", |ui| {
+                    widgets::toggle(ui, &mut audio.restore_on_exit)
+                });
+                widgets::setting_row(ui, "Also play on the PC", "For others in the room", |ui| widgets::toggle(ui, &mut audio.mirror_to_desktop));
+                if audio.mirror_to_desktop {
+                    mirror_choice(ui, &devices, &mut audio.mirror_device);
+                }
+            });
+            widgets::card(ui, |ui| {
+                widgets::card_header(ui, icons::SQUARES_FOUR, "Dashboard", None, |_| {});
+                let audio = &mut config.audio;
+                widgets::setting_row(ui, "Dashboard sounds", "", |ui| widgets::toggle(ui, &mut audio.dashboard_sounds));
+                if audio.dashboard_sounds {
+                    widgets::setting_row(ui, "Dashboard volume", "", |ui| {
+                        ui.add(widgets::slider(&mut audio.dashboard_volume, 0.0..=1.0).percent())
+                    });
                 }
             });
         },
@@ -123,8 +105,8 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
 fn mirror_choice(ui: &mut Ui, devices: &[AudioDevice], selected: &mut String) {
     let outputs: Vec<&AudioDevice> = devices.iter().filter(|d| d.direction == AudioDirection::Output).collect();
     let shown = outputs.iter().find(|d| d.id == *selected).map_or("The default before the headset", |d| d.name.as_str());
-    widgets::setting_row(ui, "Mirror on", "", |ui| {
-        egui::ComboBox::from_id_salt("audio-mirror-device").selected_text(shown).width(220.0).show_ui(ui, |ui| {
+    widgets::setting_row(ui, "Play on", "", |ui| {
+        egui::ComboBox::from_id_salt("audio-mirror-device").selected_text(shown).width(ui.available_width()).truncate().show_ui(ui, |ui| {
             if ui.selectable_label(selected.is_empty(), "The default before the headset").clicked() {
                 selected.clear();
             }
@@ -151,28 +133,22 @@ fn device_card(
     let p = palette();
     widgets::card(ui, |ui| {
         let list: Vec<&AudioDevice> = devices.iter().filter(|d| d.direction == direction).collect();
-        let sub = match scan {
-            None => "Scanning…".to_owned(),
-            Some(Err(_)) => "Couldn't list devices".to_owned(),
-            Some(Ok(_)) => format!("{} device{}", list.len(), if list.len() == 1 { "" } else { "s" }),
-        };
-        widgets::card_header(ui, icon, title, Some(&sub), |ui| {
+        widgets::card_header(ui, icon, title, None, |ui| {
             if ctx.state.audio.scanning {
                 widgets::spinner(ui, 18.0);
-            } else if widgets::icon_button(ui, icons::ARROWS_CLOCKWISE, "Scan again").clicked() {
+            } else if widgets::icon_button(ui, icons::ARROWS_CLOCKWISE, "Look again").clicked() {
                 ctx.state.audio.rescan();
             }
         });
-        ui.add_space(10.0);
         if let Some(Err(e)) = scan {
             widgets::callout(ui, icons::WARNING_CIRCLE, Tone::Bad, e);
             return;
         }
-        if choice(ui, "Automatic", "Use the headset's device, else the system default", selected.is_empty()) {
+        if choice(ui, "Automatic", "The headset's own, or the PC's default", selected.is_empty()) {
             selected.clear();
         }
         for d in list {
-            let detail = if d.connected { "Connected" } else { "Not connected" };
+            let detail = if d.connected { "" } else { "Not connected" };
             if choice(ui, &d.name, detail, *selected == d.id) {
                 *selected = d.id.clone();
             }
@@ -186,7 +162,7 @@ fn device_card(
 /// A radio-style row; returns true when clicked.
 fn choice(ui: &mut Ui, title: &str, detail: &str, selected: bool) -> bool {
     let p = palette();
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), metrics::height(46.0)), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), metrics::height(44.0)), Sense::click());
     let hover = motion::bool(ui.ctx(), resp.id.with("h"), resp.hovered(), motion::FAST);
     let sel = motion::bool(ui.ctx(), resp.id.with("s"), selected, motion::NORMAL);
     let painter = ui.painter();
@@ -200,9 +176,9 @@ fn choice(ui: &mut Ui, title: &str, detail: &str, selected: bool) -> bool {
     let name = widgets::elided(ui, title, font::semibold(13.5), p.text, rect.width() - 38.0 - 10.0);
     let cut = name.elided;
     let middle = rect.left_center() + vec2(38.0, 0.0);
-    painter.galley(middle - vec2(0.0, name.size().y - 1.0), name, p.text);
+    let above = if detail.is_empty() { name.size().y * 0.5 } else { name.size().y - 1.0 };
+    painter.galley(middle - vec2(0.0, above), name, p.text);
     painter.text(middle + vec2(0.0, 2.0), Align2::LEFT_TOP, detail, font::regular(12.0), p.text_dim);
-    ui.add_space(2.0);
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let resp = if cut { resp.on_hover_text(title) } else { resp };
     resp.clicked()

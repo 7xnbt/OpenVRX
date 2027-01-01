@@ -153,13 +153,16 @@ pub struct Router {
     /// The device each flow was last pointed at, so that a default the user
     /// picks while OpenVRX runs isn't taken away again every few seconds.
     applied: [Option<String>; 2],
+    /// The chosen device of each flow that isn't there, as the log says it
+    /// already; this is asked every few seconds.
+    missing: [Option<String>; 2],
 }
 
 impl Router {
     /// A router that remembers what an earlier run switched.
     pub fn resume(switched: Switched) -> Self {
         let applied = [switched.playback.as_ref().map(|s| s.ours.clone()), switched.recording.as_ref().map(|s| s.ours.clone())];
-        Self { switched, applied }
+        Self { switched, applied, ..Self::default() }
     }
 
     /// What is switched now, to be kept on disk.
@@ -177,13 +180,24 @@ impl Router {
             if let Some(device) = devices.iter().find(|d| d.name == chosen || d.id == chosen) {
                 return Some(device.clone());
             }
-            tracing::warn!(?flow, chosen, "the chosen sound device is not there; following the headset");
         }
         if request.follow_headset || !chosen.is_empty() {
             let id = request.headset.of(flow)?;
             return devices.iter().find(|d| d.id.eq_ignore_ascii_case(id)).cloned();
         }
         None
+    }
+
+    /// The user's choice, if it isn't there and that is news.
+    fn newly_missing<'a>(&mut self, request: &'a Request, flow: Flow, index: usize, devices: &[Endpoint]) -> Option<&'a str> {
+        let chosen = request.chosen(flow);
+        let is_missing = request.active && !chosen.is_empty() && !devices.iter().any(|d| d.name == chosen || d.id == chosen);
+        let missing = is_missing.then_some(chosen);
+        if self.missing[index].as_deref() == missing {
+            return None;
+        }
+        self.missing[index] = missing.map(str::to_owned);
+        missing
     }
 
     /// Bring Windows' defaults in line with the request.  Errors of one flow
@@ -210,6 +224,9 @@ impl Router {
 
     fn apply_flow(&mut self, endpoints: &mut dyn Endpoints, request: &Request, flow: Flow, index: usize) -> Result<Option<Change>, AudioError> {
         let devices = endpoints.list(flow)?;
+        if let Some(chosen) = self.newly_missing(request, flow, index, &devices) {
+            tracing::warn!(?flow, chosen, "the chosen sound device is not there; following the headset");
+        }
         let Some(wanted) = Self::wanted(request, flow, &devices) else {
             self.applied[index] = None;
             if request.restore {
@@ -399,6 +416,24 @@ mod tests {
         let request = Request { playback: "Output:Unplugged USB".into(), ..headset() };
         router.apply(&mut pc, &request).unwrap();
         assert_eq!(pc.default_of(Flow::Playback), Some("{hmd}"));
+    }
+
+    #[test]
+    fn a_chosen_device_that_is_gone_is_news_only_once() {
+        let mut pc = pc();
+        let mut router = Router::default();
+        let mut news = |pc: &FakeEndpoints, request: &Request| {
+            router.newly_missing(request, Flow::Playback, 0, &pc.devices[0]).map(str::to_owned)
+        };
+        let request = Request { playback: "Output:Unplugged USB".into(), ..headset() };
+        assert_eq!(news(&pc, &request).as_deref(), Some("Unplugged USB"));
+        assert_eq!(news(&pc, &request), None, "the log says so already");
+        pc.add(Flow::Playback, "{usb}", "Unplugged USB");
+        assert_eq!(news(&pc, &request), None);
+        pc.devices[0].pop();
+        assert_eq!(news(&pc, &request).as_deref(), Some("Unplugged USB"), "it was there meanwhile");
+        assert_eq!(news(&pc, &Request { active: false, ..request.clone() }), None);
+        assert_eq!(news(&pc, &headset()), None, "nothing was chosen");
     }
 
     #[test]

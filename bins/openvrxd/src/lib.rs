@@ -34,6 +34,8 @@ mod console;
 mod crash;
 mod devices;
 mod firmware;
+#[cfg(target_os = "linux")]
+pub mod headset_picture;
 mod headset_tracker;
 mod host;
 mod housekeeping;
@@ -48,12 +50,13 @@ mod simulation;
 mod system;
 mod timing;
 
-use std::sync::Arc;
+use std::sync::{mpsc, Arc, Weak};
 use std::time::Duration;
 
 use openvrx_core::crash_report::CrashReport;
 use openvrx_core::logging;
 use openvrx_core::runtime::Runtime;
+use openvrx_drivers::DriverHost;
 use openvrx_ipc::launch::RuntimeProgram;
 use openvrx_ipc::server::Subscribers;
 use openvrx_ipc::{serve, ServerHub, Service};
@@ -210,7 +213,8 @@ async fn run(options: &Options, programs: Programs, arguments: &[String]) -> Res
     }
 
     crash::note_ending();
-    end_by_force_after(LONGEST_END);
+    daemon.devices.host.note_ending();
+    end_by_force_after(LONGEST_END, Arc::downgrade(&daemon.devices.host));
     daemon.say_goodbye().await;
     // Programs started from now on find what was there before OpenVRX.
     drop(compat);
@@ -315,10 +319,24 @@ async fn save_room(daemon: Arc<Daemon>) {
 
 /// Drivers are other people's code: one that never returns must not leave a
 /// process behind that blocks the next start.
-fn end_by_force_after(time: Duration) {
+fn end_by_force_after(time: Duration, drivers: Weak<DriverHost>) {
     let watchdog = std::thread::Builder::new().name("watchdog".into()).spawn(move || {
         std::thread::sleep(time);
         tracing::error!("something doesn't stop; the process ends without it");
+        // A driver that hangs at every start is left out in the end.  Not
+        // even noting that may keep the process.
+        let (noted, is_noted) = mpsc::channel();
+        let note = move || {
+            if let Some(drivers) = drivers.upgrade() {
+                drivers.note_forced_end();
+            }
+            // Fails when that took too long.
+            let _ = noted.send(());
+        };
+        if std::thread::Builder::new().name("last note".into()).spawn(note).is_ok() {
+            // It ends either way.
+            let _ = is_noted.recv_timeout(Duration::from_secs(1));
+        }
         end_process(EXIT_FAILED);
     });
     if let Err(error) = watchdog {

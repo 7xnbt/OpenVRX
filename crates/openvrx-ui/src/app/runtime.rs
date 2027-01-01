@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use egui::ViewportCommand;
 use openvrx_brand::theme::Tone;
+use openvrx_core::crash_report::CrashReport;
 use openvrx_core::runtime::RuntimeState;
 
 use super::ending::{LONGEST_STOP, LONGEST_STOP_UNASKED};
@@ -100,12 +101,12 @@ impl App {
     pub(super) fn supervise(&mut self, now: f64) {
         // "Close OpenVRX" in the headset, or nobody used it for long.
         self.told_to_end |= self.runtime_leaves || self.model.state == Some(RuntimeState::Stopping);
-        let pid = self.daemon.pid();
-        if let Some(mut exit) = self.daemon.poll() {
+        let (pid, started) = (self.daemon.pid(), self.daemon.process_start());
+        if let Some(mut exit) = self.daemon.poll(&self.crashes.logs) {
             // A driver that is told of crashes may end the process with a code
             // of its own.  What the runtime wrote down says what it was.
             if let (Exit::Failed(_) | Exit::AlreadyRunning, Some(pid)) = (&exit, pid) {
-                if let Some(report) = self.crashes.report(pid) {
+                if let Some(report) = self.crashes.report(pid, started) {
                     exit = Exit::Crashed { pid, code: report.code };
                 }
             }
@@ -119,7 +120,7 @@ impl App {
                 }
                 // It ends itself when something in it doesn't stop.
                 Exit::Failed(_) => self.tell_of_unclean_end(&format!("{why}."), now),
-                Exit::Crashed { pid, .. } => self.after_crash(pid, &why, now),
+                Exit::Crashed { pid, .. } => self.after_crash(self.crashes.report(pid, started), &why, now),
                 Exit::AlreadyRunning => {
                     // It may be the one of an OpenVRX that was just closed,
                     // and end any moment.
@@ -205,16 +206,14 @@ impl App {
 
     /// The runtime crashed.  It is started again unless it was to end anyway
     /// or crashes all the time.
-    fn after_crash(&mut self, pid: u32, why: &str, now: f64) {
-        let report = self.crashes.report(pid);
+    fn after_crash(&mut self, report: Option<CrashReport>, why: &str, now: f64) {
         let place = super::crashes::describe(report.as_ref(), why);
         // The runtime may have crashed before it could say that it ends.
         if self.is_expected_to_end() || report.as_ref().is_some_and(|report| report.ending) {
             return self.tell_of_unclean_end(&place, now);
         }
         self.action = Action::None;
-        let driver = report.as_ref().and_then(|report| report.driver());
-        if self.crashes.note(driver, now) {
+        if self.crashes.note(now) {
             let log = self.crashes.keep_log();
             // It starts as soon as the connection is known to be gone, and
             // not if the user presses Stop or a program was faster.

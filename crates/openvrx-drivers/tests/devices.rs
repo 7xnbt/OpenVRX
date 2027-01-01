@@ -505,16 +505,28 @@ fn moves_of_the_headsets_own_ipd_are_told() {
         HostEvent::HeadsetIpd { metres } => Some(metres),
         _ => None,
     });
+    // A distance far from the last one has to stay for a moment first.
+    let wait_for_moves = || {
+        let mut all = Vec::new();
+        wait_until("the move is told", || {
+            all.extend(moves(started.events()));
+            !all.is_empty()
+        });
+        all
+    };
     wait_until("the headset reports its first IPD", || started.host.headset_ipd() == Some(0.064));
     assert_eq!(moves(started.events()).count(), 0, "the first value isn't a move");
     assert_eq!(started.ask(&headset, "ipd 0.0655"), "error 0");
-    assert_eq!(moves(started.events()).collect::<Vec<_>>(), [0.0655]);
+    assert_eq!(wait_for_moves(), [0.0655]);
     // While the override stands in, the knob still counts, and the host
     // knows the headset's own value.
     started.host.set_ipd_override(Some(0.07));
     assert_eq!(moves(started.events()).count(), 0, "the override is no move of the headset");
     assert_eq!(started.ask(&headset, "ipd 0.062"), "error 0");
-    assert_eq!(moves(started.events()).collect::<Vec<_>>(), [0.062]);
+    assert_eq!(wait_for_moves(), [0.062]);
     assert_eq!(started.host.headset_ipd(), Some(0.062));
     assert_eq!(headset.ipd(), Some(0.07), "programs see the override");
+    // A small one is told at once.
+    assert_eq!(started.ask(&headset, "ipd 0.0625"), "error 0");
+    assert_eq!(moves(started.events()).collect::<Vec<_>>(), [0.0625]);
 }

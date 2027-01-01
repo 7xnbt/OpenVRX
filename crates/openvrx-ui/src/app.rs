@@ -4,6 +4,8 @@
 mod crashes;
 mod ending;
 mod first_room;
+#[cfg(test)]
+mod moving;
 mod runtime;
 mod secondary;
 mod touring;

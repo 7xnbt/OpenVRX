@@ -1,12 +1,15 @@
 //! Runs egui for the panels, without a window, and paints them.
 
+#[cfg_attr(windows, path = "easel/windows.rs")]
+#[cfg_attr(target_os = "linux", path = "easel/linux.rs")]
+mod system;
+
 use std::collections::HashMap;
 use std::time::Duration;
 
 use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
 use egui::epaint::Primitive;
-use egui::{ClippedPrimitive, Event, RawInput, Rect, Vec2, ViewportId, ViewportInfo};
-use egui::{FontData, Shape};
+use egui::{ClippedPrimitive, Event, RawInput, Rect, Shape, Vec2, ViewportId, ViewportInfo};
 use openvrx_brand::look::Appearance;
 use openvrx_brand::theme::font;
 
@@ -88,7 +91,7 @@ pub struct Easel {
     ctx: egui::Context,
     painter: Painter,
     fonts: String,
-    /// Fonts of Windows that were needed as well.
+    /// Fonts of the system that were needed as well.
     scripts: Vec<Script>,
     /// What was painted last on each panel.
     painted: HashMap<Panel, Vec<ClippedPrimitive>>,
@@ -101,6 +104,8 @@ pub struct Drawn {
     pub changed: bool,
     /// How long it stays right if nothing happens.
     pub good_for: Duration,
+    /// What the user switched a switch to.
+    pub switched: Option<bool>,
 }
 
 /// Whether two drawings are the same.
@@ -138,17 +143,6 @@ impl Script {
             0x2E80..=0x312F | 0x3190..=0x9FFF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF | 0x20000..=0x3FFFF => Self::Chinese,
             _ => Self::Other,
         })
-    }
-
-    /// Files in Windows' folder of fonts, the best one first.
-    fn files(self) -> &'static [&'static str] {
-        match self {
-            Self::Chinese => &["msyh.ttc", "simsun.ttc"],
-            Self::Japanese => &["YuGothM.ttc", "msgothic.ttc"],
-            Self::Korean => &["malgun.ttf"],
-            Self::Thai => &["LeelawUI.ttf", "tahoma.ttf"],
-            Self::Other => &["segoeui.ttf"],
-        }
     }
 }
 
@@ -188,26 +182,20 @@ impl Easel {
     }
 
     fn add_font(&self, script: Script) -> bool {
-        let folder = std::env::var_os("WINDIR").map_or_else(|| "C:\\Windows".into(), std::path::PathBuf::from).join("Fonts");
-        for file in script.files() {
-            match std::fs::read(folder.join(file)) {
-                Ok(bytes) => {
-                    let mut families: Vec<InsertFontFamily> = Vec::new();
-                    for font in [font::regular, font::semibold, font::bold, font::light, font::display] {
-                        let family = font(13.0).family;
-                        if families.iter().all(|f| f.family != family) {
-                            families.push(InsertFontFamily { family, priority: FontPriority::Lowest });
-                        }
-                    }
-                    self.ctx.add_font(FontInsert::new(file, FontData::from_owned(bytes), families));
-                    tracing::debug!(file, ?script, "font read");
-                    return true;
-                }
-                Err(error) => tracing::debug!(file, %error, "font not read"),
+        let Some((name, data)) = system::font_for(script) else {
+            tracing::warn!(?script, "{} has no font for some letters; they show as boxes", system::NAME);
+            return false;
+        };
+        let mut families: Vec<InsertFontFamily> = Vec::new();
+        for font in [font::regular, font::semibold, font::bold, font::light, font::display] {
+            let family = font(13.0).family;
+            if families.iter().all(|f| f.family != family) {
+                families.push(InsertFontFamily { family, priority: FontPriority::Lowest });
             }
         }
-        tracing::warn!(?script, "Windows has no font for some letters; they show as boxes");
-        false
+        tracing::debug!(name, ?script, "font read");
+        self.ctx.add_font(FontInsert::new(&name, data, families));
+        true
     }
 
     /// The context that pictures belong to.
@@ -248,11 +236,13 @@ impl Easel {
         };
         // egui may draw it twice to get sizes right.
         let mut first = true;
+        let mut switched = None;
         let output = self.ctx.run(input, |ctx| {
             let mut wanted = Vec::new();
             panel.draw(ctx, state, &mut wanted);
             if std::mem::take(&mut first) {
                 act.append(&mut wanted);
+                switched = ui::switched(ctx);
             }
         });
         let new_font = self.cover(&output.shapes);
@@ -268,7 +258,7 @@ impl Easel {
             self.painted.insert(panel, shapes);
         }
         let delay = output.viewport_output.get(&view).map_or(Duration::MAX, |v| v.repaint_delay);
-        Ok(Drawn { changed, good_for: if new_font { Duration::ZERO } else { delay } })
+        Ok(Drawn { changed, good_for: if new_font { Duration::ZERO } else { delay }, switched })
     }
 }
 

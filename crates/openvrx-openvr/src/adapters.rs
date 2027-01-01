@@ -4,10 +4,25 @@
 use std::ffi::{c_char, c_void, CStr};
 
 use ash::vk::{self, Handle};
+use openvrx_client::graphics::vulkan::card_number;
 use openvrx_core::display::PixelRect;
+#[cfg(windows)]
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
 
+/// There is no DXGI on Linux.
+#[cfg(not(windows))]
+pub fn dxgi_index(_card: u64) -> Option<i32> {
+    None
+}
+
+/// There is no DXGI on Linux.
+#[cfg(not(windows))]
+pub fn dxgi_output(_card: u64, _window: PixelRect) -> Option<i32> {
+    None
+}
+
 /// Its number in DXGI's list, which is what `EnumAdapters` takes.
+#[cfg(windows)]
 pub fn dxgi_index(luid: u64) -> Option<i32> {
     // SAFETY: plain calls; the objects are let go of at the end.
     unsafe {
@@ -24,6 +39,7 @@ pub fn dxgi_index(luid: u64) -> Option<i32> {
 }
 
 /// The number of the output whose part of the desktop this is.
+#[cfg(windows)]
 pub fn dxgi_output(luid: u64, window: PixelRect) -> Option<i32> {
     let index = u32::try_from(dxgi_index(luid)?).ok()?;
     // SAFETY: plain calls; the objects are let go of at the end.
@@ -78,7 +94,7 @@ pub unsafe fn vulkan(instance: *mut c_void, luid: u64) -> Option<*mut c_void> {
             let mut id = vk::PhysicalDeviceIDProperties::default();
             let mut properties = vk::PhysicalDeviceProperties2::default().push_next(&mut id);
             describe(card, &mut properties);
-            if id.device_luid_valid == vk::TRUE && u64::from_le_bytes(id.device_luid) == luid {
+            if card_number(&id) == Some(luid) {
                 return Some(card.as_raw() as *mut c_void);
             }
         }

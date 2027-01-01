@@ -185,7 +185,8 @@ fn programs_without_actions_get_steamvrs_answers() {
     assert_eq!((call!(input, GetActionBindingInfo(action, out, 544u32, 1u32, &mut count) -> i32), count), (0, 0));
     // The path has to be complete.
     assert_eq!(call!(input, SetActionManifestPath(c"actions.json".as_ptr()) -> i32), 4);
-    assert_eq!(call!(input, SetActionManifestPath(c"C:\\no such folder\\actions.json".as_ptr()) -> i32), 0);
+    let nowhere = if cfg!(windows) { c"C:\\no such folder\\actions.json" } else { c"/no such folder/actions.json" };
+    assert_eq!(call!(input, SetActionManifestPath(nowhere.as_ptr()) -> i32), 0);
     assert!(call!(input, IsUsingLegacyInput() -> bool));
 }
 
@@ -621,7 +622,7 @@ fn old_programs_have_numbered_buttons() {
     let after = ask(LEFT).1;
     assert_ne!(after.packet, before.packet);
     assert_eq!((after.axes[0].x, after.axes[1].x), (-1.0, 1.0));
-    assert_eq!(ask(RIGHT).1.pressed, 0);
+    assert_eq!({ ask(RIGHT).1.pressed }, 0);
 
     // With actions, buttons are nobody's business but theirs.
     let files = Files::new("input-old");

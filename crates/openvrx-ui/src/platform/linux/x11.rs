@@ -8,7 +8,7 @@ use std::sync::{Mutex, PoisonError};
 
 use egui::{Pos2, Rect};
 use x11rb::connection::Connection as _;
-use x11rb::protocol::randr::ConnectionExt as _;
+use x11rb::protocol::randr::{ConnectionExt as _, ModeFlag, ModeInfo};
 use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, Window};
 use x11rb::rust_connection::RustConnection;
 
@@ -64,6 +64,58 @@ impl Display {
         let area = areas.chunks_exact(4).nth(desktop).or_else(|| areas.chunks_exact(4).next());
         Ok(area.map(|a| Rect::from_min_size(Pos2::new(a[0] as f32, a[1] as f32), egui::vec2(a[2] as f32, a[3] as f32))))
     }
+
+    /// The middle of this process's window with a title.
+    fn own_window(&self, title: &str) -> Result<Option<Pos2>, Failure> {
+        let (x, own) = (&self.connection, std::process::id());
+        let [name, pid] = ["_NET_WM_NAME", "_NET_WM_PID"].map(|name| x.intern_atom(true, name.as_bytes()));
+        let (name, pid) = (name?.reply()?.atom, pid?.reply()?.atom);
+        for window in self.numbers("_NET_CLIENT_LIST")? {
+            // It may have been closed since the list was made: an error is
+            // about this window, not about the server.
+            let whose = x.get_property(false, window, pid, AtomEnum::CARDINAL, 0, 1)?.reply().ok();
+            if whose.and_then(|answer| answer.value32()?.next()) != Some(own) {
+                continue;
+            }
+            let called = x.get_property(false, window, name, AtomEnum::ANY, 0, 256)?.reply().ok();
+            if called.is_none_or(|answer| answer.value != title.as_bytes()) {
+                continue;
+            }
+            let Ok(size) = x.get_geometry(window)?.reply() else { continue };
+            let Ok(corner) = x.translate_coordinates(window, self.root, 0, 0)?.reply() else { continue };
+            let half = egui::vec2(size.width.into(), size.height.into()) / 2.0;
+            return Ok(Some(Pos2::new(corner.dst_x.into(), corner.dst_y.into()) + half));
+        }
+        Ok(None)
+    }
+
+    /// The refresh rate of each monitor that is on, with its place.
+    fn rates(&self) -> Result<Vec<(Rect, f32)>, Failure> {
+        let x = &self.connection;
+        let there = x.randr_get_screen_resources_current(self.root)?.reply()?;
+        let mut found = Vec::new();
+        for crtc in there.crtcs {
+            let on = x.randr_get_crtc_info(crtc, there.config_timestamp)?.reply()?;
+            if let Some(rate) = there.modes.iter().find(|mode| mode.id == on.mode).and_then(rate) {
+                let size = egui::vec2(on.width.into(), on.height.into());
+                found.push((Rect::from_min_size(Pos2::new(on.x.into(), on.y.into()), size), rate));
+            }
+        }
+        Ok(found)
+    }
+}
+
+/// Pictures a second in this mode, if it says so.
+fn rate(mode: &ModeInfo) -> Option<f32> {
+    let mut lines = f64::from(mode.vtotal);
+    if mode.mode_flags.contains(ModeFlag::INTERLACE) {
+        lines /= 2.0;
+    }
+    if mode.mode_flags.contains(ModeFlag::DOUBLE_SCAN) {
+        lines *= 2.0;
+    }
+    let pixels = f64::from(mode.htotal) * lines;
+    (pixels > 0.0 && mode.dot_clock > 0).then(|| (f64::from(mode.dot_clock) / pixels) as f32)
 }
 
 /// Ask the X server, over one connection that is kept.
@@ -96,6 +148,15 @@ pub fn work_area(point: Pos2) -> Option<Rect> {
     let (monitors, desktop) = ask(|display| Ok((display.monitors()?, display.work_area()?)))?;
     let places: Vec<Rect> = monitors.into_iter().map(|(_, place)| place).collect();
     space_at(point, &places, desktop)
+}
+
+/// How many pictures a second the monitor shows that this process's window with
+/// a title is on.  `None` without an X server, or before the window is there.
+pub fn refresh_rate(title: &str) -> Option<f32> {
+    let (window, rates) = ask(|display| Ok((display.own_window(title)?, display.rates()?)))?;
+    let window = window?;
+    let distance = |(place, _): &&(Rect, f32)| place.distance_sq_to_pos(window);
+    rates.iter().min_by(|a, b| distance(a).total_cmp(&distance(b))).map(|(_, rate)| *rate)
 }
 
 fn space_at(point: Pos2, monitors: &[Rect], desktop: Option<Rect>) -> Option<Rect> {
@@ -140,6 +201,42 @@ mod tests {
         assert_eq!(at(2000.0, 100.0, Some(monitors[0])), monitors[1], "only the main one was counted");
         assert_eq!(at(100.0, 100.0, None), monitors[0]);
         assert_eq!(space_at(Pos2::ZERO, &[], None), None);
+    }
+
+    #[test]
+    fn the_rate_follows_from_the_mode() {
+        let mode = ModeInfo { dot_clock: 148_500_000, htotal: 2200, vtotal: 1125, ..Default::default() };
+        assert_eq!(rate(&mode), Some(60.0));
+        assert_eq!(rate(&ModeInfo { mode_flags: ModeFlag::INTERLACE, dot_clock: 74_250_000, ..mode }), Some(60.0));
+        assert_eq!(rate(&ModeInfo::default()), None);
+    }
+
+    #[test]
+    fn the_rate_of_a_windows_monitor_is_found() {
+        use x11rb::protocol::xproto::{PropMode, WindowClass};
+        use x11rb::wrapper::ConnectionExt as _;
+
+        if monitors().is_empty() {
+            return eprintln!("skipped: no X server here");
+        }
+        assert_eq!(refresh_rate("OpenVRX test: nobody's window"), None);
+        let title = format!("OpenVRX test of rates {}", std::process::id());
+        let (x, screen) = x11rb::connect(None).unwrap();
+        let (root, window) = (x.setup().roots[screen].root, x.generate_id().unwrap());
+        x.create_window(x11rb::COPY_DEPTH_FROM_PARENT, window, root, 10, 10, 64, 64, 0, WindowClass::INPUT_OUTPUT, 0, &Default::default()).unwrap();
+        let atom = |name: &str| x.intern_atom(false, name.as_bytes()).unwrap().reply().unwrap().atom;
+        x.change_property8(PropMode::REPLACE, window, atom("_NET_WM_NAME"), atom("UTF8_STRING"), title.as_bytes()).unwrap();
+        x.change_property32(PropMode::REPLACE, window, atom("_NET_WM_PID"), AtomEnum::CARDINAL, &[std::process::id()]).unwrap();
+        x.map_window(window).unwrap().check().unwrap();
+        // The window manager puts it into its list a moment later.
+        let found = (0..100).find_map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            refresh_rate(&title)
+        });
+        if found.is_none() && ask(|display| display.numbers("_NET_CLIENT_LIST")).is_none_or(|list| list.is_empty()) {
+            return eprintln!("skipped: no window manager here");
+        }
+        assert!(found.is_some_and(|rate| (20.0..1000.0).contains(&rate)), "{found:?}");
     }
 
     #[test]

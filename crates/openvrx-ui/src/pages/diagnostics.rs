@@ -283,8 +283,7 @@ fn connection_tab(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
         ctx,
         |ui, ctx| {
             widgets::card(ui, |ui| {
-                widgets::card_header(ui, icons::PLUGS_CONNECTED, "IPC link", Some("This app and the runtime"), |_| {});
-                ui.add_space(10.0);
+                widgets::card_header(ui, icons::PLUGS_CONNECTED, "IPC link", None, |_| {});
                 let (state, tone) = match &ctx.model.conn {
                     crate::backend::Conn::Connected => ("Connected".to_owned(), Tone::Ok),
                     crate::backend::Conn::Connecting => ("Connecting".to_owned(), Tone::Info),
@@ -312,11 +311,10 @@ fn connection_tab(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
         |ui, ctx| {
             widgets::card(ui, |ui| {
                 widgets::card_header(ui, icons::INFO, "Runtime", None, |_| {});
-                ui.add_space(8.0);
                 let mut show = None;
                 match &ctx.model.info {
                     None => {
-                        ui.label(RichText::new("Start the runtime to see its details.").color(p.text_dim));
+                        ui.label(RichText::new("Start VR to see its details").color(p.text_dim));
                     }
                     Some(info) => {
                         widgets::kv(ui, "Build", info.build_id.as_str());
@@ -354,11 +352,8 @@ fn connection_tab(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
                 }
             });
             widgets::card(ui, |ui| {
-                let detail = "The logs, each device's tracking quality and driver errors in one file";
-                widgets::card_header(ui, icons::FILE_TEXT, "Problem report", Some(detail), |_| {});
-                ui.add_space(8.0);
-                let text = "The button at the top of this page opens the window that makes one. It works without the runtime, too.";
-                ui.label(RichText::new(text).color(p.text_dim));
+                widgets::card_header(ui, icons::FILE_TEXT, "Problem report", None, |_| {});
+                widgets::note(ui, "Logs, tracking quality and driver errors in one file. The button is at the top of this page.");
             });
         },
     );

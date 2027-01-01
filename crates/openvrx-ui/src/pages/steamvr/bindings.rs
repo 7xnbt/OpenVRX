@@ -181,15 +181,13 @@ pub fn card(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
         ctx.state.steamvr.bindings.compare(config);
     }
     widgets::card(ui, |ui| {
-        let detail = "Which buttons do what in each application, as you chose or made it in SteamVR";
         let again = |ui: &mut Ui| {
             if widgets::icon_button(ui, icons::ARROWS_CLOCKWISE, "Look again").clicked() {
                 let state = &mut ctx.state.steamvr.bindings;
                 (state.rows, state.done) = (None, None);
             }
         };
-        widgets::card_header(ui, icons::GAME_CONTROLLER, "Import controller bindings", Some(detail), again);
-        ui.add_space(6.0);
+        widgets::card_header(ui, icons::GAME_CONTROLLER, "Import controller bindings", None, again);
         let state = &mut ctx.state.steamvr.bindings;
         match &mut state.rows {
             None => {
@@ -200,7 +198,7 @@ pub fn card(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
                 ui.ctx().request_repaint_after(Duration::from_millis(200));
             }
             Some(Err(why)) => note(ui, why),
-            Some(Ok(rows)) if rows.is_empty() => note(ui, "Every application uses its own bindings in SteamVR, so there is nothing to import."),
+            Some(Ok(rows)) if rows.is_empty() => note(ui, "You changed no buttons in SteamVR, so there is nothing to import"),
             Some(Ok(rows)) => {
                 list(ui, rows);
                 let marked = rows.iter().filter(|row| row.on).count();
@@ -219,8 +217,8 @@ pub fn card(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
             None => {}
             Some(Ok(text)) => {
                 widgets::callout(ui, icons::CHECK_CIRCLE, Tone::Ok, text);
-                note(ui, "The page of an application has its bindings, to change them or to go back to its own.");
-                if ui.add(Btn::ghost("Applications").icon(icons::APP_WINDOW).small()).clicked() {
+                note(ui, "You can change them on the page of each app");
+                if ui.add(Btn::ghost("Apps").icon(icons::APP_WINDOW).small()).clicked() {
                     ctx.state.apps.open = None;
                     ctx.actions.push(AppAction::Navigate(Page::Apps));
                 }
@@ -287,6 +285,10 @@ fn is_for_same(a: &Found, b: &Found) -> bool {
     a.controller == b.controller && a.app_key.to_lowercase() == b.app_key.to_lowercase()
 }
 
+/// Said of a binding that can't do all that it does in SteamVR; the pointer
+/// on it shows what.
+const DIFFERS: &str = "Not quite the same as in SteamVR";
+
 /// One that can be imported; true when its box was clicked.
 fn entry(ui: &mut Ui, found: &Found, usable: &Usable, mine: Mine, on: &mut bool) -> bool {
     let mut changed = false;
@@ -312,8 +314,9 @@ fn entry(ui: &mut Ui, found: &Found, usable: &Usable, mine: Mine, on: &mut bool)
                 };
                 let title = if usable.title.is_empty() { String::new() } else { format!("\u{201C}{}\u{201D}, ", usable.title) };
                 note_small(ui, &format!("{} · {title}{source}", controller_name(&found.controller)));
-                for text in &usable.notes {
-                    note_small(ui, text);
+                if !usable.notes.is_empty() {
+                    let differs = RichText::new(format!("{} {DIFFERS}", icons::INFO)).font(font::regular(12.0)).color(palette().text_dim);
+                    ui.add(egui::Label::new(differs).wrap()).on_hover_text(usable.notes.join("\n"));
                 }
             });
         });

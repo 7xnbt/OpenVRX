@@ -246,7 +246,7 @@ fn try_out(world: &World, case: &Case) {
     let devices = world.take(case.device, false);
     // Two profiles are called something else in OpenXR 1.1.
     let wants = Wants { extensions: &["XR_FB_touch_controller_pro", "XR_META_touch_controller_plus"], ..NEW };
-    let app = App::focused(&wants, Drawing::Direct3D11);
+    let app = App::focused(&wants, Drawing::USUAL);
     let set = app.action_set("play", 0);
     let (mut inputs, mut bindings) = (Vec::new(), Vec::new());
     for (hand, side, own) in [(0, "left", case.left), (1, "right", case.right)] {

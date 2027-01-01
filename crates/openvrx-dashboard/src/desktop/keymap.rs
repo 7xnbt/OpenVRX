@@ -1,5 +1,5 @@
-//! The keyboard: which keys it has, what they write with the layout Windows
-//! uses, and what pressing one means.
+//! The keyboard: which keys it has, what they write with the layout the user
+//! has, and what pressing one means.
 //!
 //! Keys that write characters are named by their scan codes, the numbers a
 //! real keyboard sends.  Typing on the PC's desktop sends just those, so that
@@ -8,11 +8,9 @@
 
 use std::collections::BTreeMap;
 
-use windows::Win32::Globalization::{NormalizationC, NormalizeString};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyboardLayout, MapVirtualKeyExW, ToUnicodeEx, HKL, MAPVK_VSC_TO_VK_EX, VK_CONTROL, VK_LCONTROL, VK_LSHIFT, VK_MENU, VK_RMENU, VK_SHIFT,
-};
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+#[cfg_attr(windows, path = "keymap/windows.rs")]
+#[cfg_attr(target_os = "linux", path = "keymap/linux.rs")]
+mod system;
 
 /// The keys that write characters, by rows, as scan codes.  The last row
 /// starts with the key that only European keyboards have, next to Shift.
@@ -190,7 +188,7 @@ pub struct Layout {
 }
 
 impl Default for Layout {
-    /// The American one, which is also what is left when Windows doesn't
+    /// The American one, which is also what is left when the system doesn't
     /// tell.
     fn default() -> Self {
         let rows: [(&[u16], &str, &str); 4] = [
@@ -214,42 +212,16 @@ impl Layout {
     /// The number of the layout that is active in the window the user works
     /// with; it changes when the user picks another language.
     pub fn active() -> isize {
-        // SAFETY: plain calls; a window that just closed gives thread 0, for
-        // which Windows tells the layout of this thread.
-        unsafe {
-            let thread = GetWindowThreadProcessId(GetForegroundWindow(), None);
-            GetKeyboardLayout(thread).0 as isize
-        }
+        system::active()
     }
 
-    /// Ask Windows what the keys write in the layout with this number.
+    /// Ask the system what the keys write in the layout with this number.
     pub fn read(number: isize) -> Self {
-        let layout = HKL(number as *mut core::ffi::c_void);
-        let glyph = |code: u16, level: usize| -> Glyph {
-            let mut pressed = [0u8; 256];
-            let down = |pressed: &mut [u8; 256], keys: &[u16]| keys.iter().for_each(|k| pressed[usize::from(*k)] = 0x80);
-            if level & 1 != 0 {
-                down(&mut pressed, &[VK_SHIFT.0, VK_LSHIFT.0]);
-            }
-            if level & 2 != 0 {
-                down(&mut pressed, &[VK_CONTROL.0, VK_LCONTROL.0, VK_MENU.0, VK_RMENU.0]);
-            }
-            let mut text = [0u16; 8];
-            // SAFETY: the arrays have the sizes the functions are told.  Flag
-            // 4 keeps Windows from taking an accent for typed.
-            let count = unsafe {
-                let key = MapVirtualKeyExW(u32::from(code), MAPVK_VSC_TO_VK_EX, layout);
-                ToUnicodeEx(key, u32::from(code), &pressed, &mut text, 4, layout)
-            };
-            let dead = count < 0;
-            let length = if dead { 1 } else { (count as usize).min(text.len()) };
-            let text: String = char::decode_utf16(text[..length].iter().copied()).filter_map(Result::ok).filter(|c| !c.is_control()).collect();
-            Glyph { dead: dead && !text.is_empty(), text }
-        };
         let codes = DIGITS.iter().chain(&UPPER).chain(&MIDDLE).chain(&LOWER);
+        let Some(mut glyph) = system::reader(number) else { return Self::default() };
         let keys: BTreeMap<u16, [Glyph; 4]> = codes.map(|code| (*code, [0, 1, 2, 3].map(|level| glyph(*code, level)))).collect();
         if keys.values().all(|glyphs| glyphs[0].text.is_empty()) {
-            tracing::warn!(number, "Windows doesn't tell what the keys of this layout write; the American layout is shown");
+            tracing::warn!(number, "{} doesn't tell what the keys of this layout write; the American layout is shown", system::NAME);
             return Self::default();
         }
         Self { keys }
@@ -501,11 +473,7 @@ fn with_accent(accent: char, text: &str) -> String {
         other => other,
     };
     let Some((_, mark)) = COMBINING.iter().find(|(a, _)| *a == accent) else { return apart };
-    let source: Vec<u16> = format!("{text}{mark}").encode_utf16().collect();
-    let mut composed = [0u16; 16];
-    // SAFETY: both slices carry their lengths.
-    let length = unsafe { NormalizeString(NormalizationC, &source, Some(&mut composed)) };
-    let composed = usize::try_from(length).ok().and_then(|l| composed.get(..l)).map(String::from_utf16_lossy).unwrap_or_default();
+    let composed = system::composed(&format!("{text}{mark}"));
     // Where there is no such letter the mark stays a character of its own.
     if composed.is_empty() || composed.contains(*mark) {
         apart
@@ -636,7 +604,7 @@ mod tests {
     }
 
     #[test]
-    fn windows_tells_what_the_active_layout_writes() {
+    fn the_system_tells_what_the_active_layout_writes() {
         let layout = Layout::read(Layout::active());
         // Every layout has digits, with or without Shift.
         let digit = |code| [false, true].iter().any(|shift| layout.glyph(code, *shift, false).text.chars().any(|c| c.is_numeric()));

@@ -6,8 +6,9 @@
 //! image changes hands, and how a texture the program made itself is copied.
 //! That is what [`GraphicsDevice`] and [`SwapchainImages`] cover.
 //!
-//! On Linux the runtime shares no textures yet, so there is no
-//! [`GraphicsDevice`] for any graphics API.
+//! On Linux the textures are the compositor's Vulkan images, and only programs
+//! that draw with Vulkan can open them so far.  That includes Windows games:
+//! Proton draws with Vulkan for them.
 //!
 //! # A program that draws into the images (OpenXR)
 //!
@@ -35,10 +36,9 @@
 //!
 //! Each API has rules about who may use its device or queue when.  Both VR
 //! APIs pass them on to the program, so nothing in here checks them; the
-//! documentation of [`d3d11::Direct3D11`], [`d3d12::Direct3D12`],
-//! [`vulkan::Vulkan`] and [`opengl::OpenGl`] says which functions touch what.
+//! documentation of `Direct3D11`, `Direct3D12`, [`vulkan::Vulkan`] and
+//! `OpenGl` says which functions touch what.
 
-#[cfg(windows)]
 mod copying;
 #[cfg(windows)]
 pub mod d3d11;
@@ -46,7 +46,6 @@ pub mod d3d11;
 pub mod d3d12;
 #[cfg(windows)]
 pub mod opengl;
-#[cfg(windows)]
 pub mod vulkan;
 
 use std::ffi::c_void;
@@ -58,7 +57,7 @@ use openvrx_ipc::formats::{self, FORMATS};
 use openvrx_ipc::session::SwapchainRequest;
 
 use crate::foveation::{EyeArea, Foveated, Zones};
-use crate::handles::Handle;
+use crate::handles::{Fence, Handle};
 use crate::session::Session;
 use crate::swapchain::Swapchain;
 use crate::ClientError;
@@ -102,7 +101,7 @@ pub trait SwapchainImages: Send + Sync {
 pub struct Source {
     /// What it is depends on the API: a pointer to an `ID3D11Texture2D`, to
     /// an `ID3D12Resource` or to a [`vulkan::VulkanImage`], or an OpenGL name
-    /// that went through [`opengl::texture`] or [`opengl::render_buffer`].
+    /// that went through `opengl::texture` or `opengl::render_buffer`.
     pub texture: *mut c_void,
     /// Array slice.
     pub slice: u32,
@@ -123,13 +122,13 @@ pub struct SourceInfo {
 
 /// The program's graphics device.  There is one object per session.
 pub trait GraphicsDevice: Send + Sync {
-    /// LUID of the adapter it is on, when the API tells.  It has to be the
-    /// compositor's.
+    /// LUID of the adapter it is on, when the API tells, and on Linux
+    /// [`vulkan::card_number`].  It has to be the compositor's.
     fn adapter_luid(&self) -> Option<u64>;
 
     /// Open the session's fence.  Needed once, before
     /// [`GraphicsDevice::signal`].
-    fn import_fence(&self, fence: Handle) -> Result<(), ClientError>;
+    fn import_fence(&self, fence: Fence) -> Result<(), ClientError>;
 
     /// Have the GPU set the fence to `value` after everything the program
     /// asked of it so far.
@@ -169,7 +168,7 @@ pub trait GraphicsDevice: Send + Sync {
     /// Open the images of a swapchain, which was asked for with `request`
     /// after [`GraphicsDevice::adapt_request`].  They are there for the
     /// program to draw into.  Whether OpenGL sees what the compositor draws
-    /// into them depends on [`opengl::Sharing`].
+    /// into them depends on its `Sharing`.
     fn import_images(&self, images: Vec<Handle>, request: &SwapchainRequest) -> Result<Box<dyn SwapchainImages>, ClientError>;
 
     /// Look at a texture of the program.
@@ -260,7 +259,6 @@ impl OpenSwapchain {
 
 /// What Vulkan and OpenGL have to ask for: textures whose slices they look
 /// for in the same places as Direct3D 11.  See [`USAGE_ALL_MIPS`](openvrx_ipc::session::USAGE_ALL_MIPS).
-#[cfg(windows)]
 fn with_matching_slices(mut request: SwapchainRequest) -> SwapchainRequest {
     if request.array_size > 1 && request.mip_count > 1 {
         request.usage |= openvrx_ipc::session::USAGE_ALL_MIPS;

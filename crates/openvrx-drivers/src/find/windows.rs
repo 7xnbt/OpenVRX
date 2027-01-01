@@ -15,6 +15,11 @@ pub(super) fn registrations() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|base| PathBuf::from(base).join("openvr").join("openvrpaths.vrpath"))
 }
 
+/// A folder that this file names.
+pub(super) fn named_folder(path: &str) -> PathBuf {
+    PathBuf::from(path)
+}
+
 /// Folders where programs are installed, in which drivers that nothing
 /// registered may be: `Program Files` and `Program Files (x86)`.  Callers
 /// add Steam's game folders.

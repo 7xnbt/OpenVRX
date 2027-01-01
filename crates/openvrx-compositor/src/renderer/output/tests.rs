@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use glam::{Quat, Vec3};
-use openvrx_config::OutputChoice;
+use openvrx_config::{ColorConfig, OutputChoice};
 use openvrx_core::display::{DriverDirectMode, EdidId, HeadsetOutput, SwapTextureDesc};
 use openvrx_core::time::{shared_now_ns, SystemClock};
 use openvrx_ipc::formats::RGBA8_SRGB;
@@ -15,7 +15,8 @@ use super::fakes::{Direct, Passing, Screen, Taken};
 use super::monitor::tests::panel;
 use super::{better_card, open, Moment, Output, Refused, Runners, Shown, Wanted};
 use crate::gpu::{cards, AdapterChoice, Card, Gpu};
-use crate::renderer::paint::tests::bench::{close, display, Bench, SIDE};
+use crate::renderer::paint::grade::Grade;
+use crate::renderer::paint::tests::bench::{byte, close, display, light, Bench, SIDE};
 use crate::renderer::paint::tests::brake::Brake;
 use crate::renderer::reports::lock;
 use crate::timing::Vsync;
@@ -104,6 +105,43 @@ fn a_driver_gets_every_picture(choice: AdapterChoice) {
     drop(output);
     drop(runners);
     assert_eq!(driver.sets(), 0, "it has all of them back");
+    bench.complaints();
+}
+
+/// Both kinds of driver that take a picture: the user's colours are in it once,
+/// and only as long as there are any.
+#[test]
+fn drivers_get_the_users_colors() {
+    let mut bench = Bench::new();
+    let card = AdapterChoice::Luid(bench.gpu.luid);
+    let (direct, eyes, refresh) = Direct::new(card);
+    drop(refresh);
+    let (passing, panels) = Passing::new(card);
+    let plain = [[200, 120, 60], [30, 90, 160]];
+    let color = ColorConfig { contrast: 1.3, warmth: 0.8, ..ColorConfig::NEUTRAL };
+    let grade = Grade::of(&color).expect("not as it is");
+    let graded = plain.map(|color| grade.applied_to(color.map(light)).map(byte));
+    assert!(graded[0][2].abs_diff(plain[0][2]) > 10 && graded[1][0].abs_diff(plain[1][0]) > 10, "{graded:?}");
+    let shown = [(None, plain, 0), (Some(grade), graded, 1), (Some(grade), graded, 1), (None, plain, 0)];
+    let (to_direct, _) = wanted(&bench, HeadsetOutput::DriverDirect(Arc::clone(&direct) as _));
+    let (to_passing, _) = wanted(&bench, HeadsetOutput::Virtual(Arc::clone(&passing) as _));
+    for wanted in [&to_direct, &to_passing] {
+        let mut runners = Runners::default();
+        let mut output = open(&bench.gpu, wanted, &mut runners).expect("the driver is there").expect("an output");
+        for (number, (grade, expected, off)) in (1..).zip(shown) {
+            bench.picture.grade = grade;
+            paint(&mut bench, plain[0], plain[1]);
+            hand_over(&bench, &mut *output, &moment(number));
+            let found = if std::ptr::eq(wanted, &to_direct) {
+                let taken = eyes.recv_timeout(LONG).expect("the driver gets the picture");
+                [0, 1].map(|eye| taken.pixels[eye].at(70, 90))
+            } else {
+                let (panel, ..) = panels.recv_timeout(LONG).expect("the driver gets the picture");
+                [0, SIDE].map(|left| panel.at(left + 70, 90))
+            };
+            found.iter().zip(expected).for_each(|(found, expected)| close(*found, expected, off));
+        }
+    }
     bench.complaints();
 }
 

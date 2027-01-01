@@ -19,6 +19,17 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_R8G8B8A8_U
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory4, IDXGIResource};
 
 use crate::program::lock;
+use crate::types::texture_kind;
+
+/// A texture of the workshop.
+pub type Painting = ID3D11Texture2D;
+/// What programs would say such a texture is.
+pub const PAINTING: i32 = texture_kind::DIRECT3D;
+
+/// The texture as programs hand theirs over.
+pub fn address_of(painting: &Painting) -> *mut c_void {
+    painting.as_raw()
+}
 
 /// How long work that takes a fraction of a millisecond may take.
 const PATIENCE: Duration = Duration::from_millis(500);

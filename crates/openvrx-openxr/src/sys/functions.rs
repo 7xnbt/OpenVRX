@@ -188,4 +188,8 @@ functions! {
     PFN_xrConvertWin32PerformanceCounterToTimeKHR(XrInstance, *const i64, *mut XrTime);
     /// `xrConvertTimeToWin32PerformanceCounterKHR(instance, time, performanceCounter)`
     PFN_xrConvertTimeToWin32PerformanceCounterKHR(XrInstance, XrTime, *mut i64);
+    /// `xrConvertTimespecTimeToTimeKHR(instance, timespecTime, time)`
+    PFN_xrConvertTimespecTimeToTimeKHR(XrInstance, *const Timespec, *mut XrTime);
+    /// `xrConvertTimeToTimespecTimeKHR(instance, time, timespecTime)`
+    PFN_xrConvertTimeToTimespecTimeKHR(XrInstance, XrTime, *mut Timespec);
 }

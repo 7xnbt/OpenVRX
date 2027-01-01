@@ -29,18 +29,28 @@ pub fn pixels(size: [u32; 2], scale: f32) -> String {
         return String::new();
     }
     let [width, height] = size.map(|s| (s as f32 * scale).round());
-    format!("{width:.0} × {height:.0} for each eye")
+    format!("{width:.0} × {height:.0} per eye")
 }
 
 /// Choose a frame-rate limit: a new frame at every refresh, every second one
-/// and so on.  `note` says whose limit it is.  Returns the new one, 0 for none.
-pub fn frame_cap(ui: &mut Ui, rows: &mut Rows, cap: f32, hz: f32, note: impl FnOnce(String) -> String) -> Option<f32> {
+/// and so on.  `detail` is the row's help, unless the limit is a number
+/// between two of them.  Returns the new one, 0 for none.
+pub fn frame_cap(ui: &mut Ui, rows: &mut Rows, cap: f32, hz: f32, detail: &str) -> Option<f32> {
     let refreshes = frame_limit::refreshes_per_frame(cap, hz);
     let names = frame_limit::STEPS.map(|step| frame_limit::rate(step, hz).to_string());
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     let selected = frame_limit::STEPS.iter().position(|step| *step == refreshes);
-    let detail = note(frame_limit::explain(cap, hz));
-    rows.choice(ui, "cap", "New frames per second", &detail, &names, selected).map(|index| frame_limit::limit_for(frame_limit::STEPS[index], hz))
+    let detail = counts_as(cap, hz).map_or(detail.into(), std::borrow::Cow::Owned);
+    rows.choice(ui, "cap", "Frame rate limit", &detail, &names, selected).map(|index| frame_limit::limit_for(frame_limit::STEPS[index], hz))
+}
+
+/// What a limit from a settings file is taken for, when it isn't one of
+/// those that are offered.
+fn counts_as(cap: f32, hz: f32) -> Option<String> {
+    let refreshes = frame_limit::refreshes_per_frame(cap, hz);
+    // More than the display shows is no limit at all.
+    let between = cap > 0.0 && cap < hz.round() - 0.5 && (cap - frame_limit::limit_for(refreshes, hz)).abs() >= 1.0;
+    between.then(|| format!("{cap:.0} counts as {}", frame_limit::rate(refreshes, hz)))
 }
 
 /// Show it.
@@ -52,7 +62,7 @@ pub fn playing(ui: &mut Ui, state: &State, act: &mut Vec<Action>) {
             closing(ui, state, &leaving, act);
             return;
         }
-        widgets::empty(ui, page, icons::PLAY_CIRCLE, "Nothing is running", "Start an application from the library, or on the PC.");
+        widgets::empty(ui, page, icons::PLAY_CIRCLE, "Nothing is running", "Start a game from the library, or on the PC.");
         return;
     };
     let left = Rect::from_min_size(page.min, vec2(276.0, page.height()));
@@ -91,7 +101,7 @@ pub fn playing(ui: &mut Ui, state: &State, act: &mut Vec<Action>) {
     if widgets::button(ui, resume, "resume", Weight::Main, icons::PLAY, "Resume", true) {
         act.push(Action::Close);
     }
-    if widgets::button(ui, quit, "quit", Weight::Plain, icons::X, "Quit this application", true) {
+    if widgets::button(ui, quit, "quit", Weight::Plain, icons::X, "Quit game", true) {
         act.push(Action::Quit(session.session));
     }
 
@@ -119,7 +129,7 @@ fn closing(ui: &Ui, state: &State, leaving: &Leaving, act: &mut Vec<Action>) {
     let words = match (asked, leaving.closing) {
         (Some(_), _) => "End it now? What isn't saved is lost.".to_owned(),
         (None, Some(closing)) => closing.words(),
-        (None, None) => "Closing for another application".to_owned(),
+        (None, None) => "Closing for another game".to_owned(),
     };
     if asked.is_some() {
         widgets::icon(ui, pos2(page.left() + 11.0, status_y), icons::WARNING, 20.0, p.warn);
@@ -156,62 +166,49 @@ fn limits(ui: &mut Ui, state: &State, key: &str, act: &mut Vec<Action>) {
     let none = ApplicationProfile::default();
     let profile = state.config.applications.get(key).unwrap_or(&none);
     let global: &CompositorConfig = &state.config.compositor;
-    // What counts for this application, and whether it is its own.
-    let note = |own: bool, text: String| {
-        if own {
-            text
-        } else if text.is_empty() {
-            "As for all applications".into()
-        } else {
-            format!("{text} · as for all")
-        }
-    };
+    // Whether what counts here is this game's own.
+    let whose = |own: bool| if own { "Only for this game" } else { "Same as everywhere" };
     ui.add_space(16.0);
-    rows::narrow_group(ui, "Only for this application", |ui, rows| {
+    rows::narrow_group(ui, "Settings for this game", |ui, rows| {
         let scale = profile.render_scale.unwrap_or(global.render_scale);
-        let detail = note(profile.render_scale.is_some(), pixels(state.compositor.render_size, scale));
-        if let Some(value) = rows.slider(ui, "app-resolution", "Resolution", &detail, scale, RESOLUTION, &percent(scale)) {
+        if let Some(value) = rows.slider(ui, "app-resolution", "Render resolution", whose(profile.render_scale.is_some()), scale, RESOLUTION, &percent(scale)) {
             act.push(edit(key, "render_scale", value, |p, v| p.render_scale = Some(v)));
         }
         let hz = if state.compositor.refresh_hz > 0.0 { state.compositor.refresh_hz } else { 90.0 };
         let cap = profile.frame_rate_cap.unwrap_or(global.frame_rate_cap);
-        if let Some(cap) = frame_cap(ui, rows, cap, hz, |text| note(profile.frame_rate_cap.is_some(), text)) {
+        if let Some(cap) = frame_cap(ui, rows, cap, hz, whose(profile.frame_rate_cap.is_some())) {
             // The one for all isn't kept as its own: it would stay when that
             // one changes.
             let own = (cap != global.frame_rate_cap).then_some(cap);
             act.push(edit(key, "frame_rate_cap", own, |p, v| p.frame_rate_cap = v));
         }
-        let view = profile.field_of_view.unwrap_or(global.field_of_view);
-        let detail = note(profile.field_of_view.is_some(), "Less is faster, but has a black edge".into());
-        if let Some(value) = rows.slider(ui, "app-view", "Field of view", &detail, view, VIEW, &percent(view)) {
-            act.push(edit(key, "field_of_view", value, |p, v| p.field_of_view = Some(v)));
-        }
         let world = profile.world_scale.unwrap_or(global.world_scale);
-        let detail = note(profile.world_scale.is_some(), "More makes the world larger".into());
-        if let Some(value) = rows.slider(ui, "app-world", "World scale", &detail, world, WORLD, &percent(world)) {
+        if let Some(value) = rows.slider(ui, "app-world", "World scale", whose(profile.world_scale.is_some()), world, WORLD, &percent(world)) {
             act.push(edit(key, "world_scale", value, |p, v| p.world_scale = Some(v)));
         }
-        let choices = [None, Some(true), Some(false)];
-        let selected = choices.iter().position(|c| *c == profile.asynchronous_reprojection);
-        let on = profile.asynchronous_reprojection.unwrap_or(global.asynchronous_reprojection);
-        let detail = note(profile.asynchronous_reprojection.is_some(), if on { "Repeated, turned with your head" } else { "Left as they are" }.into());
-        let names = ["As for all", "On", "Off"];
-        if let Some(index) = rows.choice(ui, "app-reprojection", "Late frames", &detail, &names, selected) {
-            act.push(edit(key, "asynchronous_reprojection", choices[index], |p, v| p.asynchronous_reprojection = v));
-        }
         let own_smoothing = profile.smoothing(global);
-        let choices = [None, Some(MotionSmoothing::Off), Some(MotionSmoothing::WhenLate), Some(MotionSmoothing::HalfRate)];
-        let selected = choices.iter().position(|c| *c == own_smoothing);
-        let detail = note(own_smoothing.is_some(), own_smoothing.unwrap_or(global.smoothing()).explain().into());
-        let names = choices.map(|c| c.map_or("As for all", MotionSmoothing::name));
-        if let Some(index) = rows.choice(ui, "app-smoothing", "Motion smoothing", &detail, &names, selected) {
-            act.push(edit(key, "motion_smoothing", choices[index], |p, v| p.set_smoothing(v)));
-        }
-        let own = [profile.render_scale, profile.frame_rate_cap, profile.field_of_view, profile.world_scale].iter().any(Option::is_some)
-            || profile.asynchronous_reprojection.is_some()
-            || own_smoothing.is_some();
-        let text = if own { "Use the settings for all applications again" } else { "Nothing here differs from the other applications" };
-        if rows.button(ui, "app-reset", "Reset", text, Weight::Plain, "Reset", own) {
+        // What this game has of its own can be seen.
+        let rare = profile.field_of_view.is_some() || profile.asynchronous_reprojection.is_some() || own_smoothing.is_some();
+        rows.fold(ui, "playing", "More", "", rare, |ui, rows| {
+            let view = profile.field_of_view.unwrap_or(global.field_of_view);
+            if let Some(value) = rows.slider(ui, "app-view", "Field of view", whose(profile.field_of_view.is_some()), view, VIEW, &percent(view)) {
+                act.push(edit(key, "field_of_view", value, |p, v| p.field_of_view = Some(v)));
+            }
+            let choices = [None, Some(true), Some(false)];
+            let selected = choices.iter().position(|c| *c == profile.asynchronous_reprojection);
+            let names = ["Same", "On", "Off"];
+            if let Some(index) = rows.choice(ui, "app-reprojection", "Smooth late frames", "", &names, selected) {
+                act.push(edit(key, "asynchronous_reprojection", choices[index], |p, v| p.asynchronous_reprojection = v));
+            }
+            let choices = [None, Some(MotionSmoothing::Off), Some(MotionSmoothing::WhenLate), Some(MotionSmoothing::HalfRate)];
+            let selected = choices.iter().position(|c| *c == own_smoothing);
+            let names = choices.map(|c| c.map_or("Same", MotionSmoothing::name));
+            if let Some(index) = rows.choice(ui, "app-smoothing", "Motion smoothing", "", &names, selected) {
+                act.push(edit(key, "motion_smoothing", choices[index], |p, v| p.set_smoothing(v)));
+            }
+        });
+        let own = rare || [profile.render_scale, profile.frame_rate_cap, profile.world_scale].iter().any(Option::is_some);
+        if rows.button(ui, "app-reset", "Reset these settings", "", Weight::Plain, "Reset", own) {
             act.push(edit(key, "reset", (), |p, ()| {
                 (p.render_scale, p.frame_rate_cap, p.field_of_view, p.world_scale) = (None, None, None, None);
                 p.asynchronous_reprojection = None;
@@ -227,8 +224,16 @@ mod tests {
 
     #[test]
     fn sizes_are_written_out() {
-        assert_eq!(pixels([2000, 2200], 1.5), "3000 × 3300 for each eye");
+        assert_eq!(pixels([2000, 2200], 1.5), "3000 × 3300 per eye");
         assert_eq!(pixels([0, 0], 1.0), "");
         assert_eq!(percent(1.05), "105 %");
+    }
+
+    #[test]
+    fn a_limit_nobody_can_choose_says_what_it_counts_as() {
+        assert_eq!(counts_as(53.0, 90.0).as_deref(), Some("53 counts as 45"));
+        for cap in frame_limit::STEPS.map(|step| frame_limit::limit_for(step, 90.0)).into_iter().chain([120.0]) {
+            assert_eq!(counts_as(cap, 90.0), None, "{cap}");
+        }
     }
 }

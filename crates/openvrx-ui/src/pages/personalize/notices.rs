@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use egui::{RichText, Ui};
 use openvrx_brand::icons;
-use openvrx_brand::theme::{font, palette, Tone};
+use openvrx_brand::theme::{palette, Tone};
 use openvrx_brand::widgets::{self, Btn};
 
 use super::editors::{self, Pick};
@@ -43,25 +43,21 @@ pub fn reset_notices(prefs: &mut Prefs) {
 }
 
 pub fn show_notices(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
-    let p = palette();
     let notices = &mut ctx.prefs.notices;
     widgets::setting_row(ui, "Show", "Errors are always shown", |ui| {
         widgets::segmented(ui, "notice-level", &mut notices.level, &NoticeLevel::ALL.map(|level| (level, level.label())));
     });
-    ui.label(RichText::new("Where").font(font::regular(14.0)).color(p.text_strong));
-    widgets::chips(ui, "notice-place", &mut notices.place, &NoticePlace::ALL.map(|place| (place, place.label())));
-    if notices.place == NoticePlace::StatusWindow {
-        ui.label(
-            RichText::new("At the bottom right of the screen while the status window is minimized.").font(font::regular(12.5)).color(p.text_dim),
-        );
-    }
+    let help = if notices.place == NoticePlace::StatusWindow { "In a corner while that is minimized" } else { "" };
+    widgets::setting_row(ui, "Where", help, |ui| {
+        widgets::dropdown(ui, "notice-place", &mut notices.place, &NoticePlace::ALL.map(|place| (place, place.label())))
+    });
     widgets::setting_row(ui, "How long", "Errors stay four seconds longer", |ui| {
         ui.add(widgets::slider(&mut notices.seconds, Notices::SECONDS).suffix(" s").step_by(1.0).decimals(0));
     });
-    widgets::setting_row(ui, "At most", "The oldest makes room for a new one", |ui| {
+    widgets::setting_row(ui, "At most", "", |ui| {
         ui.add(widgets::slider(&mut notices.most, Notices::MOST).decimals(0));
     });
-    if ui.add(Btn::secondary("Show an example").icon(icons::BELL_RINGING).small()).clicked() {
+    if ui.add(Btn::secondary("Show an example").icon(icons::BELL_RINGING)).clicked() {
         let example = Notice::new(Tone::Info, "This is an example", "Notifications appear here, like this one.");
         ctx.actions.push(AppAction::NotifyExample(example));
     }

@@ -1,5 +1,9 @@
 //! What Windows does for the runtime as a whole.
 
+mod session;
+
+use tokio::sync::mpsc::UnboundedReceiver;
+
 use crate::daemon::Daemon;
 
 /// End this process with an exit code.  Windows ends its other threads first,
@@ -8,24 +12,33 @@ pub fn end_process(code: i32) -> ! {
     std::process::exit(code)
 }
 
-/// Notices that the user ends the runtime from its console.
-pub struct Told;
+/// Notices that somebody ends the runtime: the user from its console, or
+/// Windows because the user signs out or shuts the PC down.
+pub struct Told {
+    session: UnboundedReceiver<&'static str>,
+}
 
 impl Told {
     /// Get ready for it.
     pub fn listen() -> Self {
-        Self
+        Self { session: session::listen() }
     }
 
     /// Wait until the runtime is to end, by this or by `daemon`.
     pub async fn wait(&mut self, daemon: &Daemon) {
-        match tokio::signal::ctrl_c().await {
-            Ok(()) => tracing::info!("Ctrl+C was pressed"),
-            // Without a console there is nothing to wait for.
-            Err(error) => {
-                tracing::debug!(%error, "Ctrl+C can't be noticed");
-                daemon.stopped().await;
+        let console = async {
+            match tokio::signal::ctrl_c().await {
+                Ok(()) => tracing::info!("Ctrl+C was pressed"),
+                // Without a console there is nothing to wait for.
+                Err(error) => {
+                    tracing::debug!(%error, "Ctrl+C can't be noticed");
+                    daemon.stopped().await;
+                }
             }
+        };
+        tokio::select! {
+            () = console => {}
+            Some(why) = self.session.recv() => tracing::info!("{why}: the runtime is to end"),
         }
     }
 }

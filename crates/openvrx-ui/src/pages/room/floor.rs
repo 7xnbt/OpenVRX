@@ -2,12 +2,13 @@
 //! the room that is there.
 
 use egui::{vec2, RichText, Ui};
-use glam::Vec3;
+use glam::{Quat, Vec3};
 use openvrx_brand::icons;
 use openvrx_brand::theme::{palette, Tone};
 use openvrx_brand::widgets::{self, Btn};
 use openvrx_core::device::{DeviceClass, DeviceSnapshot};
-use openvrx_room_setup::{CalibrationQuality, FloorSearch, FloorStep, Lying, RoomSetup, Stage};
+use openvrx_core::pose::TrackingResult;
+use openvrx_room_setup::{CalibrationQuality, FloorSearch, FloorStep, Lying, RoomSetup, Stage, HEADSET_ON_FLOOR_M};
 
 use super::{change_now, head};
 use crate::model::display_name;
@@ -22,6 +23,8 @@ pub struct FloorCal {
     pub(super) part: f32,
     /// Something lies still, but the user has to say whether on the floor.
     pub(super) unsure: Option<Lying>,
+    /// A controller was seen, so trackers don't count.
+    with_controllers: bool,
     purpose: Purpose,
 }
 
@@ -39,7 +42,7 @@ pub enum Purpose {
 pub fn measure(ctx: &mut PageCtx<'_>, only: Option<u32>, purpose: Purpose) {
     let state = &mut ctx.state.room;
     state.floor_problem = None;
-    state.floor = Some(FloorCal { search: FloorSearch::new(only), only, part: 0.0, unsure: None, purpose });
+    state.floor = Some(FloorCal { search: FloorSearch::new(only), only, part: 0.0, unsure: None, with_controllers: false, purpose });
 }
 
 /// Follow the controllers.
@@ -51,13 +54,17 @@ pub fn update(ctx: &mut PageCtx<'_>, room: &mut RoomSetup) {
         ctx.state.room.floor = None;
     }
     let Some(cal) = ctx.state.room.floor.as_mut().filter(|cal| cal.unsure.is_none()) else { return };
-    let tracked = |class: DeviceClass| model.devices.iter().filter(move |d| d.connected && d.descriptor.class == class && d.pose.result.is_valid());
+    // Places that are only guessed, such as those out of range, are no help.
+    let measured = model.devices.iter().filter(|d| d.connected && d.pose.result == TrackingResult::Valid);
+    let tracked = |class: DeviceClass| measured.clone().filter(move |d| d.descriptor.class == class);
     let mut devices: Vec<&DeviceSnapshot> = tracked(DeviceClass::Controller).collect();
     // Trackers are worn on feet: they only count when one was chosen, or
-    // there is nothing else.
-    let alone = devices.is_empty() && cal.only.is_none();
+    // there is nothing else.  A controller on the floor may be hidden for a
+    // while.
+    cal.with_controllers |= !devices.is_empty();
+    let alone = !cal.with_controllers && cal.only.is_none();
     devices.extend(tracked(DeviceClass::GenericTracker).filter(|d| alone || cal.only == Some(d.descriptor.id.0)));
-    let places: Vec<(u32, Vec3)> = devices.iter().map(|d| (d.descriptor.id.0, d.pose.position)).collect();
+    let places: Vec<(u32, Vec3, Quat)> = devices.iter().map(|d| (d.descriptor.id.0, d.pose.position, d.pose.orientation)).collect();
     match cal.search.follow(&places, head.map(|(place, _)| place.y), now) {
         FloorStep::Waiting(part) => cal.part = part,
         FloorStep::Ask(lying) => cal.unsure = Some(lying),
@@ -71,6 +78,13 @@ pub fn update(ctx: &mut PageCtx<'_>, room: &mut RoomSetup) {
             }
         }
     }
+}
+
+/// Where the floor is if the headset lies on it.  The floor may cover its
+/// cameras, and where it is then only guessed to be is no help.
+pub(super) fn below_headset(ctx: &PageCtx<'_>) -> Option<f32> {
+    let headset = ctx.model.devices.iter().find(|d| d.descriptor.class == DeviceClass::HeadMountedDisplay);
+    headset.filter(|d| d.pose.result == TrackingResult::Valid).map(|d| d.pose.position.y - HEADSET_ON_FLOOR_M)
 }
 
 /// The floor is where this device lies.

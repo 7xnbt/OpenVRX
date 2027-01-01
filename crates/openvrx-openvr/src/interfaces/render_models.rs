@@ -5,6 +5,12 @@
 //! loaded stays until the program says goodbye: programs ask for a model part
 //! by part, and give each part back before they ask for the next.
 
+#[cfg(windows)]
+mod direct3d;
+#[cfg(not(windows))]
+#[path = "render_models/no_direct3d.rs"]
+mod direct3d;
+
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
@@ -13,12 +19,7 @@ use std::thread::JoinHandle;
 
 use openvrx_assets::parts::{Controls, Part, Place, NOWHERE_ELSE};
 use openvrx_assets::{RenderModel, Rgba, SteamVrInstall};
-use windows::core::Interface;
-use windows::Win32::Graphics::Direct3D11::{
-    ID3D11Device, ID3D11Texture2D, D3D11_BIND_SHADER_RESOURCE, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
-};
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_SAMPLE_DESC};
-
+use self::direct3d::{free_texture_d3d11, load_into_texture_d3d11, load_texture_d3d11};
 use crate::abi::{error_codes, method, In, Method, Name, Out, Text};
 use crate::interfaces::input;
 use crate::program::Program;
@@ -76,8 +77,9 @@ pub struct Vertex {
     uv: [f32; 2],
 }
 
-/// A model (`RenderModel_t`).
-#[repr(C)]
+/// A model (`RenderModel_t`), packed on Linux.
+#[cfg_attr(windows, repr(C))]
+#[cfg_attr(not(windows), repr(C, packed(4)))]
 #[derive(Debug, Clone, Copy)]
 pub struct ModelView {
     vertices: *const Vertex,
@@ -87,8 +89,9 @@ pub struct ModelView {
     texture: i32,
 }
 
-/// A picture (`RenderModel_TextureMap_t`).
-#[repr(C)]
+/// A picture (`RenderModel_TextureMap_t`), packed on Linux.
+#[cfg_attr(windows, repr(C))]
+#[cfg_attr(not(windows), repr(C, packed(4)))]
 #[derive(Debug, Clone, Copy)]
 pub struct TextureView {
     width: u16,
@@ -114,7 +117,11 @@ pub struct ControllerMode {
     scroll_wheel: u8,
 }
 
-layouts! { Vertex = 32, ModelView = 32, TextureView = 24, ComponentState = 100, ControllerMode = 1 }
+layouts! { Vertex = 32, ComponentState = 100, ControllerMode = 1 }
+#[cfg(windows)]
+layouts! { ModelView = 32, TextureView = 24 }
+#[cfg(not(windows))]
+layouts! { ModelView = 28, TextureView = 20 }
 
 /// Bits of [`ComponentState::properties`].
 mod property {
@@ -178,7 +185,9 @@ unsafe impl Sync for Mesh {}
 
 struct Texture {
     path: PathBuf,
-    /// The picture, then smaller ones down to a single pixel.
+    /// The picture, then smaller ones down to a single pixel.  `view` points
+    /// into the first; only Direct3D wants the others.
+    #[cfg_attr(not(windows), allow(dead_code))]
     levels: Vec<Rgba>,
     view: TextureView,
 }
@@ -412,78 +421,6 @@ fn load_texture(program: &Program, id: i32, texture: Out<*const TextureView>) ->
             ModelError::NONE
         }
         _ => ModelError::INVALID_ARG,
-    }
-}
-
-fn load_texture_d3d11(program: &Program, id: i32, device: *mut c_void, texture: Out<*mut c_void>) -> ModelError {
-    // SAFETY: the program says that it's a Direct3D 11 device, and keeps it
-    // during the call.
-    let device = unsafe { ID3D11Device::from_raw_borrowed(&device) };
-    let (Some(known), Some(device), true) = (program.states.render_models.texture(id), device, texture.is_wanted()) else {
-        return ModelError::INVALID_ARG;
-    };
-    let description = D3D11_TEXTURE2D_DESC {
-        Width: known.levels[0].width,
-        Height: known.levels[0].height,
-        MipLevels: known.levels.len() as u32,
-        ArraySize: 1,
-        Format: DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-        Usage: D3D11_USAGE_DEFAULT,
-        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
-        ..Default::default()
-    };
-    let levels: Vec<D3D11_SUBRESOURCE_DATA> = known
-        .levels
-        .iter()
-        .map(|level| D3D11_SUBRESOURCE_DATA { pSysMem: level.pixels.as_ptr().cast(), SysMemPitch: level.width * 4, SysMemSlicePitch: 0 })
-        .collect();
-    let mut made: Option<ID3D11Texture2D> = None;
-    // SAFETY: there is a picture of the right size for every level.
-    let result = unsafe { device.CreateTexture2D(&description, Some(levels.as_ptr()), Some(&mut made)) };
-    match (result, made) {
-        (Ok(()), Some(made)) => {
-            // The program gives it back with `FreeTextureD3D11`.
-            texture.write(made.into_raw());
-            ModelError::NONE
-        }
-        (result, _) => {
-            tracing::warn!("the texture of a model can't be made: {result:?}");
-            ModelError::INVALID_TEXTURE
-        }
-    }
-}
-
-/// Fill a texture that the program has made.
-fn load_into_texture_d3d11(program: &Program, id: i32, texture: *mut c_void) -> ModelError {
-    // SAFETY: the program says that it's a Direct3D 11 texture, and keeps it
-    // during the call.
-    let texture = unsafe { ID3D11Texture2D::from_raw_borrowed(&texture) };
-    let (Some(known), Some(texture)) = (program.states.render_models.texture(id), texture) else {
-        return ModelError::INVALID_ARG;
-    };
-    let mut description = D3D11_TEXTURE2D_DESC::default();
-    // SAFETY: plain calls; the description is ours.
-    unsafe { texture.GetDesc(&mut description) };
-    // The formats from R8G8B8A8_TYPELESS to R8G8B8A8_SINT.
-    if [description.Width, description.Height] != [known.levels[0].width, known.levels[0].height] || !(27..=32).contains(&description.Format.0) {
-        return ModelError::INVALID_TEXTURE;
-    }
-    // SAFETY: as above.
-    let Ok(context) = (unsafe { texture.GetDevice().and_then(|device| device.GetImmediateContext()) }) else {
-        return ModelError::INVALID_TEXTURE;
-    };
-    for (number, level) in known.levels.iter().enumerate().take(description.MipLevels as usize) {
-        // SAFETY: the level exists, and the picture has its size.
-        unsafe { context.UpdateSubresource(texture, number as u32, None, level.pixels.as_ptr().cast(), level.width * 4, 0) };
-    }
-    ModelError::NONE
-}
-
-fn free_texture_d3d11(_: &Program, texture: *mut c_void) {
-    if !texture.is_null() {
-        // SAFETY: the program gives back what `load_texture_d3d11` gave it.
-        drop(unsafe { ID3D11Texture2D::from_raw(texture) });
     }
 }
 

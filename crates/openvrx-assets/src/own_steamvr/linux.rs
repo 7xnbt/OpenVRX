@@ -6,7 +6,7 @@ use std::fs;
 use std::io::{Error, ErrorKind, Result};
 use std::path::{Component, Path, PathBuf};
 
-use super::{bring, Brought, Mirrored, PROGRAMS};
+use super::{bring, Brought, Mark, Mirrored, PROGRAMS};
 
 /// `libSDL2.so`, and also `libSDL2-2.0.so.0`.
 pub fn is_library(name: &Path) -> bool {
@@ -21,7 +21,7 @@ pub fn is_library_or_program(file: &Path) -> bool {
 }
 
 /// Make the copy's symbolic links what SteamVR's are.
-pub fn bring_links(from: &Path, to: &Path, folders: &[(&Path, &[&str])], done: &mut Mirrored) {
+pub fn bring_links(from: &Path, to: &Path, folders: &[(&Path, &[&str])], mark: &mut Mark, done: &mut Mirrored) {
     let mut links = Vec::new();
     folders.iter().for_each(|(folder, skip)| collect(from, folder, skip, true, &mut links));
     // Only libraries come from this one.
@@ -31,7 +31,7 @@ pub fn bring_links(from: &Path, to: &Path, folders: &[(&Path, &[&str])], done: &
     let links: BTreeSet<PathBuf> = links.into_iter().collect();
     for link in &links {
         let inside = leads_inside(from, to, link, &links);
-        match bring_link(&from.join(link), &to.join(link), inside) {
+        match bring_link(&from.join(link), &to.join(link), inside, mark) {
             Ok(Brought::Unchanged) => done.unchanged += 1,
             Ok(Brought::Linked) => done.linked += 1,
             Ok(Brought::Copied) => done.copied += 1,
@@ -91,7 +91,7 @@ fn collect(root: &Path, folder: &Path, skip: &[&str], deeper: bool, links: &mut 
 
 /// Make the same link if it leads somewhere `inside` the copy as well, else
 /// put the file there that it leads to.
-fn bring_link(source: &Path, target: &Path, inside: bool) -> Result<Brought> {
+fn bring_link(source: &Path, target: &Path, inside: bool, mark: &mut Mark) -> Result<Brought> {
     let leads_to = fs::read_link(source)?;
     let behind = match fs::canonicalize(source) {
         Ok(behind) => behind,
@@ -107,6 +107,7 @@ fn bring_link(source: &Path, target: &Path, inside: bool) -> Result<Brought> {
         if is_link && fs::read_link(target)? == leads_to {
             return Ok(Brought::Unchanged);
         }
+        mark.take_away()?;
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -120,9 +121,10 @@ fn bring_link(source: &Path, target: &Path, inside: bool) -> Result<Brought> {
         return Err(Error::other(format!("it is a link to {}, a folder that isn't part of the copy", leads_to.display())));
     }
     if is_link {
+        mark.take_away()?;
         fs::remove_file(target)?;
     }
-    bring(&behind, target)
+    bring(&behind, target, mark)
 }
 
 #[cfg(test)]
@@ -190,11 +192,12 @@ mod tests {
         fs::write(&source, "text").unwrap();
         fs::set_permissions(&source, fs::Permissions::from_mode(0o555)).unwrap();
         let target = folder.join("copied");
-        bring(&source, &target).unwrap();
+        let mut mark = Mark { file: folder.join("mark"), gone: false };
+        bring(&source, &target, &mut mark).unwrap();
         let about = [&source, &target].map(|file| fs::metadata(file).unwrap());
         assert_eq!(about[0].modified().unwrap(), about[1].modified().unwrap());
         assert_eq!(about[1].permissions().mode() & 0o777, 0o555);
-        assert!(matches!(bring(&source, &target).unwrap(), Brought::Unchanged));
+        assert!(matches!(bring(&source, &target, &mut mark).unwrap(), Brought::Unchanged));
         fs::remove_file(&source).unwrap();
         fs::remove_dir_all(&folder).unwrap();
     }

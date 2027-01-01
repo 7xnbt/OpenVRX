@@ -16,6 +16,7 @@ use openvrx_ipc::formats;
 use openvrx_ipc::session::{AppErrorCode, AppLimits, OverlayState, Sky, SkyLayout, SwapchainRequest};
 use openvrx_ipc::status::{CompositorStatus, RefreshTiming};
 
+use super::backend::texture_of;
 use super::command::{Change, Command, Link};
 use super::frame_loop::{FrameLoop, Wiring};
 use super::images::Chain;
@@ -24,6 +25,7 @@ use super::mirror::{Courier, MirrorTarget};
 use super::overlays::Overlay;
 use super::paint::shaders::Compiled;
 use super::picture::{Backdrop, Sampled};
+use super::rank;
 use super::reports::{lock, Notes, Reports};
 use super::sessions::Session;
 use super::settings::Settings;
@@ -34,7 +36,7 @@ use crate::api::{
     ApiError, BoundaryShape, CompositorApi, CompositorServices, Headset, MirrorTexture, OverlayImage, OverlaySetup, SessionActivity, SessionSetup,
     SwapchainImages,
 };
-use crate::gpu::{Gpu, SharedTexture};
+use crate::gpu::SharedTexture;
 
 /// Size of the mirror textures without a headset.
 const DEFAULT_MIRROR_SIZE: [u32; 2] = [640, 640];
@@ -90,11 +92,11 @@ impl Renderer {
     /// Start the compositor.
     pub fn start(services: CompositorServices, options: RendererOptions) -> Result<Arc<Self>, StartError> {
         let shaders = Compiled::get().map_err(StartError::Shaders)?;
-        let gpu = Gpu::new(options.adapter, options.debug).map_err(StartError::Device)?;
+        let gpu = rank::open(options.adapter, options.debug).map_err(StartError::Device)?;
         let generation = 1;
         let machine = Box::new(Machine::new(&gpu, generation, &shaders).map_err(StartError::Device)?);
         tracing::info!("the compositor draws on: {}", gpu.name);
-        super::workshop::report_precedence(&gpu);
+        rank::report_device(&gpu);
 
         // Which picture is all around is known when the settings come; until
         // then none is loaded, which takes a while, for nothing.
@@ -275,7 +277,7 @@ impl CompositorApi for Renderer {
             let request = SwapchainRequest { images: 1, ..SwapchainRequest::new(size[0], size[1], 1, formats::RGBA8_SRGB) };
             let failed = |why: String| ApiError::new(AppErrorCode::Internal, why);
             let texture = gpu.create_shared_images(&request)?.pop().ok_or_else(|| failed("no texture was made".into()))?;
-            let target = MirrorTarget::new(&gpu, &texture.texture, size).map_err(|e| failed(format!("a texture can't be drawn to: {e}")))?;
+            let target = MirrorTarget::new(&gpu, texture_of(&texture), size).map_err(|e| failed(format!("a texture can't be drawn to: {e}")))?;
             self.link.send(Command::Mirror(eye as usize, Some(target)));
             *slot = Some(OpenMirror { texture, size, generation });
         }

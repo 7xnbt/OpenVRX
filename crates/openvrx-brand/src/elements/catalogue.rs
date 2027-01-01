@@ -193,7 +193,7 @@ catalogue! {
     Toast = "toast", Windows, "Notifications", "Notification",
         "Its box; place, time and sound are under \u{201C}Notifications\u{201D}", "toast popup message",
         [Fill, Text, Border, BorderWidth, Corner, Shadow, Size, TextSize, Motion], [BorderWidth = 1.0, Corner = 12.0, TextSize = 13.3];
-    Splash = "splash", Windows, "Status window", "Start-up animation", "The logo when OpenVRX starts", "splash boot intro",
+    Splash = "splash", Windows, "Status window", "Startup animation", "The logo when OpenVRX starts", "start-up splash boot intro",
         [Motion], [];
 
     // ---- Dashboard in the headset ---------------------------------------------

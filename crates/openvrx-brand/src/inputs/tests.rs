@@ -149,6 +149,28 @@ fn a_switch_takes_the_half_that_is_clicked() {
 }
 
 #[test]
+fn a_long_explanation_stands_above_the_control_where_there_is_little_room() {
+    let ctx = context();
+    for (width, help, beside) in [
+        (600.0, "In games too, while the dashboard is closed", true),
+        (330.0, "In games too, while the dashboard is closed", false),
+        (330.0, "In games too", true),
+    ] {
+        let mut row = (0.0, Rect::NOTHING);
+        for _ in 0..3 {
+            frame(&ctx, Vec::new(), |ui| {
+                let page = Rect::from_min_size(ui.cursor().min, vec2(width, 200.0));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(page), |ui| {
+                    row = (page.top(), setting_row(ui, "In view", help, |ui| toggle(ui, &mut false).rect));
+                });
+            });
+        }
+        // Beside the text it starts as high as that, below it lower.
+        assert_eq!(row.1.top() - row.0 < 20.0, beside, "{width} {help}: {row:?}");
+    }
+}
+
+#[test]
 fn controls_stand_in_one_column() {
     let ctx = context();
     let (mut on, mut pick, mut level) = (false, 0, 0.5f32);
@@ -158,6 +180,8 @@ fn controls_stand_in_one_column() {
         frame(&ctx, Vec::new(), |ui| {
             rects.push(setting_row(ui, "Switch", "", |ui| toggle(ui, &mut on).rect));
             rects.push(setting_row(ui, "Choice", "Explained", |ui| segmented(ui, "pick", &mut pick, &[(0, "A"), (1, "B")]).rect));
+            let many = [(0, "Everything"), (1, "Warnings"), (2, "Errors only")];
+            rects.push(setting_row(ui, "Long choice", "", |ui| segmented(ui, "many", &mut pick, &many).rect));
             rects.push(setting_row(ui, "Slider", "", |ui| ui.add(slider(&mut level, 0.0..=1.0).percent()).rect));
             rects.push(setting_row(ui, "Button", "", |ui| ui.add(Btn::secondary("Do it")).rect));
         });

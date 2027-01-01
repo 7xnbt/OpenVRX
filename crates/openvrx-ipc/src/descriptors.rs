@@ -6,12 +6,19 @@
 //! socket.  The messages go through readers and writers that know nothing of
 //! that, so there is a second socket beside theirs:
 //!
-//! 1. The runtime [offers](Offers::offer) a descriptor to one program, and
-//!    writes the number it gets for it into its answer, as a [`RemoteHandle`].
-//! 2. The program [fetches](fetch) the descriptor with that number, once.
+//! 1. Who has something for programs packs it into a [`Parcel`], which has a
+//!    number in this process, as a handle has on Windows.
+//! 2. The runtime [passes](pass) that on to one program, and writes the
+//!    [`RemoteHandle`] it gets for it into its answer.
+//! 3. The program [fetches](fetch) the descriptor with that, once.
 //!
-//! Numbers are random and only good for the process they were made for, which
-//! the kernel vouches for.
+//! A descriptor doesn't say what is behind it, and Vulkan has to be told how a
+//! texture was made before it opens one.  So a text goes along with it, which
+//! only its maker and the one who opens it understand
+//! (`openvrx_vulkan::share::Layout`).
+//!
+//! Numbers of remote handles are random and only good for the process they were
+//! made for, which the kernel vouches for.
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
@@ -20,15 +27,20 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::session::RemoteHandle;
 
 /// How long the runtime waits for a program that has connected.  It asks right
 /// away, and everybody else waits meanwhile.
 const PATIENCE: Duration = Duration::from_millis(200);
+/// How long something waits for a program that never fetches it, because it has
+/// ended meanwhile for example.  Textures are large.
+const KEPT: Duration = Duration::from_secs(30);
+/// Most bytes of a text.
+const LONGEST_TEXT: usize = 4096;
 /// Answer with a descriptor.
 const HERE: u8 = 1;
 /// Answer without one.
@@ -41,10 +53,85 @@ fn beside(endpoint: &Path) -> PathBuf {
     path.into()
 }
 
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What is in a parcel, or what came out of one.
+#[derive(Debug)]
+pub struct Contents {
+    /// The descriptor.
+    pub descriptor: OwnedFd,
+    /// What its maker says about it.
+    pub about: String,
+}
+
+/// The parcels of this process.
+static PARCELS: Mutex<Parcels> = Mutex::new(Parcels { last: 0, open: Vec::new() });
+
+struct Parcels {
+    last: u64,
+    open: Vec<(u64, Arc<Contents>)>,
+}
+
+/// A texture, or whatever else programs may get.  Its number is good within
+/// this process and as long as this lives, and is never used for another one.
+/// What was passed on is the program's own, and stays.
+#[derive(Debug)]
+pub struct Parcel {
+    number: u64,
+    contents: Arc<Contents>,
+}
+
+impl Parcel {
+    /// Pack something.  The text can have 4096 bytes.
+    pub fn new(descriptor: OwnedFd, about: String) -> io::Result<Self> {
+        if about.len() > LONGEST_TEXT {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{} bytes of text can't go along with a descriptor", about.len())));
+        }
+        let contents = Arc::new(Contents { descriptor, about });
+        let mut parcels = locked(&PARCELS);
+        parcels.last += 1;
+        let number = parcels.last;
+        parcels.open.push((number, Arc::clone(&contents)));
+        Ok(Self { number, contents })
+    }
+
+    /// Its number, which is never 0.
+    pub fn number(&self) -> u64 {
+        self.number
+    }
+
+    /// What is in it.
+    pub fn contents(&self) -> &Contents {
+        &self.contents
+    }
+}
+
+impl Drop for Parcel {
+    fn drop(&mut self) {
+        locked(&PARCELS).open.retain(|(number, _)| *number != self.number);
+    }
+}
+
+/// The socket of the runtime in this process.
+static OF_THE_RUNTIME: Mutex<Weak<Shared>> = Mutex::new(Weak::new());
+
+/// Keep what is in the parcel `number` for the process `to`, which has half a
+/// minute to [`fetch`] it.  The runtime has to be listening
+/// ([`crate::transport::Listener`]).
+pub fn pass(to: u32, number: u64) -> io::Result<RemoteHandle> {
+    let contents = locked(&PARCELS).open.iter().find(|(n, _)| *n == number).map(|(_, contents)| Arc::clone(contents));
+    let contents = contents.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("there is no parcel {number} for programs")))?;
+    let shared = locked(&OF_THE_RUNTIME).upgrade().ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "the runtime isn't listening for programs"))?;
+    shared.offer(to, contents.descriptor.try_clone()?, contents.about.clone())
+}
+
 struct Offer {
     /// Process it is for.
     to: u32,
-    descriptor: OwnedFd,
+    contents: Contents,
+    since: Instant,
 }
 
 #[derive(Default)]
@@ -55,7 +142,30 @@ struct Shared {
 
 impl Shared {
     fn offers(&self) -> MutexGuard<'_, HashMap<u64, Offer>> {
-        self.offers.lock().unwrap_or_else(PoisonError::into_inner)
+        locked(&self.offers)
+    }
+
+    fn offer(&self, to: u32, descriptor: OwnedFd, about: String) -> io::Result<RemoteHandle> {
+        let mut offers = self.offers();
+        loop {
+            let number = random()?;
+            // 0 stands for no handle.
+            if number != 0 && !offers.contains_key(&number) {
+                offers.insert(number, Offer { to, contents: Contents { descriptor, about }, since: Instant::now() });
+                return Ok(RemoteHandle { pid: std::process::id(), handle: number });
+            }
+        }
+    }
+
+    /// Let go of what has waited for longer than `kept`.
+    fn tidy(&self, kept: Duration) {
+        self.offers().retain(|_, offer| {
+            let keep = offer.since.elapsed() < kept;
+            if !keep {
+                tracing::info!(pid = offer.to, "a program hasn't fetched a texture or fence that it asked for");
+            }
+            keep
+        });
     }
 
     /// Answer one program.
@@ -72,7 +182,13 @@ impl Shared {
             offers.get(&number).is_some_and(|offer| offer.to == from).then(|| offers.remove(&number)).flatten()
         };
         match offer {
-            Some(offer) => send(&stream, &offer.descriptor),
+            Some(Offer { contents, .. }) => {
+                send(&stream, &contents.descriptor)?;
+                // `Parcel::new` and `Offers::offer` see to it that the length
+                // fits.
+                stream.write_all(&(contents.about.len() as u16).to_le_bytes())?;
+                stream.write_all(contents.about.as_bytes())
+            }
             None => {
                 tracing::warn!(pid = from, "a program asked for a texture or fence that isn't there for it");
                 stream.write_all(&[NO_SUCH_OFFER])
@@ -108,23 +224,20 @@ impl Offers {
         Ok(Self { shared, path, thread: Some(thread) })
     }
 
-    /// Keep `descriptor` for the process `to` until it fetches it, or until
-    /// [`Offers::withdraw`].
-    pub fn offer(&self, to: u32, descriptor: OwnedFd) -> io::Result<RemoteHandle> {
-        let mut offers = self.shared.offers();
-        loop {
-            let number = random()?;
-            // 0 stands for no handle.
-            if number != 0 && !offers.contains_key(&number) {
-                offers.insert(number, Offer { to, descriptor });
-                return Ok(RemoteHandle { pid: std::process::id(), handle: number });
-            }
-        }
+    /// The same for the runtime of this process: [`pass`] goes there.
+    pub fn open_for_runtime(endpoint: &Path) -> io::Result<Self> {
+        let offers = Self::open(endpoint)?;
+        *locked(&OF_THE_RUNTIME) = Arc::downgrade(&offers.shared);
+        Ok(offers)
     }
 
-    /// The process `to` is gone, or has no session any more.
-    pub fn withdraw(&self, to: u32) {
-        self.shared.offers().retain(|_, offer| offer.to != to);
+    /// Keep `descriptor` for the process `to` until it fetches it, for half a
+    /// minute at most.
+    pub fn offer(&self, to: u32, descriptor: OwnedFd, about: &str) -> io::Result<RemoteHandle> {
+        if about.len() > LONGEST_TEXT {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{} bytes of text can't go along with a descriptor", about.len())));
+        }
+        self.shared.offer(to, descriptor, about.to_owned())
     }
 
     /// How many wait to be fetched.
@@ -147,6 +260,13 @@ impl Drop for Offers {
 
 fn serve(listener: &UnixListener, shared: &Shared) {
     loop {
+        let mut poll = libc::pollfd { fd: listener.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        // SAFETY: one structure that outlives the call.
+        let nobody = unsafe { libc::poll(&mut poll, 1, KEPT.as_millis() as libc::c_int) } == 0;
+        shared.tidy(KEPT);
+        if nobody && !shared.ending.load(Ordering::Acquire) {
+            continue;
+        }
         let stream = listener.accept();
         if shared.ending.load(Ordering::Acquire) {
             return;
@@ -168,7 +288,7 @@ fn serve(listener: &UnixListener, shared: &Shared) {
 
 /// The program's side: fetch what the runtime behind `endpoint` offered as
 /// `remote`.
-pub fn fetch(endpoint: &Path, remote: RemoteHandle, timeout: Duration) -> io::Result<OwnedFd> {
+pub fn fetch(endpoint: &Path, remote: RemoteHandle, timeout: Duration) -> io::Result<Contents> {
     if remote.handle == 0 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "the runtime sent an empty handle"));
     }
@@ -178,7 +298,13 @@ pub fn fetch(endpoint: &Path, remote: RemoteHandle, timeout: Duration) -> io::Re
     stream.set_read_timeout(timeout)?;
     stream.set_write_timeout(timeout)?;
     stream.write_all(&remote.handle.to_le_bytes())?;
-    receive(&stream)
+    let descriptor = receive(&stream)?;
+    let mut length = [0; 2];
+    stream.read_exact(&mut length)?;
+    let mut about = vec![0; usize::from(u16::from_le_bytes(length))];
+    stream.read_exact(&mut about)?;
+    let about = String::from_utf8(about).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    Ok(Contents { descriptor, about })
 }
 
 /// Process id of whoever connected, from the kernel.
@@ -310,14 +436,40 @@ mod tests {
         file.into()
     }
 
+    fn text_in(file: OwnedFd) -> String {
+        let mut text = String::new();
+        File::from(file).read_to_string(&mut text).unwrap();
+        text
+    }
+
+    #[test]
+    fn a_parcel_reaches_a_program_by_its_number() {
+        let endpoint = endpoint("parcel");
+        let parcel = Parcel::new(file_with("parcel", "a texture"), "how it was made".into()).unwrap();
+        let number = parcel.number();
+        assert_ne!(number, 0);
+        let _offers = Offers::open_for_runtime(&endpoint).unwrap();
+        let remote = pass(std::process::id(), number).unwrap();
+        let again = pass(std::process::id(), number).unwrap();
+        // What was passed on stays, whatever becomes of the parcel.
+        drop(parcel);
+        for remote in [remote, again] {
+            let fetched = fetch(&endpoint, remote, SOON).unwrap();
+            assert_eq!(fetched.about, "how it was made");
+            assert!(File::from(fetched.descriptor).metadata().unwrap().len() > 0);
+        }
+        assert_eq!(pass(std::process::id(), number).unwrap_err().kind(), io::ErrorKind::NotFound);
+        let long = Parcel::new(file_with("parcel", ""), "x".repeat(LONGEST_TEXT + 1));
+        assert_eq!(long.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    }
+
     #[test]
     fn what_is_offered_can_be_fetched_once() {
         let endpoint = endpoint("once");
         let offers = Offers::open(&endpoint).unwrap();
-        let remote = offers.offer(std::process::id(), file_with("once", "a picture")).unwrap();
-        let mut text = String::new();
-        File::from(fetch(&endpoint, remote, SOON).unwrap()).read_to_string(&mut text).unwrap();
-        assert_eq!(text, "a picture");
+        let remote = offers.offer(std::process::id(), file_with("once", "a picture"), "it is 2 pixels wide").unwrap();
+        let fetched = fetch(&endpoint, remote, SOON).unwrap();
+        assert_eq!((text_in(fetched.descriptor).as_str(), fetched.about.as_str()), ("a picture", "it is 2 pixels wide"));
         assert_eq!(fetch(&endpoint, remote, SOON).unwrap_err().kind(), io::ErrorKind::NotFound);
         assert_eq!(offers.waiting(), 0);
         drop(offers);
@@ -329,11 +481,13 @@ mod tests {
     fn nobody_gets_what_is_meant_for_somebody_else() {
         let endpoint = endpoint("else");
         let offers = Offers::open(&endpoint).unwrap();
-        let remote = offers.offer(std::process::id() + 1, file_with("else", "")).unwrap();
+        let remote = offers.offer(std::process::id() + 1, file_with("else", ""), "").unwrap();
         assert_eq!(fetch(&endpoint, remote, SOON).unwrap_err().kind(), io::ErrorKind::NotFound);
         assert_eq!(offers.waiting(), 1, "it is still there for the right one");
-        offers.withdraw(std::process::id() + 1);
-        assert_eq!(offers.waiting(), 0);
+        offers.shared.tidy(SOON);
+        assert_eq!(offers.waiting(), 1, "not yet");
+        offers.shared.tidy(Duration::ZERO);
+        assert_eq!(offers.waiting(), 0, "nobody will ever fetch it");
     }
 
     #[test]
@@ -343,7 +497,7 @@ mod tests {
         let _silent = UnixStream::connect(beside(&endpoint)).unwrap();
         let gone = UnixStream::connect(beside(&endpoint)).unwrap();
         drop(gone);
-        let remote = offers.offer(std::process::id(), file_with("silent", "")).unwrap();
+        let remote = offers.offer(std::process::id(), file_with("silent", ""), "").unwrap();
         assert!(fetch(&endpoint, remote, SOON).is_ok());
     }
 
@@ -351,14 +505,12 @@ mod tests {
     fn many_can_be_fetched_at_the_same_time() {
         let endpoint = endpoint("many");
         let offers = Offers::open(&endpoint).unwrap();
-        let remotes: Vec<_> = (0..40).map(|n| (n, offers.offer(std::process::id(), file_with(&format!("many-{n}"), &n.to_string())).unwrap())).collect();
+        let remotes: Vec<_> = (0..40).map(|n| (n, offers.offer(std::process::id(), file_with(&format!("many-{n}"), &n.to_string()), "").unwrap())).collect();
         std::thread::scope(|scope| {
             for (n, remote) in remotes {
                 let endpoint = &endpoint;
                 scope.spawn(move || {
-                    let mut text = String::new();
-                    File::from(fetch(endpoint, remote, SOON).unwrap()).read_to_string(&mut text).unwrap();
-                    assert_eq!(text, n.to_string());
+                    assert_eq!(text_in(fetch(endpoint, remote, SOON).unwrap().descriptor), n.to_string());
                 });
             }
         });

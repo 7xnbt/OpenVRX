@@ -8,7 +8,6 @@ use std::sync::mpsc::channel;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use openvrx_client::graphics::d3d11::Direct3D11;
 use openvrx_client::graphics::{GraphicsDevice, OpenSwapchain};
 use openvrx_client::identity::AppIdentity;
 use openvrx_client::runtime::{ConnectOptions, RuntimeLink};
@@ -29,16 +28,12 @@ use openvrx_ipc::shared::{
 };
 use openvrx_room_setup::RoomSetup;
 use openvrx_sessions::testing::{wait_until, TestOptions, TestRuntime, HEADSET};
-use windows::core::Interface;
-use windows::Win32::Foundation::{HMODULE, RECT};
-use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_1};
-use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11DeviceContext1, ID3D11RenderTargetView, ID3D11Texture2D,
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_RENDER_TARGET_VIEW_DESC, D3D11_RENDER_TARGET_VIEW_DESC_0, D3D11_RTV_DIMENSION_TEXTURE2DARRAY,
-    D3D11_SDK_VERSION, D3D11_TEX2D_ARRAY_RTV,
-};
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
-use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, IDXGIAdapter1, IDXGIFactory4, DXGI_CREATE_FACTORY_FLAGS};
+
+#[cfg_attr(windows, path = "common/windows.rs")]
+#[cfg_attr(target_os = "linux", path = "common/linux.rs")]
+mod system;
+
+pub use system::{pixel_of, Card, Graphics};
 
 pub const SECOND: Duration = Duration::from_secs(1);
 /// `DXGI_FORMAT_R8G8B8A8_UNORM_SRGB`: what programs usually draw into.
@@ -211,28 +206,6 @@ pub fn connect(key: &str, client: ClientKind) -> Arc<RuntimeLink> {
     }
 }
 
-/// A device on the adapter with this LUID.
-pub fn create_device(luid: u64) -> (ID3D11Device, ID3D11DeviceContext) {
-    let (mut device, mut context) = (None, None);
-    unsafe {
-        let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).expect("DXGI");
-        let adapter: IDXGIAdapter1 = factory.EnumAdapterByLuid(openvrx_compositor::gpu::luid_from_u64(luid)).expect("the compositor's adapter");
-        D3D11CreateDevice(
-            &adapter,
-            D3D_DRIVER_TYPE_UNKNOWN,
-            HMODULE::default(),
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-            Some(&[D3D_FEATURE_LEVEL_11_1]),
-            D3D11_SDK_VERSION,
-            Some(&mut device),
-            None,
-            Some(&mut context),
-        )
-        .expect("a device");
-    }
-    (device.expect("a device"), context.expect("a context"))
-}
-
 /// A coloured rectangle of an image: left, top, right, bottom, and the
 /// colour as linear light.
 pub type Patch = ([i32; 4], [f32; 4]);
@@ -246,12 +219,13 @@ pub struct Panel {
     pub chain: OpenSwapchain,
 }
 
-/// A program with a Direct3D 11 device on the compositor's adapter.
+/// A program with a device on the compositor's graphics card: of Direct3D 11 on
+/// Windows, of Vulkan on Linux.
 pub struct Program {
     pub session: Arc<Session>,
-    pub graphics: Direct3D11,
-    pub device: ID3D11Device,
-    pub context: ID3D11DeviceContext,
+    // Goes before the device it uses.
+    pub graphics: Graphics,
+    pub card: Card,
 }
 
 impl Program {
@@ -262,10 +236,9 @@ impl Program {
     pub fn on(link: Arc<RuntimeLink>, kind: AppKind) -> Self {
         let session = link.open_session(AppApi::OpenXr, kind, None).expect("a session");
         let luid = link.display().expect("a display").adapter_luid.expect("the compositor has an adapter");
-        let (device, context) = create_device(luid);
-        let graphics = Direct3D11::new(&device).expect("a usable device");
+        let (card, graphics) = Card::open(luid);
         graphics.import_fence(session.take_fence().expect("the fence")).expect("the fence opens");
-        Self { session, graphics, device, context }
+        Self { session, graphics, card }
     }
 
     /// Start a scene application and wait until it may draw.
@@ -285,36 +258,11 @@ impl Program {
         self.session.open_swapchain(&self.graphics, request).expect("a swapchain")
     }
 
-    /// A view to draw into a slice of an image of 8-bit gamma-encoded
-    /// colours.
-    pub fn target(&self, chain: &OpenSwapchain, image: u32, slice: u32) -> ID3D11RenderTargetView {
-        let raw = chain.images.native()[image as usize] as *mut std::ffi::c_void;
-        let desc = D3D11_RENDER_TARGET_VIEW_DESC {
-            Format: DXGI_FORMAT(RGBA8_SRGB as i32),
-            ViewDimension: D3D11_RTV_DIMENSION_TEXTURE2DARRAY,
-            Anonymous: D3D11_RENDER_TARGET_VIEW_DESC_0 {
-                Texture2DArray: D3D11_TEX2D_ARRAY_RTV { MipSlice: 0, FirstArraySlice: slice, ArraySize: 1 },
-            },
-        };
-        let mut view = None;
-        unsafe {
-            let texture = ID3D11Texture2D::from_raw_borrowed(&raw).expect("a texture");
-            self.device.CreateRenderTargetView(texture, Some(&desc), Some(&mut view)).expect("a view");
-        }
-        view.expect("a view")
-    }
-
     /// Fill a slice of an image with one colour, then draw rectangles on it.
-    pub fn paint(&self, chain: &OpenSwapchain, image: u32, slice: u32, (ground, patches): Drawing) {
-        let view = self.target(chain, image, slice);
-        let context: ID3D11DeviceContext1 = self.context.cast().expect("Direct3D 11.1");
-        unsafe {
-            context.ClearRenderTargetView(&view, &ground);
-            for ([left, top, right, bottom], color) in patches {
-                let area = RECT { left: *left, top: *top, right: *right, bottom: *bottom };
-                context.ClearView(&view, color, Some(&[area]));
-            }
-        }
+    pub fn paint(&self, chain: &OpenSwapchain, image: u32, slice: u32, drawing: Drawing) {
+        chain.images.hand_out(image).expect("the program gets the image");
+        self.card.paint(&self.graphics, chain, image, slice, drawing);
+        chain.images.take_back(image).expect("the compositor gets it back");
     }
 
     /// Where the head will be when the frame of a ticket is seen.

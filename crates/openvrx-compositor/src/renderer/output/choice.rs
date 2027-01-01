@@ -19,6 +19,7 @@
 //! them opens it, the first problem is the one the user hears of.
 
 use super::Refused;
+#[cfg(windows)]
 use crate::gpu::{Card, Vendor};
 
 /// One way to the panel: its name for the log, and an attempt that says
@@ -47,6 +48,7 @@ pub(super) fn first_that_opens<T>(ways: Vec<Way<'_, T>>, nothing: impl FnOnce() 
 }
 
 /// Where the headset's panel was seen.
+#[cfg(windows)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Seen {
     /// Windows keeps it for headsets; it is connected to the card with this
@@ -67,6 +69,7 @@ pub(super) enum Seen {
 /// it must be.  For a monitor Windows copies the picture to the other card,
 /// which costs time, but drawing on a slower card costs more: the processor's
 /// graphics of a laptop can have the connector the headset is in.
+#[cfg(windows)]
 pub(super) fn card_to_use<'a>(current: &Card, seen: Seen, cards: &'a [Card]) -> Option<&'a Card> {
     let other = |luid: u64| cards.iter().find(|card| card.luid == luid && luid != current.luid);
     match seen {
@@ -84,6 +87,7 @@ pub(super) fn card_to_use<'a>(current: &Card, seen: Seen, cards: &'a [Card]) -> 
 /// The same when `current` may be the processor, which draws only while no card
 /// works: Microsoft's software renderer isn't among `cards`.  Every one of them
 /// is better, also when nobody knows where the headset is connected.
+#[cfg(windows)]
 pub(super) fn card_instead_of<'a>(current: &Card, seen: Option<Seen>, cards: &'a [Card]) -> Option<&'a Card> {
     let known = cards.iter().any(|card| card.luid == current.luid);
     let fastest = || cards.iter().filter(|card| !card.made_up).max_by_key(|card| card.memory).filter(|_| !known);
@@ -95,6 +99,7 @@ pub(super) fn card_instead_of<'a>(current: &Card, seen: Option<Seen>, cards: &'a
 ///
 /// SteamVR hides headsets through NVIDIA's and AMD's drivers.  Those of other
 /// makers can't do that, so there only the cable is left.
+#[cfg(windows)]
 pub(super) fn not_found(headset: &str, vendors: &[Vendor]) -> Refused {
     const RUNS: &str = "Programs run, and the VR View shows what they draw.";
     let has = |vendor: Vendor| vendors.contains(&vendor);
@@ -121,13 +126,16 @@ mod tests {
 
     use super::*;
 
+    #[cfg(windows)]
     const GB: u64 = 1 << 30;
 
+    #[cfg(windows)]
     fn card(luid: u64, vendor: Vendor, memory: u64) -> Card {
         Card { luid, name: format!("card {luid}"), vendor, memory, made_up: false }
     }
 
     /// The same card again, as Windows lists it for made-up monitors.
+    #[cfg(windows)]
     fn again(luid: u64, card: &Card) -> Card {
         Card { luid, made_up: true, ..card.clone() }
     }
@@ -191,6 +199,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn the_compositor_moves_to_the_card_windows_keeps_the_panel_on() {
         let (intel, amd) = (card(1, Vendor::Intel, 0), card(2, Vendor::Amd, 8 * GB));
         let cards = [intel.clone(), amd.clone()];
@@ -206,6 +215,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn nvidias_direct_mode_needs_one_of_nvidias_cards() {
         let (intel, nvidia) = (card(1, Vendor::Intel, 0), card(2, Vendor::Nvidia, 8 * GB));
         // As it is on the PC it was tried on: nothing changes.
@@ -222,6 +232,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn a_monitor_is_drawn_for_on_its_card_unless_that_is_slower() {
         let (intel, amd, nvidia) = (card(1, Vendor::Intel, 128 << 20), card(2, Vendor::Amd, 16 * GB), card(3, Vendor::Nvidia, 8 * GB));
         let cards = [intel.clone(), amd.clone(), nvidia.clone()];
@@ -235,6 +246,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn every_card_is_better_than_the_processor() {
         let software = card(9, Vendor::Other(0x1414), 0);
         let (intel, nvidia) = (card(1, Vendor::Intel, 128 << 20), card(2, Vendor::Nvidia, 8 * GB));
@@ -254,6 +266,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn the_words_fit_the_graphics_cards() {
         let text = |vendors: &[Vendor]| not_found("Vive", vendors).problem;
         let amd = text(&[Vendor::Amd]);

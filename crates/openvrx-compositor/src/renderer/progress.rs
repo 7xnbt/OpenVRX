@@ -8,65 +8,29 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use windows::core::{Interface, Result};
-use windows::Win32::Graphics::Direct3D11::{
-    ID3D11Fence, ID3D11Query, D3D11_ASYNC_GETDATA_DONOTFLUSH, D3D11_FENCE_FLAG_NONE, D3D11_QUERY, D3D11_QUERY_DATA_TIMESTAMP_DISJOINT,
-    D3D11_QUERY_DESC, D3D11_QUERY_TIMESTAMP, D3D11_QUERY_TIMESTAMP_DISJOINT,
-};
-
-use super::paint::tools::missing;
+use super::backend::Result;
 use crate::gpu::Gpu;
+
+#[cfg_attr(windows, path = "progress/windows.rs")]
+#[cfg_attr(target_os = "linux", path = "progress/linux.rs")]
+mod system;
 
 /// Measurements that can be under way at the same time.
 const METERS: usize = 6;
 
-/// Two time stamps, and whether they can be compared.
-struct Meter {
-    disjoint: ID3D11Query,
-    begin: ID3D11Query,
-    end: ID3D11Query,
-    /// The work that is measured; 0 for none.
-    work: u64,
-}
-
 /// The compositor's work on one graphics device.
 pub struct Progress {
-    gpu: Gpu,
-    fence: ID3D11Fence,
+    card: system::Card,
     /// Number of the last work handed over.
     submitted: u64,
     /// Those of the work under way that is no picture for the headset.
     besides: VecDeque<u64>,
-    meters: Vec<Meter>,
-    measuring: Option<usize>,
-    next: usize,
-    oldest: usize,
-}
-
-fn query(gpu: &Gpu, kind: D3D11_QUERY) -> Result<ID3D11Query> {
-    let mut query = None;
-    // SAFETY: plain COM call; the result is checked.
-    unsafe { gpu.device.CreateQuery(&D3D11_QUERY_DESC { Query: kind, MiscFlags: 0 }, Some(&mut query))? };
-    query.ok_or_else(missing)
 }
 
 impl Progress {
     /// Nothing has been done yet.
     pub fn new(gpu: &Gpu) -> Result<Self> {
-        let mut fence: Option<ID3D11Fence> = None;
-        // SAFETY: plain COM call; the result is checked.
-        unsafe { gpu.device.CreateFence(0, D3D11_FENCE_FLAG_NONE, &mut fence)? };
-        let meters = (0..METERS)
-            .map(|_| {
-                Ok(Meter {
-                    disjoint: query(gpu, D3D11_QUERY_TIMESTAMP_DISJOINT)?,
-                    begin: query(gpu, D3D11_QUERY_TIMESTAMP)?,
-                    end: query(gpu, D3D11_QUERY_TIMESTAMP)?,
-                    work: 0,
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
-        Ok(Self { gpu: gpu.clone(), fence: fence.ok_or_else(missing)?, submitted: 0, besides: VecDeque::new(), meters, measuring: None, next: 0, oldest: 0 })
+        Ok(Self { card: system::Card::new(gpu)?, submitted: 0, besides: VecDeque::new() })
     }
 
     /// Number of the last work handed over.
@@ -76,11 +40,9 @@ impl Progress {
 
     /// Number up to which the card has finished.
     pub fn done(&self) -> u64 {
-        // SAFETY: plain COM call.
-        let value = unsafe { self.fence.GetCompletedValue() };
         // A lost device reads as "everything": its textures are gone anyway,
         // but nobody must take that for a number.
-        value.min(self.submitted)
+        self.card.done().min(self.submitted)
     }
 
     /// How many pictures for the headset the card hasn't finished.
@@ -102,70 +64,21 @@ impl Progress {
 
     /// The work of a refresh begins.
     pub fn begin(&mut self) {
-        let meter = &mut self.meters[self.next];
-        // Not even the oldest measurement has ended; this work isn't
-        // measured.
-        if meter.work == 0 {
-            // SAFETY: plain COM calls on the context of this thread.
-            unsafe {
-                self.gpu.context.Begin(&meter.disjoint);
-                self.gpu.context.End(&meter.begin);
-            }
-            self.measuring = Some(self.next);
-            self.next = (self.next + 1) % METERS;
-        }
+        self.card.begin();
     }
 
     /// It is complete and goes to the card.  Returns its number.
     pub fn end(&mut self) -> Result<u64> {
         let work = self.submitted + 1;
-        // SAFETY: plain COM calls on the context of this thread.
-        unsafe {
-            if let Some(index) = self.measuring.take() {
-                let meter = &mut self.meters[index];
-                self.gpu.context.End(&meter.end);
-                self.gpu.context.End(&meter.disjoint);
-                meter.work = work;
-            }
-            self.gpu.context.Signal(&self.fence, work)?;
-        }
+        self.card.end(work)?;
         self.submitted = work;
         Ok(work)
-    }
-
-    /// Read a 64-bit or larger result if it is there already.
-    fn read<T: Default>(&self, query: &ID3D11Query) -> Option<T> {
-        let mut data = T::default();
-        // SAFETY: `data` has the size that is passed, and the callers ask for
-        // the type the query has.
-        let hr = unsafe {
-            (Interface::vtable(&self.gpu.context).base__.base__.base__.base__.GetData)(
-                Interface::as_raw(&self.gpu.context),
-                Interface::as_raw(query),
-                (&mut data as *mut T).cast(),
-                std::mem::size_of::<T>() as u32,
-                D3D11_ASYNC_GETDATA_DONOTFLUSH.0 as u32,
-            )
-        };
-        // `S_FALSE` says that it isn't there yet.
-        (hr.0 == 0).then_some(data)
     }
 
     /// The next measurement that has come in: the work and the time the card
     /// needed for it.  `None` while there isn't any.
     pub fn measured(&mut self) -> Option<(u64, Option<Duration>)> {
-        let work = self.meters[self.oldest].work;
-        if work == 0 {
-            return None;
-        }
-        let meter = &self.meters[self.oldest];
-        let scale: D3D11_QUERY_DATA_TIMESTAMP_DISJOINT = self.read(&meter.disjoint)?;
-        let (begin, end): (u64, u64) = (self.read(&meter.begin)?, self.read(&meter.end)?);
-        self.meters[self.oldest].work = 0;
-        self.oldest = (self.oldest + 1) % METERS;
-        // The card changed its speed in between: the stamps mean nothing.
-        let usable = !scale.Disjoint.as_bool() && scale.Frequency != 0 && end >= begin;
-        Some((work, usable.then(|| Duration::from_secs_f64((end - begin) as f64 / scale.Frequency as f64))))
+        self.card.measured()
     }
 }
 
@@ -173,6 +86,7 @@ impl Progress {
 mod tests {
     use super::*;
     use crate::gpu::AdapterChoice;
+    use crate::renderer::backend::hand_over;
     use std::time::Instant;
 
     #[test]
@@ -185,8 +99,7 @@ mod tests {
             progress.begin();
             assert_eq!(progress.end().expect("signalling works"), expected);
         }
-        // SAFETY: plain COM call on this thread's context.
-        unsafe { gpu.context.Flush() };
+        hand_over(&gpu).expect("it goes to the card");
         let start = Instant::now();
         let mut measured = Vec::new();
         while progress.done() < 10 || measured.len() < METERS {
@@ -200,8 +113,7 @@ mod tests {
         // Now there is room again.
         progress.begin();
         progress.end().expect("signalling works");
-        // SAFETY: as above.
-        unsafe { gpu.context.Flush() };
+        hand_over(&gpu).expect("it goes to the card");
         while progress.measured().is_none() {
             assert!(start.elapsed().as_secs() < 10);
             std::thread::yield_now();
@@ -219,13 +131,34 @@ mod tests {
             assert_eq!(progress.submitted(), work, "what it reads stays until then");
             assert!(progress.pictures_pending() <= 1);
         }
-        // SAFETY: plain COM call on this thread's context.
-        unsafe { gpu.context.Flush() };
+        hand_over(&gpu).expect("it goes to the card");
         let start = Instant::now();
         while progress.done() < 4 {
             assert!(start.elapsed().as_secs() < 5);
             std::thread::yield_now();
         }
         assert!(progress.pictures_pending() == 0 && progress.besides.is_empty());
+    }
+
+    /// Work that couldn't be done isn't counted, and what comes after it is.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn work_that_was_dropped_has_no_number() {
+        let gpu = Gpu::new(AdapterChoice::Software, true).expect("the software renderer works everywhere");
+        let mut progress = Progress::new(&gpu).expect("a clock");
+        progress.begin();
+        gpu.context.fail(openvrx_vulkan::Error::refused("something"));
+        assert!(progress.end().is_err());
+        assert_eq!((progress.submitted(), progress.done()), (0, 0));
+        // Others may hand things over in between.
+        for expected in 1..=2 * METERS as u64 {
+            progress.begin();
+            hand_over(&gpu).expect("it goes to the card");
+            assert_eq!(progress.end().expect("it goes to the card"), expected);
+            gpu.context.finish().expect("the card finishes");
+            assert_eq!(progress.done(), expected);
+            let (work, time) = progress.measured().expect("it was measured");
+            assert!(work == expected && time.is_some(), "{work} {time:?}");
+        }
     }
 }

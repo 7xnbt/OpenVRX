@@ -1,6 +1,5 @@
 //! The desktop in the room while the dashboard is closed and a game runs:
 //! who may use it, what reaches the PC, and what the game gets meanwhile.
-#![cfg(windows)]
 
 mod bench;
 

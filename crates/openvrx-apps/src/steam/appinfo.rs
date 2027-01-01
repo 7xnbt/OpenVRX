@@ -4,7 +4,9 @@
 //!
 //! * Newer versions spread it over the files `appcache\appinfo\appinfo_00.vdf`
 //!   to `appinfo_ff.vdf`.  The layout was worked out from the files of a Steam
-//!   installation of December 2026, and all of its records could be read.
+//!   installation of December 2026, and all of its records could be read.  What
+//!   the index holds about an app has no fixed length, although it was the same
+//!   for each of those: Steam itself goes by the length that is written there.
 //! * Older versions have one file, `appcache\appinfo.vdf`.  Its layout comes
 //!   from the public notes of the SteamDatabase project.  No such file was at
 //!   hand, so only the samples of the tests below were ever read.
@@ -12,7 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{BufReader, ErrorKind, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::keyvalues::{parse_binary, Names, Node, Reader};
 use crate::ScanProblem;
@@ -21,8 +23,9 @@ use crate::ScanProblem;
 const SHARD: u32 = 0x0756_442A;
 /// Its header: eleven numbers of four bytes.
 const SHARD_HEADER: usize = 44;
-/// What its index holds about one app.
-const INDEX_ENTRY: usize = 80;
+/// What its index holds about one app at least: the app, where its record is,
+/// how long that is, and how much more follows here.
+const INDEX_ENTRY: usize = 16;
 /// Every record starts with the SHA-1 of the rest.
 const CHECKSUM: usize = 20;
 
@@ -39,6 +42,7 @@ type Record = (u32, Result<Node, String>);
 pub(crate) fn read(steam: &Path, wanted: &BTreeSet<u32>, problems: &mut Vec<ScanProblem>) -> BTreeMap<u32, Node> {
     let cache = steam.join("appcache");
     let mut found = BTreeMap::new();
+    let mut unreadable: Vec<(PathBuf, String)> = Vec::new();
     let mut take = |path: &Path, records: Result<Vec<Record>, String>| match records {
         Ok(records) => {
             for (id, record) in records {
@@ -50,7 +54,7 @@ pub(crate) fn read(steam: &Path, wanted: &BTreeSet<u32>, problems: &mut Vec<Scan
                 }
             }
         }
-        Err(error) => problems.push(ScanProblem::new(path, format!("Steam's information about its apps can't be read: {error}"))),
+        Err(error) => unreadable.push((path.to_owned(), error)),
     };
 
     let folder = cache.join("appinfo");
@@ -76,7 +80,22 @@ pub(crate) fn read(steam: &Path, wanted: &BTreeSet<u32>, problems: &mut Vec<Scan
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => take(&path, Err(error.to_string())),
     }
+    problems.extend(in_one_line(unreadable));
     found
+}
+
+/// What to say about files that can't be read.  A new version of Steam may
+/// have changed all 256 of them, which is still only one thing to say.
+fn in_one_line(mut unreadable: Vec<(PathBuf, String)>) -> Option<ScanProblem> {
+    unreadable.sort();
+    let others = match unreadable.len() {
+        0 | 1 => String::new(),
+        2 => " The same goes for another file.".into(),
+        count => format!(" The same goes for {} other files.", count - 1),
+    };
+    let (path, error) = unreadable.into_iter().next()?;
+    let message = format!("Steam's information about some of its apps can't be read, so their own files have to do: {error}.{others}");
+    Some(ScanProblem::new(&path, message))
 }
 
 /// Read `length` bytes from where `file` stands.  A length that is wrong
@@ -98,8 +117,8 @@ fn number(file: &mut impl Read) -> Result<u32, String> {
 /// The names that records refer to by number.
 fn names(data: &[u8], count: u32) -> Result<Vec<String>, String> {
     let names: Vec<String> = data.split(|&byte| byte == 0).map(|name| String::from_utf8_lossy(name).into_owned()).collect();
-    // The zero byte after the last one leaves an empty piece.
-    if names.len() == count as usize + 1 {
+    // Each ends with a zero byte, so there is a piece after the last one.
+    if names.len() > count as usize {
         Ok(names)
     } else {
         Err("its table of names is damaged".into())
@@ -124,8 +143,11 @@ fn read_shard(file: &mut (impl Read + Seek), wanted: &BTreeSet<u32>) -> Result<V
     if magic != SHARD {
         return Err(format!("its format ({magic:#010x}) is unknown to this version of OpenVRX"));
     }
-    if crc32(&header[..SHARD_HEADER - 4]) != header_check || u64::from(index_length) != u64::from(apps) * INDEX_ENTRY as u64 {
+    if crc32(&header[..SHARD_HEADER - 4]) != header_check {
         return Err("its header is damaged".into());
+    }
+    if u64::from(index_length) < u64::from(apps) * INDEX_ENTRY as u64 {
+        return Err(format!("its index of {index_length} bytes is too short for {apps} apps"));
     }
     let front = part(file, u64::from(index_length) + u64::from(name_length))?;
     if crc32(&front) != index_check {
@@ -136,9 +158,11 @@ fn read_shard(file: &mut (impl Read + Seek), wanted: &BTreeSet<u32>) -> Result<V
     let start = (SHARD_HEADER + front.len()) as u64;
 
     let mut records = Vec::new();
-    for entry in index.chunks_exact(INDEX_ENTRY) {
-        let mut entry = Reader::new(entry);
-        let (id, offset, length) = (entry.u32()?, entry.u32()?, entry.u32()?);
+    let mut index = Reader::new(index);
+    for _ in 0..apps {
+        let (id, offset, length, more) = (index.u32()?, index.u32()?, index.u32()?, index.u32()?);
+        // Versions, times and checksums, which nobody needs here.
+        index.bytes(more as usize)?;
         if !wanted.contains(&id) {
             continue;
         }
@@ -148,6 +172,9 @@ fn read_shard(file: &mut (impl Read + Seek), wanted: &BTreeSet<u32>) -> Result<V
             file.seek(SeekFrom::Start(start + u64::from(offset))).map_err(|e| e.to_string()).and_then(|_| part(file, length.into()))
         };
         records.push((id, content.and_then(|data| record(&data[CHECKSUM..], Names::Table(&table)))));
+    }
+    if !index.is_empty() {
+        return Err(format!("its index goes on after its {apps} apps"));
     }
     Ok(records)
 }
@@ -221,15 +248,21 @@ pub(crate) mod samples {
 
     /// One of the many files, with these apps.
     pub fn shard(number: u32, apps: &[(u32, Node)]) -> Vec<u8> {
+        shard_with(number, apps, |_| 64)
+    }
+
+    /// The same.  `more`: how much its index holds about an app beyond what
+    /// there is about each.
+    pub fn shard_with(number: u32, apps: &[(u32, Node)], more: impl Fn(u32) -> u32) -> Vec<u8> {
         let (mut table, mut index, mut data) = (Vec::new(), Vec::new(), Vec::new());
         for (id, node) in apps {
             let mut record = vec![0xAA; CHECKSUM];
             write(std::slice::from_ref(node), &mut table, &mut record);
             let mut entry = Vec::new();
-            for field in [*id, data.len() as u32, record.len() as u32, 0x40, 1, 2, 0, 0] {
+            for field in [*id, data.len() as u32, record.len() as u32, more(*id)] {
                 entry.extend(field.to_le_bytes());
             }
-            entry.resize(INDEX_ENTRY, 0);
+            entry.resize(INDEX_ENTRY + more(*id) as usize, 0xBB);
             index.extend(entry);
             data.extend(record);
         }
@@ -303,6 +336,69 @@ mod tests {
         assert_eq!(names, [(480, "Spacewar".into()), (620980, "Cube".into())]);
         let empty = samples::shard(4, &[]);
         assert!(read_shard(&mut Cursor::new(&empty), &wanted).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_index_may_hold_more_about_one_app_than_about_another() {
+        // Steam reads the length of each, so they needn't be the same.
+        let more = |id: u32| match id {
+            480 => 64,
+            570 => 0,
+            _ => 100,
+        };
+        let file = samples::shard_with(3, &[app(480, "First"), app(570, "Other"), app(620980, "Cube"), app(620990, "Last")], more);
+        let records = read_shard(&mut Cursor::new(&file), &BTreeSet::from([480, 620980, 620990])).unwrap();
+        let names: Vec<_> = records.iter().map(|(id, node)| (*id, name(node.as_ref().unwrap()))).collect();
+        assert_eq!(names, [(480, "First".into()), (620980, "Cube".into()), (620990, "Last".into())]);
+    }
+
+    /// Write the checksums of a file anew after a change to its first part.
+    fn checked_again(mut file: Vec<u8>) -> Vec<u8> {
+        let number = |at: usize| u32::from_le_bytes(file[at..at + 4].try_into().unwrap()) as usize;
+        let front = SHARD_HEADER + number(20) + number(28);
+        let sum = crc32(&file[SHARD_HEADER..front]).to_le_bytes();
+        file[36..40].copy_from_slice(&sum);
+        let sum = crc32(&file[..40]).to_le_bytes();
+        file[40..44].copy_from_slice(&sum);
+        file
+    }
+
+    #[test]
+    fn an_index_that_contradicts_itself_is_refused_with_what_is_wrong() {
+        let good = samples::shard(3, &[app(480, "First"), app(570, "Other")]);
+        let wanted = BTreeSet::from([480]);
+        let read = |at: usize, value: u32| {
+            let mut file = good.clone();
+            file[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            read_shard(&mut Cursor::new(checked_again(file)), &wanted)
+        };
+        assert!(read(16, 2).is_ok(), "as it was");
+        assert!(read(16, 1).unwrap_err().contains("goes on after its 1 apps"));
+        assert!(read(16, 11).unwrap_err().contains("too short for 11 apps"));
+        assert!(read(16, 3).unwrap_err().contains("ends in the middle"));
+        assert!(read(SHARD_HEADER + 12, u32::MAX).unwrap_err().contains("ends in the middle"));
+    }
+
+    #[test]
+    fn many_files_that_cannot_be_read_are_one_line() {
+        let steam = crate::testing::TempFolder::new("appinfo-many");
+        let folder = steam.path().join("appcache").join("appinfo");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut unknown = samples::shard(0, &[]);
+        unknown[0] += 1;
+        let say = |files: u32| {
+            for number in 0..files {
+                std::fs::write(folder.join(format!("appinfo_{number:02x}.vdf")), &unknown).unwrap();
+            }
+            let mut problems = Vec::new();
+            assert!(read(steam.path(), &BTreeSet::from([1]), &mut problems).is_empty());
+            assert_eq!(problems.len(), 1, "{problems:?}");
+            assert!(problems[0].place.ends_with("appinfo_00.vdf") && problems[0].message.contains("0x0756442b"), "{problems:?}");
+            problems.remove(0).message
+        };
+        assert!(!say(1).contains("same goes"));
+        assert!(say(2).contains("another file"));
+        assert!(say(256).contains("255 other files"));
     }
 
     #[test]

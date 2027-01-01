@@ -73,6 +73,10 @@ again. Refreshes that showed an old picture, and pictures that were shown at
 another refresh than the one they were drawn for, are counted separately in the
 log, by `openvrxctl` and on the performance page.
 
+The colors chosen in the Video settings come last, in the program that shows
+a finished image on the panel, in a driver's texture or in VR View. The images
+themselves keep the colors they were drawn with.
+
 VR View on the monitor gets its picture from the compositor too, drawn from the
 same images. With **Combine eyes** both make one wide picture: an eye sees
 farther to its own side than towards the nose, so the left eye's image is shown
@@ -91,8 +95,13 @@ interfaces they ask for: `IVRServerDriverHost_006`, `IVRDriverInput_005`,
 others. An interface that OpenVRX doesn't have is refused with OpenVR's own
 error and listed. Nothing answers with made-up values.
 
-Which drivers run is decided by the hardware that is plugged in. A driver that
-takes the process down is noted, and left out at the next start.
+Which drivers run is decided by the hardware that is plugged in. While a driver
+starts there is a note about it. A driver that crashed the process in two starts
+in a row is left out, and so is one during three of whose starts OpenVRX ended
+for no known reason. The crash report tells whose fault it was: that of the
+driver whose code was running, or that brought the library it crashed in. "Try
+again" in the app, or another version of the driver or of OpenVRX, gives it a
+new chance.
 
 ## Tracking
 
@@ -268,8 +277,9 @@ Only `openvrx-core` is used by all others, and it depends on none of them.
 | `openvrx-room-setup` | play area, floor, drawing and checking the boundary |
 | `openvrx-steamvr-import` | reads the play areas and controller bindings of SteamVR; never writes its files |
 | `openvrx-input` | action manifests and bindings |
-| `openvrx-audio` | the headset as Windows' sound device, mirrored sound |
+| `openvrx-audio` | the headset as Windows' sound device, mirrored sound, the dashboard's own sounds |
 | `openvrx-compositor` | the picture in the headset |
+| `openvrx-vulkan` | everything that calls Vulkan, for Linux |
 | `openvrx-sessions` | programs in VR: images, overlays, events, limits |
 | `openvrx-client` | the other end of that, inside the game |
 | `openvrx-openvr` | the library that OpenVR games load |
@@ -287,8 +297,9 @@ Only `openvrx-core` is used by all others, and it depends on none of them.
 `bins/` has the programs, and `xtask/` the build of what people download
 (`cargo dist`): the single file for Windows, and the package for Linux. On GitHub
 `.github/workflows/release.yml` builds both into a draft of a release. The one for
-Linux has the app, the runtime and simulated devices. The compositor's renderer, the libraries that games load and the
-dashboard are there for Windows only so far.
+Linux has the same parts, and none of them has been tried with a real headset or a real graphics card there.
+How games find OpenVRX on Linux, also with Proton, and how the parts work together there, is in
+[linux.md](linux.md).
 
 ## Tests
 

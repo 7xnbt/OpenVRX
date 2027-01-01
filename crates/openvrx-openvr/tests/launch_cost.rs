@@ -7,6 +7,8 @@
 //! cargo test --release -p openvrx-openvr --test launch_cost -- --ignored --nocapture
 //! ```
 
+#![cfg(windows)] // It draws with Direct3D and asks Windows for its times.
+
 #[macro_use]
 mod common;
 

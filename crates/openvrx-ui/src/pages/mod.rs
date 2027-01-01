@@ -122,6 +122,7 @@ pub struct PageState {
 
 /// Draw a page body.
 pub fn show(page: Page, ui: &mut Ui, ctx: &mut PageCtx<'_>, height: f32) {
+    ui.spacing_mut().item_spacing.y = metrics::gap(CARDS_APART);
     match page {
         Page::General => general::show(ui, ctx),
         Page::Video => display::show(ui, ctx),
@@ -169,7 +170,7 @@ pub fn header_actions(page: Page, ui: &mut Ui, ctx: &mut PageCtx<'_>) {
             room::header(ui, ctx);
             if ui
                 .add(Btn::secondary("Reset seated position").icon(icons::ARMCHAIR))
-                .on_hover_text("Make the headset's current position and direction the seated origin")
+                .on_hover_text("For seated games: forward is where the headset faces now")
                 .clicked()
             {
                 ctx.send(Command::ResetSeated);
@@ -193,21 +194,21 @@ pub fn runtime_required(ui: &mut Ui, ctx: &mut PageCtx<'_>, what: &str) -> bool 
                 RuntimeView::Starting => {
                     widgets::spinner(ui, 30.0);
                     ui.add_space(6.0);
-                    ui.label(RichText::new("Starting the runtime…").font(font::semibold(16.0)).color(p.text_strong));
+                    ui.label(RichText::new("Starting VR…").font(font::semibold(16.0)).color(p.text_strong));
                     ui.label(RichText::new(format!("{what} will appear in a moment.")).color(p.text_dim));
                 }
                 RuntimeView::Stopping => {
                     widgets::spinner(ui, 30.0);
                     ui.add_space(6.0);
-                    ui.label(RichText::new("Stopping the runtime…").font(font::semibold(16.0)).color(p.text_strong));
+                    ui.label(RichText::new("Stopping VR…").font(font::semibold(16.0)).color(p.text_strong));
                 }
                 _ => {
                     ui.label(RichText::new(icons::POWER).font(font::icon(36.0)).color(p.text_faint));
                     ui.add_space(4.0);
-                    ui.label(RichText::new("The runtime isn't running").font(font::semibold(16.0)).color(p.text_strong));
+                    ui.label(RichText::new("VR isn't running").font(font::semibold(16.0)).color(p.text_strong));
                     ui.label(RichText::new(format!("Start it to see {what}.")).color(p.text_dim));
                     ui.add_space(10.0);
-                    if ui.add(Btn::primary("Start runtime").icon(icons::PLAY)).clicked() {
+                    if ui.add(Btn::primary("Start VR").icon(icons::PLAY)).clicked() {
                         ctx.actions.push(AppAction::StartRuntime);
                     }
                 }
@@ -218,16 +219,19 @@ pub fn runtime_required(ui: &mut Ui, ctx: &mut PageCtx<'_>, what: &str) -> bool 
     true
 }
 
+/// The space between two cards, far more than between the lines on one.
+pub const CARDS_APART: f32 = 20.0;
+
 /// Two columns with a fixed gap; the left takes `left_frac` of the width.
 /// `state` is handed to both sides in turn.  Each column is confined to its
 /// own rect, so a wide widget in one can't push the other off the window.
 pub fn two_columns<S: ?Sized>(ui: &mut Ui, left_frac: f32, state: &mut S, left: impl FnOnce(&mut Ui, &mut S), right: impl FnOnce(&mut Ui, &mut S)) {
-    let gap = 16.0;
+    let gap = 20.0;
     let total = ui.available_width();
     // Too narrow for two columns: stack them, as in SteamVR's settings.
     if total < 940.0 {
         ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing = vec2(8.0, metrics::gap(14.0));
+            ui.spacing_mut().item_spacing = vec2(8.0, metrics::gap(CARDS_APART));
             left(ui, state);
             right(ui, state);
         });
@@ -242,7 +246,7 @@ pub fn two_columns<S: ?Sized>(ui: &mut Ui, left_frac: f32, state: &mut S, left: 
         child.set_clip_rect(
             child.clip_rect().intersect(egui::Rect::from_min_max(egui::pos2(x - 2.0, f32::NEG_INFINITY), egui::pos2(x + w + 2.0, f32::INFINITY))),
         );
-        child.spacing_mut().item_spacing = vec2(8.0, metrics::gap(14.0));
+        child.spacing_mut().item_spacing = vec2(8.0, metrics::gap(CARDS_APART));
         child.set_width(w);
         add(&mut child, state);
         child.min_rect().height()

@@ -34,6 +34,10 @@ async fn answer(client: &Client, command: &str, arguments: &[String]) -> Done {
             let device = number(first, "turn-off <id>")?;
             order(client, Request::TurnOffDevice { device }, "its driver was asked to turn it off; it is off when `devices` says offline").await
         }
+        "try-driver" => {
+            let driver = first.ok_or("usage: try-driver <name> (`info` lists the names)")?.to_owned();
+            order(client, Request::TryDriverAgain { driver }, "it is tried again").await
+        }
         "hardware" => hardware(client).await,
         "picture" => picture(client).await,
         "sessions" => sessions(client).await,
@@ -184,6 +188,9 @@ async fn hardware(client: &Client) -> Done {
             DriverMatch::Installed { name, .. } => println!("  driver   {name}"),
             DriverMatch::Missing { name, get } => println!("  driver   {name} is missing: {get}"),
             DriverMatch::Unknown => println!("  driver   none known"),
+        }
+        if let Some(blocked) = &item.blocked {
+            println!("  problem  {blocked}");
         }
     }
     Ok(())

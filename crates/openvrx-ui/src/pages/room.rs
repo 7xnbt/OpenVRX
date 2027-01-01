@@ -282,7 +282,7 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>, height: f32) {
     }
     let Some(saved) = ctx.model.room.clone() else {
         widgets::card(ui, |ui| {
-            let msg = ctx.model.room_error.clone().unwrap_or_else(|| "Waiting for the runtime…".into());
+            let msg = ctx.model.room_error.clone().unwrap_or_else(|| "One moment…".into());
             widgets::empty_state(ui, icons::BOUNDING_BOX, "Room setup unavailable", &msg);
         });
         return;
@@ -384,26 +384,24 @@ fn summary_card(ui: &mut Ui, ctx: &mut PageCtx<'_>, room: &mut RoomSetup) {
     let itself = headset_tracking(&ctx.model.devices) == HeadsetTracking::Itself;
     widgets::card(ui, |ui| {
         let icon = if room.stationary_radius().is_some() { icons::PERSON_ARMS_SPREAD } else { icons::BOUNDING_BOX };
-        widgets::card_header(ui, icon, "Your play area", Some(room.kind_name()), |_| {});
-        ui.add_space(10.0);
+        widgets::card_header(ui, icon, "Your play area", None, |_| {});
         if let Some(place) = elsewhere(ctx) {
             let (title, text) = set_up_there(place);
             widgets::callout(ui, icons::HAND_POINTING, Tone::Info, &format!("{title}. {text}"));
-            ui.add_space(6.0);
             take_over(ui, ctx);
             return;
         }
         if there {
-            ui.label(RichText::new(room.shape_text()).font(font::semibold(20.0)).color(p.text_strong));
+            ui.label(RichText::new(format!("{} · {}", room.kind_name(), room.shape_text())).font(font::semibold(16.0)).color(p.text_strong));
             if room.floor_height.is_none() {
                 widgets::callout(ui, icons::WARNING_CIRCLE, Tone::Warn, "The floor was never measured. Set it up again, or measure it below.");
             }
         } else if itself {
-            small_note(ui, "Your headset has a floor and a boundary of its own, so nothing has to be set up here.");
+            small_note(ui, "Your headset has its own, so nothing has to be set up here");
         } else {
-            small_note(ui, "Games don't know where your floor is and how much room you have.");
+            small_note(ui, "Games don't know your floor and your space yet");
         }
-        ui.add_space(6.0);
+        ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             if ui.add(Btn::primary(if there { "Set up again" } else { "Set up" }).icon(icons::FOOTPRINTS)).clicked() {
                 steps::start(ctx, false);
@@ -449,5 +447,5 @@ fn head(ctx: &PageCtx<'_>) -> Option<(Vec3, f32)> {
 
 /// Something in smaller letters.
 fn small_note(ui: &mut Ui, text: impl Into<String>) {
-    ui.label(RichText::new(text).font(font::regular(12.5)).color(palette().text_dim));
+    widgets::note(ui, text);
 }

@@ -21,11 +21,11 @@ mod windows;
 #[cfg(not(windows))]
 pub use linux::program_folders;
 #[cfg(not(windows))]
-use linux::{library_name, path_key, registrations, BIN};
+use linux::{library_name, named_folder, path_key, registrations, BIN};
 #[cfg(windows)]
 pub use windows::program_folders;
 #[cfg(windows)]
-use windows::{library_name, path_key, registrations, BIN};
+use windows::{library_name, named_folder, path_key, registrations, BIN};
 
 /// The file that makes a folder a driver.
 const MANIFEST: &str = "driver.vrdrivermanifest";
@@ -77,7 +77,7 @@ impl DriverPlaces {
 }
 
 fn path_list(paths: &Value, key: &str) -> Vec<PathBuf> {
-    paths.get(key).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect()
+    paths.get(key).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(named_folder).collect()
 }
 
 /// Who installed a driver.

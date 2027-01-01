@@ -13,9 +13,9 @@ use super::{backgrounds, dome, PageCtx};
 use crate::pages::boundary::{hex, rgb};
 
 pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
-    let p = palette();
     let mut follow = ctx.prefs.headset_environment.follow;
-    widgets::setting_row(ui, "Like here", "The same horizon, ground, grid, background and size", |ui| widgets::toggle(ui, &mut follow));
+    let hint = "What you change in the dashboard stays until you change something here";
+    widgets::setting_row_hint(ui, "Same as here", "Uses what is chosen on this page", hint, |ui| widgets::toggle(ui, &mut follow));
     let config = ctx.config();
     if follow != ctx.prefs.headset_environment.follow {
         ctx.prefs.headset_environment.follow = follow;
@@ -25,13 +25,11 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
         }
     }
     if follow {
-        let text = "The distance between the grid's lines, the play area's outline and the devices are only in the VR View. \
-                    What you change in the dashboard stays until you change something here.";
-        ui.label(RichText::new(text).font(font::regular(12.5)).color(p.text_dim));
+        widgets::note(ui, "Without the outline of the play area and the devices");
         return;
     }
     let Some(mut config) = config else {
-        ui.label(RichText::new("These are settings of the runtime, which isn't running.").color(p.text_dim));
+        widgets::note(ui, "Start VR to change this");
         return;
     };
     let before = config.environment.clone();
@@ -43,7 +41,7 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
 
 /// The controls for surroundings that don't follow.
 fn own(ui: &mut Ui, ctx: &mut PageCtx<'_>, env: &mut EnvironmentConfig) {
-    widgets::setting_row(ui, "Show surroundings", "Off: an empty space in the horizon's color", |ui| widgets::toggle(ui, &mut env.enabled));
+    widgets::setting_row(ui, "Show surroundings", "", |ui| widgets::toggle(ui, &mut env.enabled));
     widgets::setting_row(ui, "Brightness", "", |ui| ui.add(widgets::slider(&mut env.brightness, BRIGHTNESS_RANGE).percent()));
     // A picture hides the colors, and without the surroundings there is only
     // the first.

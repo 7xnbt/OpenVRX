@@ -64,8 +64,10 @@
 //! A driver that can't start is reported as an event and in
 //! [`DriverHost::drivers`], in words that are meant for the user.  One that
 //! crashes takes the whole process with it.  Until a driver has run for a few
-//! seconds there is a note about it, so that the next start leaves it out
-//! until [`DriverHost::allow_again`] is called.  The library of a driver that was
+//! seconds there is a note about it, so that the next start knows.  One that
+//! crashed in two starts in a row, or during three of which OpenVRX ended for
+//! no known reason, is left out until [`DriverHost::allow_again`] is called or
+//! it or OpenVRX is another version.  The library of a driver that was
 //! stopped is unloaded unless something still needs it; in that case the
 //! driver can't be started again in the same process.  On Linux it is never
 //! unloaded, so a driver that ran and was stopped needs a restart of the
@@ -139,6 +141,7 @@ pub mod registry;
 pub use bridge::{BridgeCalibration, BridgeDevice, BridgeRefusal, BridgeSettings, BridgeState, BridgeStatus};
 pub use library::without_headset;
 pub use driver_host::{DriverError, DriverHost, HostOptions};
+pub use marker::this_process_start;
 pub use roles::TrackerRole;
 pub use find::{find_drivers, DriverManifest, DriverPlaces, DriverSource, InstalledDriver};
 pub use select::{steamvr_runs, DriverChoice, Reason, Situation};

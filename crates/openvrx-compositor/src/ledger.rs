@@ -46,6 +46,13 @@ pub(crate) struct Ledger {
 impl Ledger {
     /// Open the books of a new session.
     pub fn new(setup: SessionSetup, fence: SharedFence) -> Self {
+        // A fence of Windows notices by itself when its program ends.
+        #[cfg(target_os = "linux")]
+        let fence = {
+            let mut fence = fence;
+            fence.watch(setup.pid);
+            fence
+        };
         Self {
             limits: setup.limits,
             setup,
@@ -73,7 +80,7 @@ impl Ledger {
     }
 
     /// The session can't go on: nothing is taken from it any more.
-    #[cfg(all(windows, feature = "renderer"))]
+    #[cfg(feature = "renderer")]
     pub fn give_up(&mut self) {
         self.lost = true;
     }
@@ -160,7 +167,7 @@ impl Ledger {
 
     /// The program has read the last ticket, so changing it is of no use any
     /// more.
-    #[cfg(all(windows, feature = "renderer"))]
+    #[cfg(feature = "renderer")]
     pub fn ticket_is_taken(&self) -> bool {
         self.setup.block.taken.load(Ordering::Acquire) == self.ticket.index as u32 || self.ticket_is_used()
     }
@@ -189,14 +196,14 @@ impl Ledger {
     }
 
     /// The last ticket.
-    #[cfg(any(test, all(windows, feature = "renderer")))]
+    #[cfg(any(test, feature = "renderer"))]
     pub fn ticket(&self) -> &FrameTicket {
         &self.ticket
     }
 
     /// Let the program draw a frame that lights up at `display_time_ns`.
     /// With `again`, the last ticket is only brought up to date.
-    #[cfg(any(test, all(windows, feature = "renderer")))]
+    #[cfg(any(test, feature = "renderer"))]
     pub fn issue_ticket(&mut self, again: bool, vsync_ns: u64, refresh_ns: u64, display_time_ns: u64, should_render: bool) {
         self.put_ticket(again, vsync_ns, self.period_ns(refresh_ns), display_time_ns, should_render);
     }

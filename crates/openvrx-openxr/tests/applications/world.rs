@@ -90,6 +90,10 @@ pub struct Vibration {
     pub strength: f32,
 }
 
+/// Set in a program that another program started, which has no test to ask:
+/// the answer to [`World::adapter`].
+pub const ADAPTER: &str = "OPENVRX_TEST_ADAPTER";
+
 /// The program's surroundings.
 pub struct World;
 
@@ -123,6 +127,9 @@ impl World {
 
     /// The LUID of the graphics card that the compositor uses.
     pub fn adapter(&self) -> u64 {
+        if let Ok(adapter) = std::env::var(ADAPTER) {
+            return adapter.parse().expect("a number");
+        }
         self.ask("adapter", json!({}))["luid"].as_u64().expect("a graphics card")
     }
 

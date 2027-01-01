@@ -7,7 +7,7 @@ use openvrx_room_setup::{largest_rectangle, RoomSetup, Walls};
 
 use super::*;
 
-fn room() -> RoomSetup {
+pub(super) fn room() -> RoomSetup {
     let corners: Vec<glam::Vec2> = [(-1.5, -1.25), (1.5, -1.25), (1.5, 1.25), (-1.5, 1.25)].map(glam::Vec2::from).to_vec();
     let play_area = largest_rectangle(&corners).unwrap();
     let mut room = RoomSetup { floor_height: Some(0.0), ..RoomSetup::default() };

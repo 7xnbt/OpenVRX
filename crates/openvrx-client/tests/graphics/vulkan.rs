@@ -386,9 +386,15 @@ impl Drop for Game {
     }
 }
 
-/// Run a test on the first graphics card, if it has Vulkan.
+/// Microsoft's software renderer can't share textures with Vulkan, Mesa's can.
+#[cfg(windows)]
+const CARD: AdapterChoice = AdapterChoice::First;
+#[cfg(not(windows))]
+const CARD: AdapterChoice = AdapterChoice::Software;
+
+/// Run a test on a graphics card that has Vulkan.
 fn on_card(key: &str, version: u32, test: impl Fn(&Stage, &Game)) {
-    let stage = Stage::open(key, AdapterChoice::First);
+    let stage = Stage::open(key, CARD);
     if let Some(game) = Game::new(&stage, version) {
         test(&stage, &game);
         assert!(game.cleared.get() > 0);

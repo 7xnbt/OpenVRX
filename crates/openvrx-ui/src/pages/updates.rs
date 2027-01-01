@@ -127,11 +127,10 @@ pub fn rows(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
 /// doesn't update itself.
 pub(super) fn switch(ui: &mut Ui, ctx: &mut PageCtx<'_>) -> bool {
     if !HERE {
-        let how = "Updates come with the package that OpenVRX was installed with.";
-        ui.label(RichText::new(how).color(palette().text_dim));
+        widgets::note(ui, "Updates come with the package that OpenVRX was installed with");
         return false;
     }
-    let detail = "Asks GitHub for the newest version. Nothing about you is sent.";
+    let detail = "Asks GitHub. Nothing about you is sent";
     if widgets::setting_row(ui, "Check for updates", detail, |ui| widgets::toggle(ui, &mut ctx.prefs.check_for_updates)).changed() {
         ctx.actions.push(AppAction::SavePrefs);
     }
@@ -172,7 +171,7 @@ fn state_row(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
 /// closed; `waits`: what an update waits for.
 fn line(view: &View, playing: bool, waits: Option<&str>, now: SystemTime) -> (String, String, Offer) {
     let named = |version: Option<Newer>| version.map_or("the update".to_owned(), |newer| format!("OpenVRX {}", newer.version));
-    let own = format!("You have {OWN}.");
+    let own = format!("You have {OWN}");
     let with_the_game = |text: String, warning: &str| {
         let dot = if text.ends_with(['.', '?']) { "" } else { "." };
         if playing { format!("{text}{dot} {warning}") } else { text }
@@ -186,17 +185,17 @@ fn line(view: &View, playing: bool, waits: Option<&str>, now: SystemTime) -> (St
             (format!("{} was downloaded", named(view.newer)), with_the_game(waits.unwrap_or_default().into(), ENDS_GAME), Offer::Cancel)
         }
         Activity::Ready | Activity::Starting | Activity::Started => {
-            (format!("Installing {}", named(view.newer)), "OpenVRX closes and starts again.".into(), Offer::Nothing)
+            (format!("Installing {}", named(view.newer)), "OpenVRX closes and starts again".into(), Offer::Nothing)
         }
         Activity::UpdateFailed(problem) => ("The update didn't work".into(), with_the_game(problem.to_string(), AGAIN_ENDS_GAME), Offer::TryAgain),
         Activity::Nothing | Activity::CheckFailed(_) if view.newer.is_some() => {
-            let detail = with_the_game(format!("{own} OpenVRX closes and starts again."), ENDS_GAME);
+            let detail = with_the_game(format!("{own}. OpenVRX closes and starts again"), ENDS_GAME);
             (format!("{} is available", named(view.newer)), detail, Offer::Update)
         }
         Activity::CheckFailed(problem) => ("Couldn't look for a newer version".into(), problem.to_string(), Offer::Check),
         Activity::Nothing => match view.checked {
-            Some(at) => ("OpenVRX is up to date".into(), format!("Checked {}.", ago(at, now)), Offer::Check),
-            None => (format!("OpenVRX {OWN}"), "GitHub wasn't asked for a newer version yet.".into(), Offer::Check),
+            Some(at) => ("OpenVRX is up to date".into(), format!("Checked {}", ago(at, now)), Offer::Check),
+            None => (format!("OpenVRX {OWN}"), "Not checked for a newer version yet".into(), Offer::Check),
         },
     }
 }
@@ -245,7 +244,7 @@ pub(super) fn card(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
             ends_game(ui, ENDS_GAME);
         }
         Activity::Ready | Activity::Starting | Activity::Started => {
-            widgets::card_header(ui, icons::DOWNLOAD_SIMPLE, &format!("Installing {named}"), Some("OpenVRX closes and starts again."), |ui| {
+            widgets::card_header(ui, icons::DOWNLOAD_SIMPLE, &format!("Installing {named}"), Some("OpenVRX closes and starts again"), |ui| {
                 widgets::spinner(ui, 22.0);
             });
         }

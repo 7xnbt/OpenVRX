@@ -1,11 +1,15 @@
-//! `IVRCompositor`, used as games use it: with pictures from a Direct3D 11
-//! device of their own, which the runtime's compositor gets to see.
+//! `IVRCompositor`, used as games use it: with pictures from a device of their
+//! own, which the runtime's compositor gets to see.  That is one of Direct3D 11,
+//! and on Linux one of Vulkan.
 //!
 //! The other graphics interfaces are tested where they live, in
 //! `openvrx-client`.
 
 #[macro_use]
 mod common;
+#[cfg_attr(windows, path = "compositor/windows.rs")]
+#[cfg_attr(target_os = "linux", path = "compositor/linux.rs")]
+mod painter;
 
 use std::ffi::{c_char, c_void};
 use std::io::{BufRead, BufReader, Write};
@@ -13,7 +17,9 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use common::{written, Form, Interface, Library, BACKGROUND, OVERLAY, SCENE, UTILITY};
+#[cfg(windows)]
 use openvrx_compositor::api::CompositorApi;
+#[cfg(windows)]
 use openvrx_compositor::gpu::{AdapterChoice, Gpu};
 use openvrx_compositor::headless::Tickets;
 use openvrx_core::display::HeadsetDisplay;
@@ -24,12 +30,11 @@ use openvrx_openvr::interfaces::compositor::timing::{CumulativeStats, FrameTimin
 use openvrx_openvr::textures::flags;
 use openvrx_openvr::types::{Color, Event, Matrix34, Texture, TextureBounds, TrackedPose};
 use openvrx_sessions::testing::{wait_until, TestOptions, TestRuntime, HEADSET};
+use painter::{given, Painter, Picture};
+#[cfg(windows)]
 use windows::core::Interface as _;
-use windows::Win32::Graphics::Direct3D11::{
-    ID3D11Resource, ID3D11ShaderResourceView, ID3D11Texture2D, D3D11_BIND_DEPTH_STENCIL, D3D11_BIND_RENDER_TARGET, D3D11_SUBRESOURCE_DATA,
-    D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
-};
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_SAMPLE_DESC};
+#[cfg(windows)]
+use windows::Win32::Graphics::Direct3D11::{ID3D11Resource, ID3D11ShaderResourceView, ID3D11Texture2D, D3D11_TEXTURE2D_DESC};
 
 const CURRENT: &str = "IVRCompositor_029";
 
@@ -48,59 +53,13 @@ const WHOLE: TextureBounds = TextureBounds { u_min: 0.0, v_min: 0.0, u_max: 1.0,
 const LEFT_HALF: TextureBounds = TextureBounds { u_max: 0.5, ..WHOLE };
 const RIGHT_HALF: TextureBounds = TextureBounds { u_min: 0.5, ..WHOLE };
 
-/// The graphics of a game.
-struct Painter(Gpu);
-
-impl Painter {
-    fn new() -> Self {
-        Self(Gpu::new(AdapterChoice::Software, true).expect("Windows has a software renderer"))
-    }
-
-    /// A texture with the colours of each slice from left to right.
-    fn paint(&self, [width, height]: [u32; 2], format: i32, slices: &[&[Pixel]]) -> ID3D11Texture2D {
-        let texel = if format == R32G32B32A32_FLOAT { 16 } else { 4 };
-        let rows: Vec<Vec<u8>> = slices
-            .iter()
-            .map(|colors| {
-                let color = |x: u32| colors[(x as usize * colors.len() / width as usize).min(colors.len() - 1)];
-                let row: Vec<u8> = (0..width).flat_map(|x| color(x).into_iter().cycle().take(texel)).collect();
-                row.repeat(height as usize)
-            })
-            .collect();
-        let data: Vec<_> = rows
-            .iter()
-            .map(|rows| D3D11_SUBRESOURCE_DATA { pSysMem: rows.as_ptr().cast(), SysMemPitch: width * texel as u32, SysMemSlicePitch: 0 })
-            .collect();
-        let description = D3D11_TEXTURE2D_DESC {
-            Width: width,
-            Height: height,
-            MipLevels: 1,
-            ArraySize: slices.len() as u32,
-            Format: DXGI_FORMAT(format),
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            Usage: D3D11_USAGE_DEFAULT,
-            BindFlags: if format == D32 { D3D11_BIND_DEPTH_STENCIL.0 } else { D3D11_BIND_RENDER_TARGET.0 } as u32,
-            CPUAccessFlags: 0,
-            MiscFlags: 0,
-        };
-        let mut texture = None;
-        // SAFETY: the data has as many slices and rows as the texture.
-        unsafe { self.0.device.CreateTexture2D(&description, Some(data.as_ptr()), Some(&mut texture)) }.expect("a texture");
-        texture.expect("a texture")
-    }
-}
-
-fn given(texture: &ID3D11Texture2D) -> Texture {
-    Texture { handle: texture.as_raw(), kind: 0, color_space: 0 }
-}
-
 /// `WaitGetPoses`, only for the headset.
 fn wait(compositor: &Interface) -> i32 {
     let (mut render, mut game) = ([TrackedPose::NONE; 1], [TrackedPose::NONE; 1]);
     call!(compositor, WaitGetPoses(render.as_mut_ptr(), 1u32, game.as_mut_ptr(), 1u32) -> i32)
 }
 
-fn submit(compositor: &Interface, eye: i32, texture: &ID3D11Texture2D, bounds: TextureBounds) -> i32 {
+fn submit(compositor: &Interface, eye: i32, texture: &Picture, bounds: TextureBounds) -> i32 {
     call!(compositor, Submit(eye, &given(texture), &bounds, 0i32) -> i32)
 }
 
@@ -136,7 +95,7 @@ impl Scene<'_> {
 
     /// The same for a texture for each eye.
     #[track_caller]
-    fn show_both(&self, eyes: [(&ID3D11Texture2D, TextureBounds); 2]) -> FrameSubmission {
+    fn show_both(&self, eyes: [(&Picture, TextureBounds); 2]) -> FrameSubmission {
         self.show(|| {
             for (eye, (texture, bounds)) in eyes.into_iter().enumerate() {
                 assert_eq!(submit(self.compositor, eye as i32, texture, bounds), 0);
@@ -199,6 +158,8 @@ fn a_game_shows_its_pictures() {
     }
 }
 
+/// Direct3D tells how many slices a texture has.
+#[cfg(windows)]
 #[test]
 fn each_eye_has_its_slice() {
     let library = Library::load();
@@ -226,6 +187,34 @@ fn each_eye_has_its_slice() {
     assert_eq!(wait(&compositor), 0);
     let code = call!(compositor, SubmitWithArrayIndex(0i32, &given(&picture), 3u32, std::ptr::null::<TextureBounds>(), 0i32) -> i32);
     assert_eq!(code, 102, "there is no such slice");
+}
+
+/// With Vulkan the program has to say it.
+#[cfg(target_os = "linux")]
+#[test]
+fn programs_name_the_slice() {
+    let library = Library::load();
+    let test = TestRuntime::start();
+    let game = library.start(SCENE).expect("VR");
+    let compositor = game.object(CURRENT);
+    let scene = Scene { test: &test, compositor: &compositor };
+    let picture = Painter::new().paint([40, 30], RGBA8, &[&[RED], &[GREEN], &[BLUE]]);
+    let submit = |eye: usize, slice: u32| {
+        let array = picture.array(slice);
+        let texture = Texture { handle: (&raw const array).cast_mut().cast(), ..given(&picture) };
+        call!(compositor, Submit(eye as i32, &texture, &WHOLE, flags::VULKAN_ARRAY) -> i32)
+    };
+    for (slices, colors) in [([2, 0], [BLUE, RED]), ([1, 1], [GREEN, GREEN])] {
+        let frame = scene.show(|| {
+            for eye in 0..2 {
+                assert_eq!(submit(eye, slices[eye]), 0);
+            }
+        });
+        let views = frame.layers()[0].views;
+        assert_eq!([scene.pixel(&views[0], [0.5, 0.5]), scene.pixel(&views[1], [0.5, 0.5])], colors);
+    }
+    assert_eq!(wait(&compositor), 0);
+    assert_eq!(submit(0, 3), 102, "there is no such slice");
 }
 
 #[test]
@@ -331,15 +320,26 @@ fn errors_come_in_the_order_programs_know() {
     let depth = painter.paint([16, 16], D32, &[&[[0, 0, 0, 63]]]);
     let floats = painter.paint([16, 16], R32G32B32A32_FLOAT, &[&[[0, 0, 0, 63]]]);
     let unknown = Texture { kind: 77, ..given(&picture) };
-    let buffer = Texture { handle: painter.0.device.as_raw(), ..given(&picture) };
-    for (texture, flags, code) in [
+    #[cfg(windows)]
+    let wrong = [(Texture { handle: painter.0.device.as_raw(), ..given(&picture) }, 0, 102)];
+    // OpenGL, DMA-BUFs and what only Windows has: known, but not done.
+    #[cfg(not(windows))]
+    let wrong = [
+        openvrx_openvr::types::texture_kind::DIRECT3D,
+        openvrx_openvr::types::texture_kind::OPENGL,
+        openvrx_openvr::types::texture_kind::DIRECT3D12,
+        openvrx_openvr::types::texture_kind::DXGI_SHARED_HANDLE,
+        openvrx_openvr::types::texture_kind::SHARED_HANDLE,
+    ]
+    .map(|kind| (Texture { kind, ..given(&picture) }, 0, 1));
+    let others = [
         (given(&depth), 0, 105),
         (given(&floats), 0, 105),
         (unknown, 0, 102),
-        (buffer, 0, 102),
         (given(&picture), flags::DISTORTED, 1),
         (given(&picture), 0, 0),
-    ] {
+    ];
+    for (texture, flags, code) in wrong.into_iter().chain(others) {
         assert_eq!(wait(&compositor), 0);
         assert_eq!(call!(compositor, Submit(0i32, &texture, &WHOLE, flags) -> i32), code, "{texture:?}");
     }
@@ -348,6 +348,7 @@ fn errors_come_in_the_order_programs_know() {
     assert!(test.compositor.last_frame(test.manager.sessions()[0].session).is_none(), "one eye alone is never shown");
 }
 
+#[cfg(windows)]
 #[test]
 fn another_graphics_card_is_the_wrong_one() {
     let Ok(card) = Gpu::new(AdapterChoice::First, false) else { return };
@@ -643,6 +644,58 @@ fn only_one_game_draws_the_world() {
     assert!(events.any(|kind| kind == 700), "it wasn't asked to quit");
 }
 
+/// The game of the next test: it draws until it is killed.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "another test starts it"]
+fn the_game_that_is_killed() {
+    let library = Library::load();
+    let game = library.start(SCENE).expect("VR");
+    let compositor = game.object(CURRENT);
+    // So large that the card is always at work.
+    let picture = Painter::new().paint([2048, 2048], RGBA8, &[&[RED, GREEN]]);
+    println!("\nit runs");
+    loop {
+        wait(&compositor);
+        for eye in 0..2 {
+            submit(&compositor, eye, &picture, WHOLE);
+        }
+    }
+}
+
+/// A program can end at any moment, also while its card draws.  Nobody else
+/// notices much of that.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_game_may_be_killed_in_the_middle_of_a_picture() {
+    let library = Library::load();
+    let test = TestRuntime::start();
+    for round in 0..6u64 {
+        let mut other = Command::new(std::env::current_exe().expect("the test is a file"))
+            .args(["--exact", "--ignored", "--nocapture", "the_game_that_is_killed"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("a second process");
+        let mut lines = BufReader::new(other.stdout.take().expect("piped")).lines();
+        assert!(lines.any(|line| line.is_ok_and(|line| line == "it runs")), "the other game doesn't run");
+        let session = test.manager.sessions()[0].session;
+        wait_until("it draws", || test.compositor.last_frame(session).is_some_and(|frame| frame.number > round));
+        // At another moment of its picture every time.
+        std::thread::sleep(Duration::from_micros(1700 * round));
+        other.kill().expect("it still runs");
+        other.wait().expect("it ends");
+        wait_until("its session is gone", || test.manager.sessions().is_empty());
+        assert!(test.compositor.last_frame(session).is_none(), "and so are its pictures");
+    }
+    let game = library.start(SCENE).expect("VR");
+    let compositor = game.object(CURRENT);
+    let scene = Scene { test: &test, compositor: &compositor };
+    let picture = Painter::new().paint([16, 16], RGBA8, &[&[BLUE]]);
+    let frame = scene.show_both([(&picture, WHOLE), (&picture, WHOLE)]);
+    assert_eq!(scene.pixel(&frame.layers()[0].views[1], [0.5, 0.5]), BLUE);
+}
+
 #[test]
 fn a_game_may_stop_drawing_for_a_while() {
     let library = Library::load();
@@ -750,6 +803,7 @@ fn programs_change_what_else_is_shown() {
     call!(compositor, ClearStageOverride());
 }
 
+#[cfg(windows)]
 #[test]
 fn what_the_eyes_see_can_be_seen() {
     let library = Library::load();
@@ -848,8 +902,9 @@ fn programs_ask_a_lot_before_they_draw() {
     assert!(names.contains("VK_KHR_external_memory_capabilities") && names.len() + 1 == room as usize, "{names:?}");
     let room = call!(compositor, GetVulkanDeviceExtensionsRequired(std::ptr::null_mut::<c_void>(), std::ptr::null_mut::<c_char>(), 0u32) -> u32);
     let card = std::ptr::null_mut::<c_void>();
+    let sharing = if cfg!(windows) { "VK_KHR_external_memory_win32" } else { "VK_KHR_external_memory_fd" };
     assert_eq!(call!(compositor, GetVulkanDeviceExtensionsRequired(card, buffer.as_mut_ptr().cast::<c_char>(), room) -> u32), room);
-    assert!(written(&buffer).split(' ').any(|name| name == "VK_KHR_external_memory_win32"), "{:?}", written(&buffer));
+    assert!(written(&buffer).split(' ').any(|name| name == sharing), "{:?}", written(&buffer));
 
     assert_eq!(call!(compositor, SubmitExplicitTimingData() -> i32), 1, "it hasn't said that it would");
     call!(compositor, SetExplicitTimingMode(1i32));

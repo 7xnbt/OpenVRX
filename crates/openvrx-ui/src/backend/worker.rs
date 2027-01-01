@@ -22,7 +22,7 @@ const APPLICATIONS: Duration = Duration::from_secs(5);
 /// windows takes the card's time, which a game may need.
 const TOGETHER: Duration = Duration::from_millis(15);
 
-const NOT_RUNNING: &str = "the runtime is not running";
+const NOT_RUNNING: &str = "VR isn't running";
 
 struct Out {
     tx: mpsc::Sender<Update>,
@@ -133,6 +133,7 @@ fn task(cmd: &Command) -> Task {
         Command::ShowDashboard(visible) => Task::ShowDashboard(*visible),
         Command::ShowCamera(visible) => Task::ShowCamera(*visible),
         Command::Identify { name, .. } => Task::Identify(name.clone()),
+        Command::TryDriver(name) => Task::TryDriver(name.clone()),
         Command::TurnOff { device, name } => Task::TurnOff { device: *device, name: name.clone() },
         Command::Console(_) => Task::Other("run a console command"),
         Command::GetSetting { .. } => Task::Other("read a setting"),
@@ -158,6 +159,7 @@ fn request(cmd: &Command) -> Option<Request> {
         Command::ShowDashboard(visible) => Request::ShowDashboard { visible: *visible },
         Command::ShowCamera(visible) => Request::ShowCamera { visible: *visible },
         Command::Identify { device, .. } => Request::IdentifyDevice { device: *device },
+        Command::TryDriver(name) => Request::TryDriverAgain { driver: name.clone() },
         Command::TurnOff { device, .. } => Request::TurnOffDevice { device: *device },
         Command::SetSetting { section, key, value, .. } => {
             Request::App { app: AppRequest::SetSetting { section: section.clone(), key: key.clone(), value: value.clone() } }
@@ -173,6 +175,7 @@ fn changed(cmd: &Command) -> &'static [Request] {
         Command::ShowCamera(_) => &[Request::GetCamera],
         Command::SetRoom(_) | Command::ResetSeated => &[Request::GetRoomSetup],
         Command::Rescan => &[Request::GetHardware],
+        Command::TryDriver(_) => &[Request::GetRuntimeInfo],
         Command::Quit { .. } | Command::CancelLaunch { .. } => &[Request::GetSessions],
         _ => &[],
     }

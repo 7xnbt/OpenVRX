@@ -139,7 +139,7 @@ impl Frame {
                 }
                 (Shape::Sphere { placement: placement(&layer.placement)?, radius: radius(r)?, across: across.min(TAU), upper, lower }, base)
             }
-            LAYER_CUBE => return Err("cube map layers can't be shared between programs with Direct3D 11; they are not shown"),
+            LAYER_CUBE => return Err("cube map layers can't be shared between programs; they are not shown"),
             _ => return Err("a layer has a kind this version doesn't know"),
         };
         self.layers.push(Placed { eye, base, image: image(&view.image)?, look: look(layer, view)?, shape });

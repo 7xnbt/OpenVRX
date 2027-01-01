@@ -31,6 +31,7 @@ impl ContainerId {
 
 /// Vendor and product number from an instance id: of USB devices, and of
 /// Bluetooth devices that use numbers from the USB list.
+#[cfg_attr(not(windows), allow(dead_code))] // Linux tells it in other ways.
 pub(crate) fn usb_id(instance: &str) -> Option<UsbId> {
     let device = instance.split('\\').nth(1)?.to_ascii_uppercase();
     if let (Some(vid), Some(pid)) = (hex_after(&device, "VID_"), hex_after(&device, "PID_")) {
@@ -46,12 +47,14 @@ pub(crate) fn usb_id(instance: &str) -> Option<UsbId> {
     Some(UsbId { vid: number(vid)?, pid: number(hex_after(&device, "PID&")?)? })
 }
 
+#[cfg_attr(not(windows), allow(dead_code))] // Linux tells it in other ways.
 fn hex_after<'a>(text: &'a str, mark: &str) -> Option<&'a str> {
     let rest = &text[text.find(mark)? + mark.len()..];
     let end = rest.find(|c: char| !c.is_ascii_hexdigit()).unwrap_or(rest.len());
     Some(&rest[..end])
 }
 
+#[cfg_attr(not(windows), allow(dead_code))] // Linux tells it in other ways.
 fn number(digits: &str) -> Option<u16> {
     u16::from_str_radix(digits, 16).ok()
 }
@@ -79,6 +82,7 @@ pub(crate) fn unit(instance: &str) -> &str {
 /// A short name for a USB port, from a location such as
 /// `PCIROOT(0)#PCI(0103)#PCI(0000)#USBROOT(0)#USB(6)#USB(1)`. That one is
 /// port 1 of the hub in port 6, and becomes `0.0103.0000-0.6.1`.
+#[cfg_attr(not(windows), allow(dead_code))] // Linux tells it in other ways.
 pub(crate) fn port(location: &str) -> Option<String> {
     let (mut controller, mut ports) = (Vec::new(), Vec::new());
     for step in location.split('#') {

@@ -73,14 +73,10 @@ impl Ground {
 
 pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     let p = palette();
-    let text = "Give a button or a page an icon of its own: any picture, another color or another size.";
-    ui.label(RichText::new(text).font(font::regular(12.5)).color(p.text_dim));
     let dashboard = Ground::of(IconArea::Dashboard, ctx);
     for (area, title) in [(IconArea::Dashboard, "Dashboard in the headset"), (IconArea::Settings, "Pages of these settings")] {
-        ui.add_space(2.0);
-        ui.label(RichText::new(title).font(font::semibold(12.0)).color(p.text_faint));
         let ground = if area == IconArea::Dashboard { dashboard } else { Ground::of(area, ctx) };
-        tiles(ui, ctx, area, &ground);
+        widgets::fold(ui, title, [title, title], |ui| tiles(ui, ctx, area, &ground));
     }
     ui.separator();
     let place = ctx.state.personalize.button_icons.place;
@@ -154,12 +150,12 @@ fn editor(ui: &mut Ui, ctx: &mut PageCtx<'_>, place: IconPlace, automatic: Color
         widgets::setting_row(ui, "Shape", "", |ui| {
             widgets::segmented(ui, "button-icon-shape", &mut icon.shape, &Shape::ALL.map(|shape| (shape, shape.label())));
         });
-        widgets::setting_row(ui, "Colors", "Pictures of one color can have the icon's", |ui| {
+        widgets::setting_row(ui, "Colors", "For pictures of a single color", |ui| {
             widgets::segmented(ui, "button-icon-colors", &mut icon.recolor, &[(false, "Keep its colors"), (true, "Icon color")]);
         });
     }
     if icon.picture.is_none() || icon.recolor {
-        editors::optional_color(ui, "Color", "Made lighter or darker where it couldn't be seen", &mut icon.color, rgb(automatic));
+        editors::optional_color(ui, "Color", "", &mut icon.color, rgb(automatic));
     }
     widgets::setting_row(ui, "Size", "", |ui| {
         ui.add(widgets::slider(&mut icon.scale, OwnIcon::SCALE).percent().step_by(0.05));

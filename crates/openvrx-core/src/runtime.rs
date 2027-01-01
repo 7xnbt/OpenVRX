@@ -253,7 +253,8 @@ impl Runtime {
     /// verify the loop is actually doing work.
     pub fn housekeeping_tick(&self) -> usize {
         self.ticks.fetch_add(1, Ordering::Relaxed);
-        self.last_tick.store(self.now().as_ns(), Ordering::Relaxed);
+        let began = self.now();
+        self.last_tick.store(began.as_ns(), Ordering::Relaxed);
         let budget = HOUSEKEEPING_INTERVAL;
         let providers = self.providers.read().unwrap().clone();
         let mut polled = 0;
@@ -264,7 +265,7 @@ impl Runtime {
                 polled += 1;
             }
         }
-        self.detect_stalled_devices();
+        self.detect_stalled_devices(began);
         polled
     }
 
@@ -278,8 +279,10 @@ impl Runtime {
     /// This is what makes "yank the USB cable" behave like SteamVR: the device
     /// disappears from the UI and applications see an out-of-range pose instead
     /// of a frozen last-known pose.
-    fn detect_stalled_devices(&self) {
-        let now = self.now();
+    ///
+    /// `now` is when this round began.  A provider that takes long for its
+    /// turn keeps the others from publishing, which isn't their fault.
+    fn detect_stalled_devices(&self, now: Timestamp) {
         for entry in self.registry.all() {
             if !entry.connected() || entry.reports_connection() {
                 continue;
@@ -455,5 +458,47 @@ mod tests {
         clock.advance_secs(2.0);
         runtime.housekeeping_tick();
         assert!(!entry.connected());
+    }
+
+    /// Takes two seconds for each turn.
+    struct Slow(crate::time::ManualClock);
+
+    impl ProviderInfo for Slow {
+        fn provider_id(&self) -> &str {
+            "slow"
+        }
+        fn display_name(&self) -> &str {
+            "Slow"
+        }
+        fn version(&self) -> (u16, u16, u16) {
+            (0, 1, 0)
+        }
+    }
+
+    impl DeviceProvider for Slow {
+        fn start(&self, _ctx: &ProviderContext) -> crate::error::OpenResult<()> {
+            Ok(())
+        }
+        fn stop(&self) {}
+        fn supports_class(&self, _class: DeviceClass) -> bool {
+            true
+        }
+        fn poll(&self, _ctx: &ProviderContext, _budget: Duration) {
+            self.0.advance_secs(2.0);
+        }
+    }
+
+    #[test]
+    fn a_slow_provider_doesnt_make_the_devices_of_others_look_stalled() {
+        let clock = crate::time::ManualClock::new();
+        let runtime = Runtime::with_clock(Arc::new(clock.clone()));
+        runtime.start().unwrap();
+        runtime.add_provider(Arc::new(OneDevice));
+        runtime.add_provider(Arc::new(Slow(clock)));
+        let entry = runtime.registry().get_by_serial("ONE").unwrap();
+        runtime.housekeeping_tick();
+        assert!(entry.connected(), "it had no turn since");
+        runtime.housekeeping_tick();
+        assert!(!entry.connected(), "it had one and said nothing");
     }
 }

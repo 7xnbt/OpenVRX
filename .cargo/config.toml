@@ -1,3 +1,5 @@
 [alias]
 # What people get: `cargo dist [--art <pack>] [--offline]`.
 dist = "run --package xtask --"
+# The shader programs for Vulkan, after a change of an HLSL file: `cargo shaders`.
+shaders = "run --package xtask -- shaders"

@@ -24,7 +24,7 @@ pub fn headset_is_present() -> bool {
     let answer = match openvrx_hardware::headset_is_present(installed_drivers()) {
         Ok(answer) => answer,
         Err(error) => {
-            tracing::warn!(%error, "Windows doesn't list its devices, so no headset is reported");
+            tracing::warn!(%error, "the system doesn't list its devices, so no headset is reported");
             false
         }
     };

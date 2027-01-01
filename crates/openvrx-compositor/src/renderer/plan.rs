@@ -174,6 +174,7 @@ impl Scenery<'_> {
             }
             picture.new_line = boundary.drawing.as_ref().map(|line| (Arc::clone(&line.mesh), drawing_look(line.floor, line.wrong)));
         }
+        picture.grade = self.settings.grade;
         if open || picture.world_weight < 0.5 {
             let shown = &self.settings.models;
             picture.model_look = shown.look;

@@ -9,7 +9,7 @@ use windows_sys::Win32::Devices::Properties::{
 
 use super::cfgmgr::{present, Node};
 use crate::ids::{self, ContainerId};
-use crate::scan::Device;
+use crate::scan::{Device, Problem};
 
 /// The instance ids of everything that could be a device we look at.
 ///
@@ -64,7 +64,7 @@ fn usb(instance: String) -> Option<Device> {
         port: node.texts(&DEVPKEY_Device_LocationPaths).iter().find_map(|location| ids::port(location)),
         parent: node.parent().and_then(Node::instance),
         hub: node.texts(&DEVPKEY_Device_CompatibleIds).iter().any(|kind| is_hub(kind)),
-        problem: node.problem(),
+        problem: node.problem().map(Problem::Code),
         instance,
     })
 }
@@ -79,7 +79,7 @@ fn bluetooth(input: &str) -> Option<Device> {
         port: None,
         parent: None,
         hub: false,
-        problem: node.problem(),
+        problem: node.problem().map(Problem::Code),
         instance,
     })
 }

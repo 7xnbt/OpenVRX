@@ -24,46 +24,45 @@ macro_rules! one_of {
 
 pub(super) fn customize(ui: &mut Ui, state: &State, act: &mut Vec<Action>) {
     let layout = &state.config.dashboard.layout;
-    group(ui, "Buttons beside the panel", |ui, rows| {
-        one_of!(ui, rows, state, act, "rail-side", "Side", "", rail_side, [(RailSide::Left, "Left"), (RailSide::Right, "Right")]);
-        for button in layout.listed() {
-            let name = format!("rail:{}", rail::about(button).1);
-            let shown = button.can_hide().then(|| layout.has(button));
-            let detail = if shown.is_none() { "Always there" } else { "" };
-            let can = [false, true].map(|down| layout.can_shift(button, down));
-            if let Some(wanted) = rows.arrange(ui, &name, button.label(), detail, shown, can) {
-                let mut changed = layout.clone();
-                match wanted {
-                    Arranged::Up => changed.shift(button, false),
-                    Arranged::Down => changed.shift(button, true),
-                    Arranged::Show(shown) => changed.show(button, shown),
+    group(ui, "", |ui, rows| {
+        let pages = [(OpensOn::Last, "Last page"), (OpensOn::Library, "Library"), (OpensOn::Desktop, "Desktop")];
+        one_of!(ui, rows, state, act, "opens-on", "Opens on", "", opens_on, pages);
+        one_of!(ui, rows, state, act, "rail-side", "Side buttons", "", rail_side, [(RailSide::Left, "Left"), (RailSide::Right, "Right")]);
+        rows.fold(ui, "rail", "Choose side buttons", "", false, |ui, rows| {
+            for button in layout.listed() {
+                let name = format!("rail:{}", rail::about(button).1);
+                let shown = button.can_hide().then(|| layout.has(button));
+                let can = [false, true].map(|down| layout.can_shift(button, down));
+                if let Some(wanted) = rows.arrange(ui, &name, button.label(), "", shown, can) {
+                    let mut changed = layout.clone();
+                    match wanted {
+                        Arranged::Up => changed.shift(button, false),
+                        Arranged::Down => changed.shift(button, true),
+                        Arranged::Show(shown) => changed.show(button, shown),
+                    }
+                    act.push(configure("rail", changed.rail, |c, v| c.dashboard.layout.rail = v));
                 }
-                act.push(configure("rail", changed.rail, |c, v| c.dashboard.layout.rail = v));
             }
-        }
-    });
-    group(ui, "On the bar", |ui, rows| {
-        switch!(ui, rows, state, act, "bar-monitors", "Monitors", "", dashboard.layout.monitors);
-        switch!(ui, rows, state, act, "bar-game", "Running game", "Its picture", dashboard.layout.game);
-        switch!(ui, rows, state, act, "bar-programs", "Other programs", "Their pages for the dashboard", dashboard.layout.programs);
-        switch!(ui, rows, state, act, "bar-recenter", "Recenter", "", dashboard.layout.recenter);
-        switch!(ui, rows, state, act, "bar-camera", "Camera", "Where the headset has one", dashboard.layout.camera);
-        switch!(ui, rows, state, act, "clock", "Time", "", dashboard.clock);
-        switch!(ui, rows, state, act, "batteries", "Batteries", "", dashboard.batteries);
-        switch!(ui, rows, state, act, "bar-sound", "Sound", "The quick settings stay without it", dashboard.layout.sound);
+        });
+        rows.fold(ui, "bar", "Choose what is on the bar", "", false, |ui, rows| {
+            switch!(ui, rows, state, act, "bar-monitors", "Monitors", "", dashboard.layout.monitors);
+            switch!(ui, rows, state, act, "bar-game", "Running game", "", dashboard.layout.game);
+            switch!(ui, rows, state, act, "bar-programs", "Other programs", "", dashboard.layout.programs);
+            switch!(ui, rows, state, act, "bar-recenter", "Recenter", "", dashboard.layout.recenter);
+            switch!(ui, rows, state, act, "bar-camera", "Camera", "If the headset has one", dashboard.layout.camera);
+            switch!(ui, rows, state, act, "clock", "Time", "", dashboard.clock);
+            switch!(ui, rows, state, act, "batteries", "Batteries", "", dashboard.batteries);
+            switch!(ui, rows, state, act, "bar-sound", "Sound", "", dashboard.layout.sound);
+        });
     });
     group(ui, "Library", |ui, rows| {
         let sizes = [(TileSize::Small, "Small"), (TileSize::Normal, "Normal"), (TileSize::Large, "Large")];
         one_of!(ui, rows, state, act, "tiles", "Tiles", "", tiles, sizes);
         one_of!(ui, rows, state, act, "covers", "Pictures", "", covers, [(Covers::Wide, "Wide"), (Covers::Upright, "Upright")]);
-        switch!(ui, rows, state, act, "shelf", "Recent ones on top", "Large, above all the others", dashboard.layout.shelf);
-    });
-    group(ui, "Opening", |ui, rows| {
-        let pages = [(OpensOn::Last, "Last page"), (OpensOn::Library, "Library"), (OpensOn::Desktop, "Desktop")];
-        one_of!(ui, rows, state, act, "opens-on", "Opens on", "", opens_on, pages);
+        switch!(ui, rows, state, act, "shelf", "Recent games on top", "", dashboard.layout.shelf);
     });
     group(ui, "", |ui, rows| {
-        let detail = "Buttons, bar, library and opening page as in a new installation";
+        let detail = "Everything on this page";
         if rows.button(ui, "layout-reset", "Reset layout", detail, Weight::Plain, "Reset", state.config.dashboard.is_customized()) {
             act.push(configure("layout-reset", (), |c, ()| c.dashboard.reset_layout()));
         }

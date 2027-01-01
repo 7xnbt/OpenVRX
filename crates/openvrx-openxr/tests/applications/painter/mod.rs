@@ -3,8 +3,11 @@
 //! A painter makes its device as the API's extension wants it, and fills
 //! rectangles with a colour.  That is all the scenes need.
 
+#[cfg(windows)]
 pub mod d3d11;
+#[cfg(windows)]
 mod d3d12;
+#[cfg(windows)]
 mod opengl;
 mod vulkan;
 
@@ -20,26 +23,41 @@ pub enum Drawing {
     /// It draws nothing (`XR_MND_headless`).
     Nothing,
     /// Direct3D 11.
+    #[cfg(windows)]
     Direct3D11,
     /// Direct3D 12.
+    #[cfg(windows)]
     Direct3D12,
     /// Vulkan, with a device that the program makes.
     Vulkan,
     /// Vulkan, with a device that the runtime makes.
     Vulkan2,
     /// OpenGL.
+    #[cfg(windows)]
     OpenGl,
 }
 
 impl Drawing {
+    /// For scenes that aren't about drawing: what the system's software renderer
+    /// has.
+    #[cfg(windows)]
+    pub const USUAL: Self = Self::Direct3D11;
+    /// For scenes that aren't about drawing: what the system's software renderer
+    /// has.
+    #[cfg(not(windows))]
+    pub const USUAL: Self = Self::Vulkan2;
+
     /// The extension it needs.
     pub fn extension(self) -> Option<&'static str> {
         Some(match self {
             Self::Nothing => "XR_MND_headless",
+            #[cfg(windows)]
             Self::Direct3D11 => "XR_KHR_D3D11_enable",
+            #[cfg(windows)]
             Self::Direct3D12 => "XR_KHR_D3D12_enable",
             Self::Vulkan => "XR_KHR_vulkan_enable",
             Self::Vulkan2 => "XR_KHR_vulkan_enable2",
+            #[cfg(windows)]
             Self::OpenGl => "XR_KHR_opengl_enable",
         })
     }
@@ -106,10 +124,13 @@ pub trait Painter {
 pub fn open(drawing: Drawing, xr: &Functions, instance: XrInstance, system: XrSystemId) -> Option<Box<dyn Painter>> {
     Some(match drawing {
         Drawing::Nothing => return None,
+        #[cfg(windows)]
         Drawing::Direct3D11 => Box::new(d3d11::Direct3D11::new(xr, instance, system)),
+        #[cfg(windows)]
         Drawing::Direct3D12 => Box::new(d3d12::Direct3D12::new(xr, instance, system)),
         Drawing::Vulkan => Box::new(vulkan::Vulkan::new(xr, instance, system, vulkan::Maker::Program)),
         Drawing::Vulkan2 => Box::new(vulkan::Vulkan::new(xr, instance, system, vulkan::Maker::Runtime)),
+        #[cfg(windows)]
         Drawing::OpenGl => Box::new(opengl::OpenGl::new(xr, instance, system)),
     })
 }

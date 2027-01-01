@@ -110,6 +110,9 @@ struct Worker {
     /// The mirror failed to start for these devices; not tried again until
     /// they change.
     mirror_failed: Option<(String, String)>,
+    /// What was said last about headset sound that can't be found.
+    #[cfg(not(windows))]
+    not_found: Option<String>,
 }
 
 impl Worker {
@@ -125,6 +128,8 @@ impl Worker {
             #[cfg(windows)]
             mirror: None,
             mirror_failed: None,
+            #[cfg(not(windows))]
+            not_found: None,
         }
     }
 
@@ -161,8 +166,27 @@ impl Worker {
             Ok(changes) => report(&changes),
             Err(error) => tracing::debug!(%error, "sound devices not switched"),
         }
+        #[cfg(not(windows))]
+        self.tell_not_found();
         self.remember();
         self.mirror();
+    }
+
+    /// Say once why the sound stays where it is.  A driver may not name the
+    /// headset's speakers, or name them otherwise than the sound server does.
+    #[cfg(not(windows))]
+    fn tell_not_found(&mut self) {
+        // That the devices can't be listed has been said already.
+        let Ok(devices) = self.endpoints.list(Flow::Playback) else { return };
+        let problem = speakers_not_found(&self.wanted.route, &devices);
+        if problem == self.not_found {
+            return;
+        }
+        if let Some(problem) = &problem {
+            let there: Vec<&str> = devices.iter().map(|device| device.name.as_str()).collect();
+            tracing::warn!(?there, "the sound isn't switched to the headset: {problem}; its sound device can be chosen in the settings");
+        }
+        self.not_found = problem;
     }
 
     fn finish(&mut self) {
@@ -247,6 +271,19 @@ impl Worker {
     }
 }
 
+/// Why the headset's speakers can't be used, if they are wanted and aren't there.
+#[cfg(not(windows))]
+fn speakers_not_found(request: &Request, devices: &[crate::route::Endpoint]) -> Option<String> {
+    let wanted = request.active && (request.follow_headset || !request.playback.is_empty());
+    if !wanted || Router::wanted(request, Flow::Playback, devices).is_some() {
+        return None;
+    }
+    Some(match request.headset.playback.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
+        Some(id) => format!("its driver names the device `{id}`, which the sound server doesn't have"),
+        None => "its driver doesn't say which sound device is the headset's".to_owned(),
+    })
+}
+
 fn report(changes: &[Change]) {
     let (default, owner) = if cfg!(windows) { ("Windows' default", "Windows") } else { ("the default", "the PC") };
     for change in changes {
@@ -320,8 +357,32 @@ mod tests {
         path
     }
 
-    fn settle() {
-        std::thread::sleep(Duration::from_millis(200));
+    /// The service works on a thread of its own, which a busy PC lets wait.
+    fn wait_until(what: &str, is_so: impl Fn() -> bool) {
+        let started = std::time::Instant::now();
+        while !is_so() {
+            assert!(started.elapsed() < Duration::from_secs(20), "this didn't happen: {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_headset_whose_speakers_arent_known_is_told_about() {
+        let devices = pc().lock().unwrap().list(Flow::Playback).unwrap();
+        let mut request = headset().route;
+        assert_eq!(speakers_not_found(&request, &devices), None);
+        request.headset.playback = Some("{other}".into());
+        assert!(speakers_not_found(&request, &devices).unwrap().contains("`{other}`"));
+        request.headset.playback = None;
+        assert!(speakers_not_found(&request, &devices).unwrap().contains("doesn't say"));
+        // The user's choice needs no driver.
+        request.playback = "Speakers".into();
+        assert_eq!(speakers_not_found(&request, &devices), None);
+        // Nobody wants the sound switched.
+        request.playback = String::new();
+        assert_eq!(speakers_not_found(&Request { follow_headset: false, ..request.clone() }, &devices), None);
+        assert_eq!(speakers_not_found(&Request { active: false, ..request }, &devices), None);
     }
 
     #[test]
@@ -330,9 +391,8 @@ mod tests {
         let memory = memory("end");
         let mut service = start(&pc, &memory);
         service.want(headset());
-        settle();
-        assert_eq!(pc.lock().unwrap().default_of(Flow::Playback), Some("{hmd}"));
-        assert!(memory.exists(), "remembered while switched");
+        wait_until("the headset has the sound", || pc.lock().unwrap().default_of(Flow::Playback) == Some("{hmd}"));
+        wait_until("it's remembered while switched", || memory.exists());
         service.end();
         assert_eq!(pc.lock().unwrap().default_of(Flow::Playback), Some("{speakers}"));
         assert!(!memory.exists());
@@ -362,8 +422,7 @@ mod tests {
         std::fs::write(&memory, "[playback]\nprevious = \"{speakers}\"\nours = \"{hmd}\"\n").unwrap();
         let mut next = start(&pc, &memory);
         next.want(Wanted { route: Request { active: false, ..headset().route }, ..headset() });
-        settle();
-        assert_eq!(pc.lock().unwrap().default_of(Flow::Playback), Some("{speakers}"));
+        wait_until("the speakers have the sound again", || pc.lock().unwrap().default_of(Flow::Playback) == Some("{speakers}"));
         next.end();
         assert!(!memory.exists());
     }

@@ -20,11 +20,13 @@ use crate::own_icon::IconPlace;
 use crate::styled::{self, Styled};
 use crate::theme::{font, mix, palette, with_alpha, Palette, Tone};
 
-pub use crate::choices::{chips, circles};
-pub use crate::inputs::{control_line, segmented, setting_row, slider, toggle, Slider, CONTROL_COLUMN};
+pub use crate::choices::{chips, circles, dropdown};
+pub use crate::inputs::{control_line, segmented, setting_row, setting_row_hint, slider, toggle, Slider, CONTROL_COLUMN};
 pub use charts::{meter, paint_meter, paint_ring, paint_series, plot, spinner, stat, trim_number, Series};
+pub use fold::{fold, more, open_folds, set_fold};
 
 mod charts;
+mod fold;
 pub mod spot;
 
 // ---------------------------------------------------------------------------
@@ -39,7 +41,7 @@ pub fn card_frame() -> Frame {
         .stroke(Stroke::new(s.border_width(1.0), s.border(p.stroke)))
         .corner_radius(s.corner(14))
         .shadow(s.shadow(egui::epaint::Shadow::NONE))
-        .inner_margin(Margin::same(s.padding(16.0).clamp(0.0, 127.0) as i8))
+        .inner_margin(Margin::same(s.padding(20.0).clamp(0.0, 127.0) as i8))
 }
 
 /// A full-width card.
@@ -65,11 +67,16 @@ pub fn card_header(ui: &mut Ui, icon: &str, title: &str, subtitle: Option<&str>,
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             right(ui);
+            let title = RichText::new(title).font(title_style.font(Weight::Semibold, 15.0)).color(title_style.text(p.text_strong));
+            if subtitle.is_none() || !sub_style.shown() {
+                // Beside the middle of the icon.
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(title).truncate()));
+                return;
+            }
             ui.with_layout(Layout::top_down(Align::Min), |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                let title = RichText::new(title).font(title_style.font(Weight::Semibold, 15.0)).color(title_style.text(p.text_strong));
                 ui.add(egui::Label::new(title).truncate());
-                if let Some(sub) = subtitle.filter(|_| sub_style.shown()) {
+                if let Some(sub) = subtitle {
                     let sub = RichText::new(sub).font(font::regular(sub_style.text_size(12.5))).color(sub_style.text(p.text_dim));
                     ui.add(egui::Label::new(sub).wrap());
                 }
@@ -77,6 +84,14 @@ pub fn card_header(ui: &mut Ui, icon: &str, title: &str, subtitle: Option<&str>,
         });
     });
     spot::mark(ui, marked, drawn.response.rect);
+    ui.add_space(4.0);
+}
+
+/// A quiet line of text on a card, in the style of a setting's explanation.
+pub fn note(ui: &mut Ui, text: impl Into<String>) -> Response {
+    let s = styled::of(Element::SettingDetail);
+    let text = RichText::new(text).font(font::regular(s.text_size(12.5))).color(s.text(palette().text_dim));
+    ui.add(egui::Label::new(text).wrap())
 }
 
 /// A rounded square with a tinted background and an icon.

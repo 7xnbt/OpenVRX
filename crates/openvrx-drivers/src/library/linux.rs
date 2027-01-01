@@ -82,7 +82,7 @@ pub(crate) fn is_loaded(file: &Path) -> bool {
 /// the driver and where [`search_also_in`] said, and loaded first: the
 /// loader takes one of that name that is there already.
 fn open_with_what_it_needs(file: &Path) -> Result<*mut c_void, String> {
-    let mut tried: Vec<String> = Vec::new();
+    let mut tried: Vec<(String, PathBuf)> = Vec::new();
     // What is still to be loaded; the last one goes first.
     let mut waiting = vec![file.to_owned()];
     loop {
@@ -98,12 +98,20 @@ fn open_with_what_it_needs(file: &Path) -> Result<*mut c_void, String> {
         let Some(name) = missing(&problem) else {
             return Err(load_problem(&problem));
         };
-        let found = if tried.len() < MOST_NEEDED && !tried.iter().any(|before| before == name) { find(name, file) } else { None };
+        if let Some((_, there)) = tried.iter().find(|(before, _)| before == name) {
+            // It was loaded, but doesn't say its own name (it has no `SONAME`),
+            // so the loader doesn't know that this is the one.
+            let folder = there.parent().unwrap_or(there).display();
+            return Err(format!(
+                "its library needs {name}, which Linux only takes from {folder} when OpenVRX is started with that folder in LD_LIBRARY_PATH"
+            ));
+        }
+        let found = if tried.len() < MOST_NEEDED { find(name, file) } else { None };
         let Some(found) = found else {
             return Err(format!("its library needs another one that isn't installed ({name})"));
         };
         tracing::debug!(needed = name, found = %found.display(), "a library that a driver needs is loaded first");
-        tried.push(name.to_owned());
+        tried.push((name.to_owned(), found.clone()));
         waiting.push(found);
     }
 }

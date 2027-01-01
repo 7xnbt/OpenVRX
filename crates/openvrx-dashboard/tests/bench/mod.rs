@@ -4,15 +4,20 @@
 // Not every test uses all of it.
 #![allow(dead_code, unused_imports)]
 
+#[cfg_attr(windows, path = "drawing/windows.rs")]
+#[cfg_attr(target_os = "linux", path = "drawing/linux.rs")]
+pub mod drawing;
+
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use glam::{Quat, Vec2, Vec3};
-use openvrx_client::graphics::d3d11::Direct3D11;
-use openvrx_client::graphics::{GraphicsDevice, OpenSwapchain};
+use openvrx_audio::cues::{Cue, CuePlayer};
+use openvrx_client::graphics::OpenSwapchain;
 use openvrx_client::{AppIdentity, ClientError, ConnectOptions, Overlay, RuntimeLink, Session};
+use openvrx_compositor::gpu::AdapterChoice;
 use openvrx_compositor::headless::OverlayRecord;
 use openvrx_core::pose::Pose;
 use openvrx_dashboard::desktop::{DesktopInput, DesktopSource, InputEvent};
@@ -25,10 +30,30 @@ use openvrx_ipc::formats::RGBA8_SRGB;
 use openvrx_ipc::protocol::ClientKind;
 use openvrx_ipc::session::{AppApi, AppKind, OverlayAnchor, SwapchainRequest};
 use openvrx_ipc::shared::{AppEvent, Placement};
-pub use openvrx_sessions::testing::{wait_until, TestOptions, TestRuntime, HEADSET, LEFT, RIGHT};
+pub use openvrx_sessions::testing::{TestOptions, TestRuntime, HEADSET, LEFT, RIGHT};
+
+/// How long something may take, and after how long without a frame there is
+/// nothing to draw any more.  On Linux the processor draws, and the runtime's
+/// compositor and other tests need it too.
+pub const LONGEST: Duration = Duration::from_secs(if cfg!(windows) { 5 } else { 30 });
+const STILL: Duration = Duration::from_millis(if cfg!(windows) { 300 } else { 1000 });
+
+/// The card of a compositor that draws in earnest.  The software renderer has
+/// to be asked for on Linux, where there may be nothing else.
+pub const CARD: AdapterChoice = if cfg!(windows) { AdapterChoice::First } else { AdapterChoice::Software };
 
 /// The size of the made-up monitor.
 pub const MONITOR: [i32; 4] = [-100, 50, 540, 410];
+
+/// Wait until something is the case.  Panics when it takes too long.
+#[track_caller]
+pub fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + LONGEST;
+    while !condition() {
+        assert!(Instant::now() < deadline, "waited in vain for: {what}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
 
 /// What stands in for the PC: nothing the dashboard does reaches the real
 /// mouse, keyboard or loudness.
@@ -38,13 +63,15 @@ pub struct Pc {
     pub sound: Arc<Mutex<Sound>>,
     /// Why there are no pictures of the desktop, while there are none.
     pub problem: Arc<Mutex<Option<String>>>,
+    /// The dashboard's sounds that would have been heard.
+    pub cues: Arc<Mutex<Vec<Cue>>>,
 }
 
 impl Default for Pc {
     fn default() -> Self {
         let output = Endpoint { name: "Test speakers".into(), level: 0.5, muted: false };
         let sound = Sound { output: Some(output), outputs: vec!["Test speakers".into()], ..Sound::default() };
-        Self { events: Arc::default(), sound: Arc::new(Mutex::new(sound)), problem: Arc::default() }
+        Self { events: Arc::default(), sound: Arc::new(Mutex::new(sound)), problem: Arc::default(), cues: Arc::default() }
     }
 }
 
@@ -63,6 +90,14 @@ impl SoundControl for Pc {
         }
         Ok(())
     }
+}
+
+impl CuePlayer for Pc {
+    fn play(&mut self, cue: Cue, _volume: f32, _after: Duration) {
+        self.cues.lock().unwrap().push(cue);
+    }
+
+    fn stay_ready(&mut self, _ready: bool) {}
 }
 
 impl DesktopInput for Pc {
@@ -100,6 +135,10 @@ impl DesktopSource for Blue {
 
 impl Parts for Pc {
     fn sound(&self) -> Box<dyn SoundControl> {
+        Box::new(self.clone())
+    }
+
+    fn cues(&self) -> Box<dyn CuePlayer> {
         Box::new(self.clone())
     }
 
@@ -203,7 +242,7 @@ impl Bench {
             if now != last {
                 (last, since) = (now, Instant::now());
             }
-            now >= start + count || since.elapsed() > Duration::from_millis(300)
+            now >= start + count || since.elapsed() > STILL
         });
     }
 
@@ -314,8 +353,9 @@ pub fn on_overlay(record: &OverlayRecord, uv: Vec2, height_per_width: f32) -> Ve
 pub struct Program {
     pub session: Arc<Session>,
     events: u64,
-    graphics: Option<(Gpu, Direct3D11)>,
     chains: Vec<OpenSwapchain>,
+    // After the chains, and the device after what uses it.
+    graphics: Option<(drawing::Graphics, Gpu)>,
 }
 
 impl Program {
@@ -331,12 +371,9 @@ impl Program {
 
     /// Give an overlay a picture of this size.  What is in it doesn't matter.
     pub fn picture(&mut self, overlay: &Overlay, width: u32, height: u32) {
-        let (_, device) = self.graphics.get_or_insert_with(|| {
-            let luid = self.session.link().display().and_then(|d| d.adapter_luid).expect("the compositor's adapter");
-            let gpu = Gpu::new(Adapter::Luid(luid)).unwrap();
-            let device = Direct3D11::new(&gpu.device).unwrap();
-            device.import_fence(self.session.take_fence().unwrap()).unwrap();
-            (gpu, device)
+        let (device, _) = self.graphics.get_or_insert_with(|| {
+            let (gpu, device) = drawing::open(&self.session);
+            (device, gpu)
         });
         let chain = self.session.open_swapchain(device, SwapchainRequest::new(width, height, 1, RGBA8_SRGB)).unwrap();
         let image = chain.swapchain.next_image(Duration::from_secs(1)).unwrap();

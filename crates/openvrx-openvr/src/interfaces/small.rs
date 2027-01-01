@@ -216,7 +216,7 @@ fn is_enabled(program: &Program, index: u32) -> bool {
 fn resource(drivers: &[InstalledDriver], name: &str) -> Option<PathBuf> {
     let (driver, file) = name.strip_prefix('{')?.split_once('}')?;
     let driver = drivers.iter().find(|known| known.name.eq_ignore_ascii_case(driver))?;
-    let file = file.trim_start_matches(['/', '\\']).replace('/', "\\");
+    let file = file.trim_start_matches(['/', '\\']).replace(['/', '\\'], std::path::MAIN_SEPARATOR_STR);
     // A file of this driver, and no other one.
     let stays = Path::new(&file).components().all(|part| matches!(part, std::path::Component::Normal(_)));
     stays.then(|| Path::new(&driver.folder).join("resources").join(file))
@@ -390,12 +390,17 @@ mod tests {
 
     #[test]
     fn names_of_files_stay_in_their_driver() {
-        let drivers = [InstalledDriver { name: "htc".into(), folder: r"C:\VR\drivers\htc".into(), enabled: true }];
+        let folder = if cfg!(windows) { r"C:\VR\drivers\htc" } else { "/VR/drivers/htc" };
+        let drivers = [InstalledDriver { name: "htc".into(), folder: folder.into(), enabled: true }];
         let path = |name| resource(&drivers, name).map(|path| path.to_string_lossy().into_owned());
-        assert_eq!(path("{htc}/icons/ready.png").as_deref(), Some(r"C:\VR\drivers\htc\resources\icons\ready.png"));
-        assert_eq!(path("{HTC}icons/ready.png").as_deref(), Some(r"C:\VR\drivers\htc\resources\icons\ready.png"));
-        for wrong in ["{vive}/icons/ready.png", "{htc}/../../secret.txt", r"{htc}\C:\secret.txt", "{htc", "icons/ready.png", ""] {
+        let there = if cfg!(windows) { r"C:\VR\drivers\htc\resources\icons\ready.png" } else { "/VR/drivers/htc/resources/icons/ready.png" };
+        assert_eq!(path("{htc}/icons/ready.png").as_deref(), Some(there));
+        assert_eq!(path("{HTC}icons/ready.png").as_deref(), Some(there));
+        assert_eq!(path(r"{htc}\icons\ready.png").as_deref(), Some(there));
+        for wrong in ["{vive}/icons/ready.png", "{htc}/../../secret.txt", r"{htc}\..\..\secret.txt", "{htc", "icons/ready.png", ""] {
             assert_eq!(path(wrong), None, "{wrong}");
         }
+        // Elsewhere that is a folder with a strange name.
+        assert_eq!(path(r"{htc}\C:\secret.txt").is_none(), cfg!(windows));
     }
 }

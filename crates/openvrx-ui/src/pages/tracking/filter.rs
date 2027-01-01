@@ -20,13 +20,12 @@ const PICTURE: f32 = 32.0;
 
 pub(super) fn card(ui: &mut Ui, ctx: &mut PageCtx<'_>, filters: &mut FilterConfig, list: &[Entry<'_>]) {
     widgets::card(ui, |ui| {
-        widgets::card_header(ui, icons::SLIDERS_HORIZONTAL, "Filtering", Some("Steadier tracking, for every device as you like"), |_| {});
-        ui.add_space(4.0);
+        widgets::card_header(ui, icons::SLIDERS_HORIZONTAL, "Smooth tracking", None, |_| {});
         devices(ui, ctx, list);
         ui.add_space(6.0);
         let Some(entry) = list.iter().find(|entry| entry.target == ctx.state.tracking.target) else { return };
         ui.separator();
-        settings(ui, &mut ctx.state.tracking.advanced, filters, entry);
+        settings(ui, filters, entry);
     });
 }
 
@@ -47,7 +46,7 @@ fn devices(ui: &mut Ui, ctx: &mut PageCtx<'_>, list: &[Entry<'_>]) {
         }
         if start == 0 {
             ui.add_space(2.0);
-            let what = if devices.is_empty() { "Single devices appear here once they were switched on." } else { "Single devices" };
+            let what = if devices.is_empty() { "Single devices show here once they were on" } else { "Single devices" };
             ui.label(RichText::new(what).font(font::semibold(12.0)).color(palette().text_faint));
         }
     }
@@ -89,17 +88,17 @@ fn choice(ui: &mut Ui, ctx: &mut PageCtx<'_>, entry: &Entry<'_>, slot: usize, wi
 }
 
 /// The settings of the one that is chosen.
-pub(super) fn settings(ui: &mut Ui, advanced: &mut bool, filters: &mut FilterConfig, entry: &Entry<'_>) {
+pub(super) fn settings(ui: &mut Ui, filters: &mut FilterConfig, entry: &Entry<'_>) {
     let before = entry.filter.settings;
     let mut settings = before;
     let mut preset = settings.preset;
     if entry.simulated {
-        widgets::callout(ui, icons::INFO, Tone::Info, "The simulation makes this device up. Only the devices of drivers are filtered.");
+        widgets::callout(ui, icons::INFO, Tone::Info, "This device is simulated and isn't filtered.");
     }
-    let about = format!("{}: {}", entry.name, preset.explain());
-    widgets::setting_row(ui, "Filter tracking", &about, |ui| {
+    widgets::setting_row(ui, "Strength", "", |ui| {
         widgets::segmented(ui, "filter-preset", &mut preset, &FilterPreset::ALL.map(|preset| (preset, preset.name())));
     });
+    widgets::note(ui, format!("{}: {}", entry.name, preset.explain()));
     if preset != settings.preset {
         settings.choose(preset);
     }
@@ -107,7 +106,7 @@ pub(super) fn settings(ui: &mut Ui, advanced: &mut bool, filters: &mut FilterCon
     let light = FilterPreset::Light.numbers();
     let more_than_light = settings.numbers().is_some_and(|numbers| Some(numbers) != light);
     if entry.target == FilterTarget::All && more_than_light && !filters.kinds.contains_key(&FilterKind::Headset) {
-        note(ui, HEADSET_NOTE);
+        widgets::note(ui, HEADSET_NOTE);
     }
     if entry.has_own() && headset && more_than_light {
         widgets::callout(ui, icons::WARNING, Tone::Warn, HEADSET_WARNING);
@@ -130,12 +129,12 @@ pub(super) fn settings(ui: &mut Ui, advanced: &mut bool, filters: &mut FilterCon
             return;
         }
     } else if entry.target != FilterTarget::All {
-        note(ui, "It has no settings of its own yet. What you change here is only for it.");
+        widgets::note(ui, "What you change here is only for this one");
     }
     if settings.preset == FilterPreset::Custom {
         // A copy is changed: only what the user moves is written.
         let mut numbers = settings.custom.unwrap_or_else(FilterNumbers::nothing);
-        custom(ui, &mut numbers, advanced);
+        custom(ui, &mut numbers);
         if settings.custom != Some(numbers) {
             settings.custom = Some(numbers);
         }
@@ -159,48 +158,37 @@ fn store(filters: &mut FilterConfig, entry: &Entry<'_>, settings: FilterSettings
 }
 
 /// Everything there is, for the user's own filter.
-fn custom(ui: &mut Ui, n: &mut FilterNumbers, advanced: &mut bool) {
+fn custom(ui: &mut Ui, n: &mut FilterNumbers) {
     widgets::section(ui, "Smoothing", "");
     if n.by_hand {
-        note(ui, "The numbers under Advanced are used.");
+        widgets::note(ui, "The numbers under Advanced are used.");
     } else {
-        percent(ui, "Position", "Less shaking of where it is. More makes small, slow moves late.", &mut n.position);
-        percent(ui, "Rotation", "Less shaking of where it points, for aiming. More makes small, slow turns late.", &mut n.rotation);
+        percent(ui, "Position", "Less shaking, but small moves come later", &mut n.position);
+        percent(ui, "Rotation", "Steadier aim, but small turns come later", &mut n.rotation);
     }
-    let about = "Takes the shaking of a hand, 8 to 12 times a second, out of slow moves. Gestures and throws stay as they are. Slow moves come up to 16 ms later.";
-    switch(ui, "Reduce tremor", about, &mut n.reduce_tremor);
-    let about = "Keeps a resting device where it is until it moves farther than this. For aiming, and for trackers on furniture or on your body.";
-    switch(ui, "Hold still", about, &mut n.hold_still);
+    let hint = "Takes out shaking of 8 to 12 times a second. Throws stay as they are. Slow moves come up to 16 ms later";
+    switch(ui, "Reduce tremor", "For shaky hands", hint, &mut n.reduce_tremor);
+    switch(ui, "Hold still", "Ignores tiny moves of a device at rest", "", &mut n.hold_still);
     if n.hold_still {
         number(ui, "Moves less than", "", &mut n.hold_mm, HOLD_MM_RANGE, " mm", 1);
         number(ui, "Turns less than", "", &mut n.hold_degrees, HOLD_DEGREES_RANGE, "°", 2);
     }
     widgets::section(ui, "When tracking has gaps", "");
-    let about = "Keeps a device going for this long when nothing sees it, and lets it glide back. 0 doesn't bridge. Games see a longer loss that much later.";
-    number(ui, "Bridge short losses", about, &mut n.bridge_ms, BRIDGE_MS_RANGE, " ms", 0);
-    let about = "Leaves out places too far from where the device was heading, such as reflections. A real jump that far takes a tenth of a second.";
-    switch(ui, "Ignore jumps", about, &mut n.ignore_jumps);
+    number(ui, "Bridge short losses", "Keeps a device moving while nothing sees it", &mut n.bridge_ms, BRIDGE_MS_RANGE, " ms", 0);
+    switch(ui, "Ignore jumps", "Such as those from mirrors and windows", "", &mut n.ignore_jumps);
     if n.ignore_jumps {
         number(ui, "Farther than", "", &mut n.jump_metres, JUMP_RANGE, " m", 2);
     }
-    let about = "Smooths more while the driver says that it can't see the device well. Costs a little delay just then.";
-    switch(ui, "Steadier when tracking is weak", about, &mut n.steady_when_weak);
+    switch(ui, "Steadier when tracking is weak", "Adds a little delay just then", "", &mut n.steady_when_weak);
     widgets::section(ui, "Delay", "");
-    let about = "Predicts movement this much farther ahead than each game asks for. More hides delay, but overshoots when you stop.";
-    number(ui, "Extra prediction", about, &mut n.lookahead_ms, LOOKAHEAD_MS_RANGE, " ms", 1);
-    let label = if *advanced { "Hide advanced" } else { "Show advanced" };
-    if ui.add(Btn::ghost(label).icon(if *advanced { icons::CARET_DOWN } else { icons::CARET_RIGHT }).small()).clicked() {
-        *advanced = !*advanced;
-    }
-    if *advanced {
-        raw(ui, n);
-    }
+    number(ui, "Extra prediction", "Hides delay, but overshoots when you stop", &mut n.lookahead_ms, LOOKAHEAD_MS_RANGE, " ms", 1);
+    widgets::fold(ui, "filter-numbers", ["Show advanced", "Hide advanced"], |ui| raw(ui, n));
 }
 
 /// The numbers of the filters themselves.
 fn raw(ui: &mut Ui, n: &mut FilterNumbers) {
     let mut by_hand = n.by_hand;
-    switch(ui, "Set the numbers yourself", "In place of the strengths for position and rotation. Starts with what they give.", &mut by_hand);
+    switch(ui, "Set the numbers yourself", "In place of the strengths above", "", &mut by_hand);
     match (n.by_hand, by_hand) {
         (false, true) => n.take_over_by_hand(),
         _ => n.by_hand = by_hand,
@@ -209,8 +197,8 @@ fn raw(ui: &mut Ui, n: &mut FilterNumbers) {
         return;
     }
     let raw = &mut n.raw;
-    let about = "1€ smooths less the faster it goes. Kalman weighs every position against the driver's velocity.";
-    widgets::setting_row(ui, "Position filter", about, |ui| {
+    let hint = "1€ smooths less the faster it goes. Kalman weighs every position against the driver's velocity.";
+    widgets::setting_row_hint(ui, "Position filter", "", hint, |ui| {
         widgets::segmented(ui, "position-filter", &mut raw.position_filter, &[(PositionFilter::LowPass, "1€"), (PositionFilter::Kalman, "Kalman")]);
     });
     if raw.position_filter == PositionFilter::LowPass {
@@ -230,12 +218,8 @@ fn raw(ui: &mut Ui, n: &mut FilterNumbers) {
     }
 }
 
-fn note(ui: &mut Ui, text: &str) {
-    ui.add(egui::Label::new(RichText::new(text).font(font::regular(12.5)).color(palette().text_dim)).wrap());
-}
-
-fn switch(ui: &mut Ui, title: &str, about: &str, on: &mut bool) {
-    widgets::setting_row(ui, title, about, |ui| widgets::toggle(ui, on));
+fn switch(ui: &mut Ui, title: &str, about: &str, hint: &str, on: &mut bool) {
+    widgets::setting_row_hint(ui, title, about, hint, |ui| widgets::toggle(ui, on));
 }
 
 fn percent(ui: &mut Ui, title: &str, about: &str, value: &mut f32) {

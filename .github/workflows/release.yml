@@ -91,6 +91,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      # All that it takes: Vulkan's library and those of the desktops are loaded
+      # when the program runs, and the shaders are in the repository.
       - name: Install ALSA's headers
         run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends libasound2-dev
       - name: Install Rust
@@ -102,7 +104,11 @@ jobs:
       - name: Unpack it and see whether it starts
         run: |
           tar -xzf "target/dist/openvrx-$VERSION-linux-x86_64.tar.gz" -C "$RUNNER_TEMP"
-          "$RUNNER_TEMP/openvrx-$VERSION-linux-x86_64/openvrx" daemon --dry-run --simulate vive
+          cd "$RUNNER_TEMP/openvrx-$VERSION-linux-x86_64"
+          ./openvrx daemon --dry-run --simulate vive
+          # Finds the system's libraries for Vulkan and displays, or says what is
+          # missing.
+          ./openvrx headset-picture --list --report "$RUNNER_TEMP/displays.txt"
       - name: Put the notices beside it
         run: cp THIRD-PARTY-NOTICES.txt target/dist/
       - uses: actions/upload-artifact@v7

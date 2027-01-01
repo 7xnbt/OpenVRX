@@ -2,11 +2,11 @@
 //! and the play area's rectangle.
 
 use glam::Vec2;
-use windows::core::Result;
 
 use super::shaders::Program;
 use super::tools::{Depth, Mesh, Mix, Tools};
 use crate::gpu::Gpu;
+use crate::renderer::backend::Result;
 use crate::renderer::picture::{BoundaryLook, FloorLineKind, Walls, MAX_BOUNDARY_DEVICES};
 
 mod floor;
@@ -359,6 +359,9 @@ mod tests {
         assert_eq!(lines(&[(Vec2::ZERO, Vec2::X), (Vec2::X, Vec2::new(0.0, 0.01))])[2].side[1], FREE);
     }
 
+    /// The same source is compiled for Vulkan, where `cargo shaders` tells the
+    /// compiler to lay constants out as Direct3D does.
+    #[cfg(windows)]
     #[test]
     fn the_shader_reads_the_constants_as_they_are_written() {
         use windows::Win32::Graphics::Direct3D::Fxc::D3DReflect;

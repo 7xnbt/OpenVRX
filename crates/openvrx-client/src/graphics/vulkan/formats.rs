@@ -37,6 +37,7 @@ pub(super) fn from_vulkan(format: vk::Format) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use openvrx_ipc::formats::FORMATS;
+    #[cfg(windows)]
     use windows::Win32::Graphics::Dxgi::Common as dxgi;
 
     use super::*;
@@ -59,6 +60,7 @@ mod tests {
         (parsed, kind)
     }
 
+    #[cfg(windows)] // for the numbers
     #[test]
     fn both_names_mean_the_same_bits() {
         // As in Microsoft's documentation: the lowest bits first.

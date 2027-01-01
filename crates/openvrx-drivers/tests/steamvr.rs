@@ -44,6 +44,7 @@ fn steamvrs_drivers_work_from_openvrxs_copy() {
         places: DriverPlaces { steamvr: Some(copy.clone()), ..DriverPlaces::default() },
         data_dir: place.path().join("data-gamepad"),
         events: Some(sender),
+        crashes: Vec::new(),
     };
     let started = Started::new(options, events);
     let gamepad = started.host.installed().find(|driver| driver.name == "gamepad").expect("gamepad is in the copy").root.clone();
@@ -62,6 +63,7 @@ fn null_headset(place: &Place, steamvr: std::path::PathBuf) {
         places: DriverPlaces { steamvr: Some(steamvr), ..DriverPlaces::default() },
         data_dir: place.path().join("data"),
         events: Some(sender),
+        crashes: Vec::new(),
     };
     let started = Started::new(options, events);
 

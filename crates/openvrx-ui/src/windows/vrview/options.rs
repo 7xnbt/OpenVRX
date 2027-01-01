@@ -38,7 +38,7 @@ pub fn show(ui: &Ui, full: Rect, come: f32, view: &mut VrViewPrefs, situation: S
         let p = palette();
         let shadow = egui::epaint::Shadow { offset: [0, 6], blur: 20, spread: 0, color: p.shadow };
         widgets::card_frame().shadow(shadow).show(ui, |ui| {
-            let margins = 34.0;
+            let margins = 42.0;
             ui.set_width((full.width() - APART * 2.0 - margins).clamp(200.0, WIDTH - margins));
             let height = (full.height() - APART * 2.0 - margins).max(80.0);
             // An area has a small height of its own, which isn't meant here.
@@ -62,11 +62,11 @@ pub fn rows(ui: &mut Ui, view: &mut VrViewPrefs, situation: Situation) -> Presse
         }
         setting_row(ui, "Size", "", |ui| widgets::segmented(ui, "vr-view-size", &mut view.whole, &[(false, "Fill"), (true, "Show all")]));
         setting_row(ui, "Closer", "", |ui| ui.add(slider(&mut view.closer, CLOSER).decimals(1).step_by(0.1).suffix(" ×")));
-        let help = "Crops the picture so that straight ahead is in the middle. Most headsets show more to one side.";
+        let help = "Puts straight ahead in the middle";
         setting_row(ui, "Symmetric view", help, |ui| widgets::toggle(ui, &mut view.symmetric));
         steady(ui, view);
         group(ui, "Boundary and dashboard", false);
-        let help = "The headset still shows it.";
+        let help = "The headset still shows it";
         setting_row(ui, "Hide the boundary", help, |ui| widgets::toggle(ui, &mut view.hide_boundary));
         setting_row(ui, "Hide the dashboard", help, |ui| widgets::toggle(ui, &mut view.hide_dashboard));
     }
@@ -77,10 +77,10 @@ pub fn rows(ui: &mut Ui, view: &mut VrViewPrefs, situation: Situation) -> Presse
             widgets::segmented(ui, "vr-view-rate", &mut view.rate, &rates)
         });
     }
-    let help = "It appears when the mouse is at the upper edge. In fullscreen it always hides.";
+    let help = "It shows when the mouse is at the top";
     setting_row(ui, "Always hide the bar", help, |ui| widgets::toggle(ui, &mut view.hide_bar));
     setting_row(ui, "Keep on top", "", |ui| widgets::toggle(ui, &mut view.on_top));
-    setting_row(ui, "Return to fullscreen", "Opens in fullscreen when it was closed like that.", |ui| {
+    setting_row(ui, "Return to fullscreen", "When it was closed in fullscreen", |ui| {
         widgets::toggle(ui, &mut view.fullscreen_again)
     });
     if from_headset && view.whole {
@@ -94,7 +94,7 @@ pub fn rows(ui: &mut Ui, view: &mut VrViewPrefs, situation: Situation) -> Presse
 
 /// Whether both eyes are one picture.  Also on a page of the Settings.
 pub fn combine(ui: &mut Ui, view: &mut VrViewPrefs) {
-    let help = "Both eyes make one picture that shows more to the sides. Off: they are next to each other.";
+    let help = "One wide picture in the VR View";
     setting_row(ui, "Combine eyes", help, |ui| widgets::toggle(ui, &mut view.combine));
 }
 
@@ -110,9 +110,9 @@ fn steady(ui: &mut Ui, view: &mut VrViewPrefs) {
         [(SteadyProfile::Mild, "Mild"), (SteadyProfile::Narrow, "Narrow"), (SteadyProfile::Wide, "Wide"), (SteadyProfile::Custom, "Customize")];
     let before = steady.numbers();
     let help = match steady.profile {
-        SteadyProfile::Mild => "Takes out the trembling of the head. Cuts off little.",
-        SteadyProfile::Narrow => "Holds still for small turns of the head too. Cuts off more.",
-        SteadyProfile::Wide => "Holds still as long as it can and then follows. Cuts off most.",
+        SteadyProfile::Mild => "Takes out trembling, cuts off little",
+        SteadyProfile::Narrow => "Ignores small turns, cuts off more",
+        SteadyProfile::Wide => "Holds still longest, cuts off most",
         SteadyProfile::Custom => "",
     };
     if setting_row(ui, "Profile", help, |ui| widgets::segmented(ui, "vr-view-steady", &mut steady.profile, &profiles)).changed()
@@ -121,29 +121,29 @@ fn steady(ui: &mut Ui, view: &mut VrViewPrefs) {
         // They begin with what was just seen.
         steady.custom = before;
     }
-    setting_row(ui, "Keep upright", "The horizon stays level when the head is tilted.", |ui| widgets::toggle(ui, &mut steady.keep_upright));
+    setting_row(ui, "Keep upright", "Level when you tilt your head", |ui| widgets::toggle(ui, &mut steady.keep_upright));
     if steady.profile != SteadyProfile::Custom {
         return;
     }
     let numbers = &mut steady.custom;
-    let help = "Cut off around the picture. It can only be held still as far as this reaches, or black edges would show.";
+    let help = "What may be cut off to hold it still";
     setting_row(ui, "Crop margin", help, |ui| ui.add(slider(&mut numbers.margin, MARGIN).percent()));
-    setting_row(ui, "Dead zone", "How far the head can turn before the picture follows quickly.", |ui| {
+    setting_row(ui, "Dead zone", "How far you can turn before it follows", |ui| {
         ui.add(slider(&mut numbers.dead_zone, DEAD_ZONE).decimals(1).step_by(0.1).suffix("°"))
     });
     setting_row(ui, "Speed inside the dead zone", "", |ui| ui.add(slider(&mut numbers.speed_inside, SPEED).decimals(1).step_by(0.1)));
     setting_row(ui, "Speed outside the dead zone", "", |ui| ui.add(slider(&mut numbers.speed_outside, SPEED).decimals(1).step_by(0.1)));
-    let help = "Shows everything this much later. By then it is known where the head goes, so the picture can start to move earlier.";
+    let help = "Smoother, but shown this much later";
     setting_row(ui, "Mirror latency", help, |ui| ui.add(slider(&mut numbers.latency_ms, LATENCY_MS).suffix(" ms")));
 }
 
 /// What a choice of rate means here.
 fn rate_help(rate: ViewRate, monitor_hz: Option<f32>) -> String {
     match (rate, monitor_hz) {
-        (ViewRate::Thirty | ViewRate::Sixty, _) => "Never more than the headset shows.".into(),
-        (ViewRate::Monitor, Some(hz)) => format!("This monitor shows {hz:.0}."),
-        (ViewRate::Monitor, None) => "This monitor's rate isn't known, so 60.".into(),
-        (ViewRate::Headset, _) => "All of them, also those the monitor is too slow for.".into(),
+        (ViewRate::Thirty | ViewRate::Sixty, _) => "Never more than the headset shows".into(),
+        (ViewRate::Monitor, Some(hz)) => format!("This monitor shows {hz:.0}"),
+        (ViewRate::Monitor, None) => "This monitor's rate isn't known, so 60".into(),
+        (ViewRate::Headset, _) => "All of them, even if the monitor is slower".into(),
     }
 }
 

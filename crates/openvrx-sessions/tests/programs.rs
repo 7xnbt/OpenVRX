@@ -1,9 +1,6 @@
 //! Programs against a whole runtime: real pipe, real shared memory, real
-//! textures (of Microsoft's software renderer), and a compositor that shows
-//! nothing but takes frames like the real one.
-//!
-//! On Linux there are no textures yet, so programs submit frames without a
-//! picture there.
+//! textures (of Microsoft's software renderer, or Mesa's on Linux), and a
+//! compositor that shows nothing but takes frames like the real one.
 
 #![cfg(any(windows, target_os = "linux"))]
 
@@ -15,7 +12,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use drawing::{Program, HAS_PICTURES};
+use drawing::Program;
 use glam::{Quat, Vec3};
 use openvrx_client::identity::AppIdentity;
 use openvrx_client::runtime::{ConnectOptions, RuntimeLink};
@@ -293,7 +290,7 @@ fn the_dashboard_shows_the_pages_of_programs() {
     assert_eq!((pages[0].overlay, pages[0].name.as_str(), pages[0].icon), (page.id(), "Music", None), "its icon is still empty");
     let chain = other.fill(&icon);
     let AppResponse::DashboardPages { pages } = dashboard.session.link().app(AppRequest::GetDashboardPages).unwrap() else { panic!() };
-    assert_eq!(pages[0].icon, HAS_PICTURES.then(|| icon.id()));
+    assert_eq!(pages[0].icon, Some(icon.id()));
 
     // The dashboard places the page; its program keeps its looks.
     let placed = OverlayState { visible: true, width_m: 1.2, color: [1.0, 1.0, 1.0, 0.8], ..OverlayState::default() };
@@ -492,11 +489,9 @@ fn a_crash_leaves_nothing_behind() {
     };
     assert_eq!(session.pid, child.id());
     wait_until("the child draws", || test.compositor.last_frame(session.session).is_some_and(|f| f.number > 10));
-    if HAS_PICTURES {
-        // Its textures belong to another process, and yet its pixels are here.
-        let image = test.compositor.last_frame(session.session).unwrap().layers[0].views[0].image;
-        assert_eq!(test.compositor.read_pixel(session.session, image, 1, 1).unwrap(), [64, 128, 191, 255]);
-    }
+    // Its textures belong to another process, and yet its pixels are here.
+    let image = test.compositor.last_frame(session.session).unwrap().layers[0].views[0].image;
+    assert_eq!(test.compositor.read_pixel(session.session, image, 1, 1).unwrap(), [64, 128, 191, 255]);
 
     child.kill().unwrap();
     child.wait().unwrap();

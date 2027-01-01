@@ -40,10 +40,12 @@ fn click(shown: &mut Shown, text: &str) {
 fn choose(shown: &mut Shown, title: &str, choice: &str) {
     let line = place(shown, title);
     let output = shown.frame(Vec::new(), |_, _| {});
-    let on_it = |at: &egui::Rect| (line.right()..line.left() + 500.0).contains(&at.left()) && (at.center().y - line.center().y).abs() < 6.0;
-    let places: Vec<_> = place_of(&output, choice).into_iter().filter(on_it).collect();
-    assert_eq!(places.len(), 1, "{choice} beside {title}");
-    shown.click(places[0].center());
+    // The control is beside the middle of the title and its explanation, which
+    // may have two lines.  The next line of the page is farther away.
+    let off = |at: &egui::Rect| (at.center().y - line.center().y).abs();
+    let on_it = |at: &egui::Rect| (line.right()..line.left() + 500.0).contains(&at.left()) && off(at) < 24.0;
+    let at = place_of(&output, choice).into_iter().filter(on_it).min_by(|a, b| off(a).total_cmp(&off(b)));
+    shown.click(at.unwrap_or_else(|| panic!("{choice} beside {title}")).center());
 }
 
 /// Click the right end of the slider on the line with this title.
@@ -113,7 +115,7 @@ fn devices_are_turned_off_as_it_says() {
     for (choice, on) in [("Off", false), ("On", true), ("Off", false)] {
         choose(&mut shown, "Turn base stations on and off", choice);
         assert_eq!(config(&shown).power.base_stations, if on { BaseStationPower::Sleep } else { BaseStationPower::Manual });
-        choose(&mut shown, "Turn devices off when OpenVRX ends", choice);
+        choose(&mut shown, "Turn devices off on exit", choice);
         assert_eq!(config(&shown).power.turn_off_on_exit, on);
         choose(&mut shown, "Turn unused devices off", choice);
         assert_eq!(config(&shown).power.idle_off_minutes > 0.0, on);
@@ -150,7 +152,7 @@ fn how_openvrx_starts_and_looks_is_saved() {
     let before = Prefs::default();
     let saved = |shown: &mut Shown| shown.actions.drain(..).any(|action| matches!(action, AppAction::SavePrefs));
     for (choice, on) in [("Off", false), ("On", true), ("Off", false)] {
-        choose(&mut shown, "Start the runtime with OpenVRX", choice);
+        choose(&mut shown, "Start VR when OpenVRX opens", choice);
         assert!(shown.prefs.start_runtime_on_launch == on && saved(&mut shown));
         choose(&mut shown, "Open minimized", choice);
         assert_eq!(shown.prefs.start_minimized, on);
@@ -164,7 +166,7 @@ fn how_openvrx_starts_and_looks_is_saved() {
         }
         assert_eq!(shown.state.startup.autostart, real);
         shown.actions.clear();
-        choose(&mut shown, "Launch at login", if real { "Off" } else { "On" });
+        choose(&mut shown, "Open at sign-in", if real { "Off" } else { "On" });
         assert!(matches!(shown.actions[..], [AppAction::SetAutostart(on)] if on != real));
     }
 
@@ -218,7 +220,8 @@ fn without_a_runtime_one_line_starts_it_and_the_rest_can_be_used() {
     (shown.model.conn, shown.view) = (Conn::Down("nobody is there".into()), RuntimeView::Stopped);
     let output = shown.frame(Vec::new(), |_, _| {});
     for title in ["Picture", "Play area", "Power", "Render resolution", "Turn unused devices off"] {
-        assert!(place_of(&output, title).is_empty(), "{title} is still there");
+        // The list of pages has a line of the same name.
+        assert!(place_of(&output, title).iter().all(|at| at.left() < 208.0), "{title} is still there");
     }
     click(&mut shown, "Start");
     assert!(matches!(shown.actions[..], [AppAction::StartRuntime]));
@@ -226,12 +229,12 @@ fn without_a_runtime_one_line_starts_it_and_the_rest_can_be_used() {
     assert!(shown.prefs.start_minimized);
     // While it starts there is nothing to click.
     shown.view = RuntimeView::Starting;
-    place(&mut shown, "Starting the runtime…");
+    place(&mut shown, "Starting VR…");
     let output = shown.frame(Vec::new(), |_, _| {});
     assert!(place_of(&output, "Start").is_empty());
     // It is there, and its settings are about to come.
     (shown.model.conn, shown.view, shown.model.config) = (Conn::Connected, RuntimeView::Running, None);
-    place(&mut shown, "Waiting for the runtime…");
+    place(&mut shown, "One moment…");
     place(&mut shown, "Text size");
 }
 
@@ -245,18 +248,18 @@ fn everything_on_it_is_found() {
         ("Motion smoothing", "Picture"),
         ("Recenter", "Play area"),
         ("Set up", "Play area"),
-        ("Launch at login", "Starting"),
-        ("Start the runtime with OpenVRX", "Starting"),
+        ("Open at sign-in", "Starting"),
+        ("Start VR when OpenVRX opens", "Starting"),
         ("Open minimized", "Starting"),
         ("Turn base stations on and off", "Power"),
-        ("Turn devices off when OpenVRX ends", "Power"),
+        ("Turn devices off on exit", "Power"),
         ("Turn unused devices off", "Power"),
         ("Light or dark", "Appearance"),
         ("Theme", "Appearance"),
         ("Text size", "Appearance"),
         ("Check for updates", "Updates"),
     ] {
-        let missing = line == "Launch at login" && !platform::AUTOSTART_SUPPORTED || line == "Check for updates" && !cfg!(windows);
+        let missing = line == "Open at sign-in" && !platform::AUTOSTART_SUPPORTED || line == "Check for updates" && !cfg!(windows);
         if !missing {
             place(&mut shown, line);
         }

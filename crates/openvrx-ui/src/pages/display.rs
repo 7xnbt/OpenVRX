@@ -1,11 +1,13 @@
-//! Video: where the picture goes, refresh rate, render resolution and what
-//! happens to late frames.
+//! Video: where the picture goes, refresh rate, render resolution, what
+//! happens to late frames, and the picture's colours.
 
-use egui::{Id, RichText, Ui};
+use egui::{Id, Ui};
 use openvrx_brand::icons;
-use openvrx_brand::theme::{font, palette};
 use openvrx_brand::widgets;
-use openvrx_config::{frame_limit, refresh_rate, MotionSmoothing, RuntimeConfig, SMOOTHING_STRENGTH_RANGE};
+use openvrx_config::color::{BRIGHTNESS_RANGE, CONTRAST_RANGE, GAMMA_RANGE, SATURATION_RANGE, TINT_RANGE, WARMTH_RANGE};
+use openvrx_config::{
+    frame_limit, refresh_rate, ColorConfig, ColorLook, CompositorConfig, MotionSmoothing, RuntimeConfig, SMOOTHING_STRENGTH_RANGE,
+};
 use openvrx_core::device::DeviceClass;
 
 use super::{output, runtime_required, two_columns, PageCtx};
@@ -18,15 +20,12 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
         return;
     }
     let Some(mut config) = ctx.config() else {
-        let why = ctx.model.config_error.as_deref().unwrap_or("Waiting for the runtime…");
+        let why = ctx.model.config_error.as_deref().unwrap_or("One moment…");
         widgets::card(ui, |ui| widgets::empty_state(ui, icons::MONITOR, "Settings unavailable", why));
         return;
     };
     let before = config.clone();
-    let p = palette();
-    let hmd = ctx.model.devices.iter().find(|d| d.descriptor.class == DeviceClass::HeadMountedDisplay);
     let model = ctx.model;
-
     let mut vr_view = ctx.prefs.vr_view.clone();
 
     two_columns(
@@ -34,128 +33,60 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
         0.5,
         &mut config,
         |ui, config| {
-            output::card(ui, model, &mut config.output);
             widgets::card(ui, |ui| {
-                widgets::card_header(ui, icons::MONITOR, "Refresh rate", hmd.map(|h| h.descriptor.model.as_str()), |_| {});
-                ui.add_space(10.0);
-                let rates = refresh_rate(ui, model, &mut config.compositor.forced_refresh_hz);
-                let text = match rates[..] {
-                    [] => return,
-                    [only] => format!("This headset only runs at {only} Hz."),
-                    _ => "A higher rate is smoother, but leaves games less time for each frame.".to_owned(),
-                };
-                ui.add_space(6.0);
-                ui.label(RichText::new(text).font(font::regular(12.5)).color(p.text_dim));
-            });
-            widgets::card(ui, |ui| {
-                widgets::card_header(ui, icons::FRAME_CORNERS, "Render resolution", Some("Relative to what the headset recommends"), |_| {});
-                ui.add_space(10.0);
-                render_scale(ui, &mut config.compositor.render_scale);
-                if let Some([w, h]) = eye_size(model, config.compositor.render_scale) {
-                    let mpix = w * h * 2.0 / 1e6;
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        widgets::stat(ui, "Per eye", &format!("{w:.0} × {h:.0}"), "px", p.text_strong);
-                        ui.add_space(24.0);
-                        widgets::stat(ui, "Per frame", &format!("{mpix:.1}"), "MP", p.text_strong);
+                widgets::card_header(ui, icons::MONITOR, "Picture", None, |_| {});
+                output::problems(ui, model, &config.output);
+                refresh_rate_row(ui, model, &mut config.compositor.forced_refresh_hz);
+                render_scale_row(ui, model, &mut config.compositor.render_scale);
+                widgets::more(ui, "video-picture", |ui| {
+                    widgets::setting_row_hint(ui, "Fixed foveated rendering", "Blurs the edges a little to run faster", FOVEATION_HINT, |ui| {
+                        ui.add(widgets::slider(&mut config.compositor.fixed_foveated, 0.0..=1.0).percent());
                     });
-                }
-                ui.add_space(8.0);
-                widgets::setting_row(ui, "Fixed foveated rendering", FOVEATION_HELP, |ui| {
-                    ui.add(widgets::slider(&mut config.compositor.fixed_foveated, 0.0..=1.0).percent());
+                    output::choice(ui, &mut config.output);
+                    output::facts(ui, model, refresh_hz(config, model));
                 });
             });
             widgets::card(ui, |ui| {
-                widgets::card_header(ui, icons::BINOCULARS, "View", Some("How much the headset shows and how big the world is"), |_| {});
-                ui.add_space(8.0);
-                widgets::setting_row(ui, "Field of view", FIELD_OF_VIEW_HELP, |ui| {
-                    ui.add(field_of_view_slider(&mut config.compositor.field_of_view));
-                });
-                widgets::setting_row(ui, "World scale", WORLD_SCALE_HELP, |ui| {
-                    ui.add(world_scale_slider(&mut config.compositor.world_scale));
-                });
-                ui.label(RichText::new("Each app can have its own values under Apps.").font(font::regular(12.5)).color(p.text_dim));
-            });
-            widgets::card(ui, |ui| {
-                widgets::card_header(ui, icons::BINOCULARS, "IPD", Some("The distance between your eyes that the headset is drawn for"), |_| {});
-                ui.add_space(8.0);
-                widgets::setting_row(ui, "IPD adjustment", IPD_HELP, |ui| {
-                    widgets::segmented(ui, "ipd-adjustment", &mut config.ipd.manual, &[(false, "Auto"), (true, "Manual")]);
+                widgets::card_header(ui, icons::BINOCULARS, "View", None, |_| {});
+                widgets::setting_row(ui, "Eye distance (IPD)", "Automatic uses what the headset measures", |ui| {
+                    widgets::segmented(ui, "ipd-adjustment", &mut config.ipd.manual, &[(false, "Automatic"), (true, "Manual")]);
                 });
                 if config.ipd.manual {
-                    widgets::setting_row(ui, "IPD override", IPD_OVERRIDE_HELP, |ui| {
+                    widgets::setting_row_hint(ui, "Distance", "Far from your own, it can strain your eyes", IPD_OVERRIDE_HINT, |ui| {
                         ui.add(ipd_slider(&mut config.ipd.millimetres));
                     });
                 }
-            });
-            widgets::card(ui, |ui| {
-                widgets::card_header(ui, icons::VIRTUAL_REALITY, "VR View", Some("With both eyes, in the window on this PC"), |_| {});
-                ui.add_space(8.0);
+                widgets::setting_row_hint(ui, "Field of view", FIELD_OF_VIEW_HELP, PER_APP, |ui| {
+                    ui.add(field_of_view_slider(&mut config.compositor.field_of_view));
+                });
+                widgets::setting_row_hint(ui, "World scale", WORLD_SCALE_HELP, PER_APP, |ui| {
+                    ui.add(world_scale_slider(&mut config.compositor.world_scale));
+                });
                 combine(ui, &mut vr_view);
             });
         },
         |ui, config| {
             widgets::card(ui, |ui| {
-                widgets::card_header(ui, icons::TIMER, "Frame timing", Some("What happens when an app misses a frame"), |_| {});
-                ui.add_space(8.0);
-                let help = "A frame that comes late is replaced by the last one, turned to where you look now. Off: it stays where it was.";
-                widgets::setting_row(ui, "Asynchronous reprojection", help, |ui| {
-                    widgets::toggle(ui, &mut config.compositor.asynchronous_reprojection);
-                });
-                let help = "A game that stops drawing for a second fades out to the surroundings. Off: its last picture stays, turned with your head.";
-                widgets::setting_row(ui, "Fade to the surroundings when a game hangs", help, |ui| {
-                    widgets::toggle(ui, &mut config.compositor.fade_on_hang);
-                });
-                let mut smoothing = config.compositor.smoothing();
-                widgets::setting_row(ui, "Motion smoothing", SMOOTHING_HELP, |ui| {
-                    if smoothing_control(ui, "smoothing", &mut smoothing) {
-                        config.compositor.set_smoothing(smoothing);
-                    }
-                });
+                widgets::card_header(ui, icons::TIMER, "Smoothness", None, |_| {});
+                let smoothing = smoothing_row(ui, &mut config.compositor);
                 // Also for the apps that have it although it is off here.
                 let own = config.applications.values().any(|p| p.smoothing(&config.compositor).is_some_and(|s| s != MotionSmoothing::Off));
                 if smoothing != MotionSmoothing::Off || own {
-                    widgets::setting_row(ui, "Smoothing strength", STRENGTH_HELP, |ui| {
+                    widgets::setting_row(ui, "Smoothing strength", "Lower wobbles less, higher is smoother", |ui| {
                         ui.add(widgets::slider(&mut config.compositor.motion_smoothing_strength, SMOOTHING_STRENGTH_RANGE).percent())
                     });
                 }
-            });
-            widgets::card(ui, |ui| {
-                widgets::card_header(ui, icons::SPEEDOMETER, "Throttling", Some("Hold apps below the refresh rate"), |_| {});
-                ui.add_space(8.0);
-                let hz = refresh_hz(config, model);
-                widgets::setting_row(ui, "Frame rate cap", FRAME_CAP_HELP, |ui| {
-                    frame_cap_control(ui, "frame-cap", &mut config.compositor.frame_rate_cap, hz);
-                });
-                // A game's own cap counts in place of this one.
-                let mut own: Vec<String> = config
-                    .applications
-                    .iter()
-                    .filter_map(|(key, profile)| Some((key, profile.frame_rate_cap?)))
-                    .map(|(key, cap)| format!("{key}: {}", frame_limit::name(frame_limit::refreshes_per_frame(cap, hz), hz)))
-                    .collect();
-                if !own.is_empty() {
-                    own.sort();
-                    let text = format!("Apps with a cap of their own, which counts in place of this one: {}.", own.join(", "));
-                    ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(text).color(p.text_faint));
-                        if ui.add(widgets::Btn::secondary("Use for all").small()).clicked() {
-                            config.applications.values_mut().for_each(|profile| profile.frame_rate_cap = None);
-                        }
+                frame_limit_rows(ui, config, model);
+                widgets::more(ui, "video-smoothness", |ui| {
+                    widgets::setting_row(ui, "Smooth late frames", REPROJECTION_HELP, |ui| {
+                        widgets::toggle(ui, &mut config.compositor.asynchronous_reprojection);
                     });
-                }
-            });
-            widgets::card(ui, |ui| {
-                widgets::card_header(ui, icons::GAUGE, "Frame budget", Some("At the refresh rate the headset runs at"), |_| {});
-                ui.add_space(8.0);
-                let hz = refresh_hz(config, model);
-                ui.horizontal(|ui| {
-                    widgets::stat(ui, "Refresh", &format!("{hz:.0}"), "Hz", p.text_strong);
-                    ui.add_space(24.0);
-                    widgets::stat(ui, "Budget", &format!("{:.2}", 1000.0 / hz), "ms", p.text_strong);
+                    widgets::setting_row(ui, "Fade out when a game hangs", "Shows your surroundings until it goes on", |ui| {
+                        widgets::toggle(ui, &mut config.compositor.fade_on_hang);
+                    });
                 });
             });
+            color_card(ui, &mut config.compositor.color);
         },
     );
 
@@ -166,6 +97,84 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     if config != before {
         ctx.set_config(config);
     }
+}
+
+/// The colours of the whole picture, in the headset and in the VR View.
+fn color_card(ui: &mut Ui, color: &mut ColorConfig) {
+    widgets::card(ui, |ui| {
+        widgets::card_header(ui, icons::PALETTE, "Color", None, |ui| {
+            if !color.is_neutral() && ui.add(widgets::Btn::ghost("Reset").small()).clicked() {
+                *color = ColorConfig::NEUTRAL;
+            }
+        });
+        let mut look = ColorLook::of(color);
+        if widgets::chips(ui, "color-look", &mut look, &ColorLook::ALL.map(|look| (Some(look), look.label()))).changed() {
+            *color = look.map_or(*color, ColorLook::config);
+        }
+        let row = |ui: &mut Ui, title: &str, detail: &str, value: &mut f32, range| {
+            widgets::setting_row(ui, title, detail, |ui| ui.add(widgets::slider(value, range).percent()));
+        };
+        row(ui, "Brightness", "", &mut color.brightness, BRIGHTNESS_RANGE);
+        row(ui, "Contrast", "", &mut color.contrast, CONTRAST_RANGE);
+        row(ui, "Saturation", "0% is black and white", &mut color.saturation, SATURATION_RANGE);
+        row(ui, "Warmth", "Lower is cooler, higher is warmer", &mut color.warmth, WARMTH_RANGE);
+        widgets::more(ui, "video-color", |ui| {
+            row(ui, "Gamma", "Higher shows more in the dark", &mut color.gamma, GAMMA_RANGE);
+            row(ui, "Tint", "Lower is greener, higher is pinker", &mut color.tint, TINT_RANGE);
+        });
+    });
+}
+
+/// The line with a circle for each refresh rate.
+pub(super) fn refresh_rate_row(ui: &mut Ui, model: &Model, chosen: &mut u32) {
+    widgets::setting_row_hint(ui, "Refresh rate", "", "Higher is smoother, but leaves games less time for each picture", |ui| {
+        refresh_rate(ui, model, chosen);
+    });
+}
+
+/// The line for the render resolution, with what it comes to.
+pub(super) fn render_scale_row(ui: &mut Ui, model: &Model, scale: &mut f32) {
+    let pixels = eye_size(model, *scale).map(|[w, h]| format!("{w:.0} × {h:.0} pixels per eye")).unwrap_or_default();
+    widgets::setting_row_hint(ui, "Render resolution", &pixels, "Higher is sharper, but slower. 100% is what the headset asks for", |ui| {
+        render_scale(ui, scale);
+    });
+}
+
+/// The line for motion smoothing.  Returns the choice.
+pub(super) fn smoothing_row(ui: &mut Ui, compositor: &mut CompositorConfig) -> MotionSmoothing {
+    let mut smoothing = compositor.smoothing();
+    widgets::setting_row_hint(ui, "Motion smoothing", "Fills in when a game is too slow", SMOOTHING_HINT, |ui| {
+        if smoothing_control(ui, "smoothing", &mut smoothing) {
+            compositor.set_smoothing(smoothing);
+        }
+    });
+    smoothing
+}
+
+/// The line for the frame rate limit, and the apps that have their own.
+fn frame_limit_rows(ui: &mut Ui, config: &mut RuntimeConfig, model: &Model) {
+    let hz = refresh_hz(config, model);
+    let does = frame_limit::explain(config.compositor.frame_rate_cap, hz);
+    widgets::setting_row_hint(ui, "Frame rate limit", &does, FRAME_LIMIT_HINT, |ui| {
+        frame_cap_control(ui, "frame-cap", &mut config.compositor.frame_rate_cap, hz);
+    });
+    // A game's own limit counts in place of this one.
+    let mut own: Vec<String> = config
+        .applications
+        .iter()
+        .filter_map(|(key, profile)| Some((key, profile.frame_rate_cap?)))
+        .map(|(key, cap)| format!("{key}: {}", frame_limit::name(frame_limit::refreshes_per_frame(cap, hz), hz)))
+        .collect();
+    if own.is_empty() {
+        return;
+    }
+    own.sort();
+    let title = if own.len() == 1 { "1 app has its own limit".to_owned() } else { format!("{} apps have their own limit", own.len()) };
+    widgets::setting_row_hint(ui, &title, "", &own.join("\n"), |ui| {
+        if ui.add(widgets::Btn::secondary("Use this one for all")).clicked() {
+            config.applications.values_mut().for_each(|profile| profile.frame_rate_cap = None);
+        }
+    });
 }
 
 /// The size of one eye's image at 100%: what the compositor asks for, or
@@ -189,28 +198,29 @@ pub(super) fn render_scale(ui: &mut Ui, scale: &mut f32) {
     }
 }
 
-/// What motion smoothing does.
-pub(super) const SMOOTHING_HELP: &str = "Moves the picture on when a game has no new frame. Late frames: only when one is missing. \
-     Half rate: games draw every second frame. Edges of things that move fast can wobble.";
-const STRENGTH_HELP: &str = "How much of a movement is made up for. Lower wobbles less and is less smooth.";
-/// What fixed foveated rendering does, and where.
-const FOVEATION_HELP: &str = "Draws the edges of the picture coarser, where the lenses blur anyway. Higher is faster and blurrier; 0% is off. \
-     Only for Direct3D 11 games on NVIDIA GeForce GTX 16, RTX 20 and newer cards.";
-
-pub(super) const FRAME_CAP_HELP: &str =
-    "How often apps draw a new frame. In between, the headset shows the last one again, turned with your head, and moved on if motion smoothing is on.";
-pub(super) const FIELD_OF_VIEW_HELP: &str = "Draw a narrower view than the lenses can show: fewer pixels to render, dark edges in return.";
-const IPD_HELP: &str = "Auto: the headset's own IPD. Manual: the override below, on any headset. It applies at once.";
-const IPD_OVERRIDE_HELP: &str =
-    "Where the eyes are drawn, not where the lenses are. A value far from your own IPD changes how big the world looks and can strain your eyes. A few games read it only when they start.";
+/// What the choices of motion smoothing are.
+pub(super) const SMOOTHING_HINT: &str = "Late frames: only when a picture is missing. Half rate: games draw every second picture, \
+                                         which is easier for the PC. \
+                                         Things that move fast can wobble at their edges.";
+/// What fixed foveated rendering needs.
+const FOVEATION_HINT: &str = if cfg!(windows) {
+    "0% is off. Works in Direct3D 11 games on NVIDIA GeForce GTX 16, RTX 20 and newer cards."
+} else {
+    "This does nothing on Linux so far."
+};
+pub(super) const REPROJECTION_HELP: &str = "Keeps the view steady when a picture comes late";
+pub(super) const FRAME_LIMIT_HINT: &str = "Games draw fewer pictures, which is easier for the PC. In between, the last one follows your head.";
+pub(super) const FIELD_OF_VIEW_HELP: &str = "Lower runs faster, with dark edges";
+pub(super) const WORLD_SCALE_HELP: &str = "Higher makes everything look bigger";
+const PER_APP: &str = "Each app can have its own value on the Apps page";
+const IPD_OVERRIDE_HINT: &str = "Moves where the picture is drawn, not the lenses. It also changes how big the world looks. \
+                                 A few games only read it when they start.";
 
 /// The IPD override in millimetres, in tenths.
 fn ipd_slider(value: &mut f32) -> widgets::Slider<'_> {
     let range = openvrx_config::ipd::MILLIMETRES_RANGE;
     widgets::slider(value, *range.start()..=*range.end()).step_by(0.1).decimals(1).suffix(" mm").fill()
 }
-
-pub(super) const WORLD_SCALE_HELP: &str = "How large the world is, as in SteamVR. Above 100% the world is larger and you feel smaller; below 100% you feel larger.";
 
 /// The refresh rate that frame limits are relative to: the one the picture
 /// is really shown at.  Until the compositor has said it, the chosen one, else
@@ -255,14 +265,13 @@ fn other_rate(ui: &Ui, model: &Model, shown: Option<u32>) -> Option<f32> {
 }
 
 /// A circle for each refresh rate that the headset has, or why there are
-/// none.  Returns the rates.
-pub(super) fn refresh_rate(ui: &mut Ui, model: &Model, chosen: &mut u32) -> Vec<u32> {
+/// none.
+fn refresh_rate(ui: &mut Ui, model: &Model, chosen: &mut u32) {
     let hmd = model.devices.iter().find(|d| d.descriptor.class == DeviceClass::HeadMountedDisplay);
     let rates = refresh_rate::offered(hmd.iter().flat_map(|h| &h.display_modes).map(|mode| mode.refresh_hz()));
     if rates.is_empty() {
-        let text = if hmd.is_some() { "The headset doesn't say which refresh rates it has." } else { "Connect a headset to see its refresh rates." };
-        ui.label(RichText::new(text).color(palette().text_dim));
-        return rates;
+        widgets::note(ui, if hmd.is_some() { "The headset doesn't say which it has" } else { "Connect a headset to choose" });
+        return;
     }
     let running = model.live.compositor.as_ref().map_or(0.0, |c| c.refresh_hz);
     let names: Vec<String> = rates.iter().map(|hz| format!("{hz} Hz")).collect();
@@ -271,10 +280,8 @@ pub(super) fn refresh_rate(ui: &mut Ui, model: &Model, chosen: &mut u32) -> Vec<
         *chosen = rate;
     }
     if let Some(hz) = other_rate(ui, model, refresh_rate::current(&rates, *chosen, running)) {
-        ui.add_space(4.0);
-        ui.label(RichText::new(format!("It runs at {hz:.0} Hz now.")).font(font::regular(12.5)).color(palette().text_dim));
+        widgets::note(ui, format!("It runs at {hz:.0} Hz now."));
     }
-    rates
 }
 
 /// The slider for a field-of-view fraction.
@@ -294,26 +301,19 @@ pub(super) fn world_scale_slider(value: &mut f32) -> widgets::Slider<'_> {
     widgets::slider(value, *openvrx_config::WORLD_SCALE_RANGE.start()..=*openvrx_config::WORLD_SCALE_RANGE.end()).logarithmic().percent()
 }
 
-/// The frame-rate cap control: the steps there are, and what the chosen one
-/// does.  Returns whether the value changed.
-pub(super) fn frame_cap_control(ui: &mut Ui, id_salt: impl std::hash::Hash, cap: &mut f32, hz: f32) -> bool {
-    let before = frame_limit::refreshes_per_frame(*cap, hz);
-    let mut refreshes = before;
+/// The list of the frame rate limits there are.
+pub(super) fn frame_cap_control(ui: &mut Ui, id_salt: impl std::hash::Hash, cap: &mut f32, hz: f32) {
+    let mut refreshes = frame_limit::refreshes_per_frame(*cap, hz);
     let mut steps = frame_limit::STEPS.to_vec();
     // One from the settings file, or from another refresh rate.
-    if !steps.contains(&before) {
-        steps.push(before);
+    if !steps.contains(&refreshes) {
+        steps.push(refreshes);
     }
     let names: Vec<String> = steps.iter().map(|step| frame_limit::name(*step, hz)).collect();
     let options: Vec<(u32, &str)> = steps.iter().copied().zip(names.iter().map(String::as_str)).collect();
-    ui.vertical(|ui| {
-        widgets::chips(ui, id_salt, &mut refreshes, &options);
-        if refreshes != before {
-            *cap = frame_limit::limit_for(refreshes, hz);
-        }
-        ui.label(RichText::new(format!("{}.", frame_limit::explain(*cap, hz))).font(font::regular(12.5)).color(palette().text_dim));
-    });
-    refreshes != before
+    if widgets::dropdown(ui, id_salt, &mut refreshes, &options) {
+        *cap = frame_limit::limit_for(refreshes, hz);
+    }
 }
 
 #[cfg(test)]

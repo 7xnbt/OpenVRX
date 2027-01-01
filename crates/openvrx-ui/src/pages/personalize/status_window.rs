@@ -58,15 +58,15 @@ pub fn reset_content(prefs: &mut Prefs) {
 pub fn show_content(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     let p = palette();
     let Prefs { skin, status_layout: layout, status_graph, .. } = &mut *ctx.prefs;
-    widgets::setting_row(ui, "Title", "Next to the logo", |ui| widgets::toggle(ui, &mut skin.show_title));
+    widgets::setting_row(ui, "Title", "", |ui| widgets::toggle(ui, &mut skin.show_title));
     if skin.show_title {
         ui.add(widgets::text_field(&mut layout.title, "OpenVRX").char_limit(StatusLayout::TITLE_LEN).desired_width(f32::INFINITY));
     }
-    widgets::setting_row(ui, "Batteries", "A bar below each icon. It turns yellow and red when the battery gets low.", |ui| {
+    widgets::setting_row(ui, "Batteries", "A bar below each icon", |ui| {
         widgets::toggle(ui, &mut layout.batteries);
     });
-    widgets::setting_row(ui, "Performance graph", "Docked below the device icons", |ui| widgets::toggle(ui, status_graph));
-    widgets::setting_row(ui, "Always on top", "Keep the status window above other windows", |ui| widgets::toggle(ui, &mut skin.always_on_top));
+    widgets::setting_row(ui, "Performance graph", "", |ui| widgets::toggle(ui, status_graph));
+    widgets::setting_row(ui, "Always on top", "", |ui| widgets::toggle(ui, &mut skin.always_on_top));
     ui.add_space(4.0);
     ui.label(RichText::new("Icons, from left to right").font(font::semibold(13.5)).color(p.text));
     let mut moved = None;
@@ -179,7 +179,7 @@ pub fn show_background(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     for (title, detail, on) in [
         ("Menus", "", &mut surfaces.menus),
         ("Notifications", "", &mut surfaces.notifications),
-        ("Settings", "Behind the list of categories on the left", &mut surfaces.sidebar),
+        ("Settings", "Behind the list of pages on the left", &mut surfaces.sidebar),
     ] {
         widgets::setting_row(ui, title, detail, |ui| widgets::toggle(ui, on));
     }
@@ -200,7 +200,7 @@ fn picture(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     widgets::setting_row(ui, "Fit", "", |ui| {
         widgets::segmented(ui, "bg-fit", &mut background.fit, &ImageFit::ALL.map(|fit| (fit, fit.label())));
     });
-    widgets::setting_row(ui, "Veil", "Makes the picture darker in dark mode and lighter in light mode, so text stays readable", |ui| {
+    widgets::setting_row(ui, "Veil", "Dims the picture so that text can be read", |ui| {
         ui.add(widgets::slider(&mut background.dim, 0.0..=0.8).percent());
     });
 }
@@ -227,11 +227,11 @@ pub fn show_shape(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
         editors::color_row(ui, "border", &mut skin.border.color, &swatches, true);
     }
     widgets::setting_row(ui, "Shadow", "", |ui| widgets::toggle(ui, &mut skin.shadow));
-    widgets::setting_row(ui, "Opacity", "How much of the desktop shows through the window", |ui| {
+    widgets::setting_row(ui, "Opacity", "Lower lets the desktop show through", |ui| {
         ui.add(widgets::slider(&mut skin.opacity, 0.4..=1.0).percent());
     });
     let mut own = skin.text.is_some();
-    widgets::setting_row(ui, "Own text color", "Off: one that can be read on the background", |ui| widgets::toggle(ui, &mut own));
+    widgets::setting_row(ui, "Own text color", "Otherwise it fits the background", |ui| widgets::toggle(ui, &mut own));
     if own {
         let color = skin.text.get_or_insert(Rgba8::rgb(swatches.slate));
         editors::color_row(ui, "text", color, &swatches, false);
@@ -275,12 +275,14 @@ pub fn show_logo(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
         ui.add_space(6.0);
         ui.label(RichText::new(text).font(font::semibold(13.5)).color(p.text));
     };
-    heading(ui, "Headset");
-    ui.push_id("visor", |ui| editors::gradient(ui, "visor", &mut logo.visor, &swatches, true));
-    heading(ui, "Gear");
-    ui.push_id("gear", |ui| editors::gradient(ui, "gear", &mut logo.gear, &swatches, true));
-    heading(ui, "Lenses");
-    editors::color_row(ui, "lens", &mut logo.lens, &swatches, false);
+    widgets::fold(ui, "logo-colors", ["Colors", "Colors"], |ui| {
+        heading(ui, "Headset");
+        ui.push_id("visor", |ui| editors::gradient(ui, "visor", &mut logo.visor, &swatches, true));
+        heading(ui, "Gear");
+        ui.push_id("gear", |ui| editors::gradient(ui, "gear", &mut logo.gear, &swatches, true));
+        heading(ui, "Lenses");
+        editors::color_row(ui, "lens", &mut logo.lens, &swatches, false);
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -303,34 +305,29 @@ pub fn show_icons(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     let swatches = ctx.prefs.look.swatches;
     let style = &mut ctx.prefs.skin.icons;
     ui.label(RichText::new("Color").font(font::regular(14.0)).color(palette().text_strong));
-    let place = "Used in the status window, in Settings → Devices and for the devices in the headset's dashboard.";
-    ui.label(RichText::new(place).font(font::regular(12.5)).color(palette().text_dim));
     widgets::chips(ui, "icon-tint", &mut style.tint, &TINTS);
-    let explained = match style.tint {
-        IconTint::Original => {
-            "As SteamVR draws them: green while all is well. Outside the status window, devices that are off get lighter where they couldn't be seen."
-        }
-        IconTint::Theme => "The palette's slate, or its sky on a dark background.",
-        IconTint::Role => "A color per kind of device, set in Colors → Device colors.",
-        IconTint::Custom => "The same for all devices. Outside the status window it gets darker or lighter where it couldn't be seen.",
-        IconTint::Gradient => {
-            "The same for all devices. Outside the status window its colors get darker or lighter where they couldn't be seen. \
-             In the headset, and with Reduce motion on, they stand still."
-        }
-    };
-    ui.label(RichText::new(format!("{explained} Warnings and errors keep their own colors.")).font(font::regular(12.5)).color(palette().text_dim));
+    widgets::note(
+        ui,
+        match style.tint {
+            IconTint::Original => "As SteamVR draws them: green while all is well",
+            IconTint::Theme => "The main color of your palette",
+            IconTint::Role => "Set under Colors, Device colors",
+            IconTint::Custom => "Warnings and errors keep their own colors",
+            IconTint::Gradient => "Warnings and errors keep their own colors. In the headset it stands still.",
+        },
+    );
     match style.tint {
         IconTint::Custom => editors::color_row(ui, "icons", &mut style.color, &swatches, false),
         IconTint::Gradient => editors::gradient(ui, "icons", &mut style.gradient, &swatches, true),
         IconTint::Original | IconTint::Theme | IconTint::Role => {}
     }
-    widgets::setting_row(ui, "Size", "In the status window. 32 px is SteamVR's size.", |ui| {
+    widgets::setting_row(ui, "Size", "32 px is SteamVR's size", |ui| {
         ui.add(widgets::slider(&mut style.size, 24.0..=96.0).suffix(" px").step_by(1.0).decimals(0));
     });
-    widgets::setting_row(ui, "Spacing", "In the status window", |ui| {
+    widgets::setting_row(ui, "Spacing", "", |ui| {
         ui.add(widgets::slider(&mut style.spacing, 4.0..=40.0).suffix(" px").step_by(1.0).decimals(0));
     });
-    widgets::setting_row(ui, "Blink while searching", "Until tracking is found, like in SteamVR", |ui| widgets::toggle(ui, &mut style.blink));
+    widgets::setting_row(ui, "Blink while searching", "Until tracking is found", |ui| widgets::toggle(ui, &mut style.blink));
     ui.label(RichText::new("Animation").font(font::regular(14.0)).color(palette().text_strong));
     const MOVES: [(IconAnimation, &str); 5] = [
         (IconAnimation::Still, IconAnimation::Still.label()),
@@ -343,8 +340,6 @@ pub fn show_icons(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     if style.animation == IconAnimation::Still {
         return;
     }
-    let explained = "Icons of connected devices move all the time, in the status window and in Settings → Devices. Not with Reduce motion on.";
-    ui.label(RichText::new(explained).font(font::regular(12.5)).color(palette().text_dim));
     widgets::setting_row(ui, "Speed", "", |ui| {
         ui.add(widgets::slider(&mut style.animation_speed, IconSkin::ANIMATION_SPEED).suffix("×").decimals(2));
     });

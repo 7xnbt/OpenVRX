@@ -34,7 +34,7 @@ fn turned(position: [f32; 3], yaw: f32) -> XrPosef {
 fn every_space_is_where_the_room_setup_says() {
     play(Setup::default(), |world| {
         world.set_room(ROOM);
-        let mut app = App::focused(&Wants { extensions: &["XR_EXT_local_floor"], ..Default::default() }, Drawing::Direct3D11);
+        let mut app = App::focused(&Wants { extensions: &["XR_EXT_local_floor"], ..Default::default() }, Drawing::USUAL);
         let kinds = list(0, |capacity, count, room| call!(app.xr.xrEnumerateReferenceSpaces(app.session, capacity, count, room)));
         let all = [XR_REFERENCE_SPACE_TYPE_VIEW, XR_REFERENCE_SPACE_TYPE_LOCAL, XR_REFERENCE_SPACE_TYPE_STAGE, XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR];
         assert_eq!(kinds, all);
@@ -93,7 +93,7 @@ fn every_space_is_where_the_room_setup_says() {
 #[test]
 fn velocities_and_lost_tracking_are_told() {
     play(Setup::default(), |world| {
-        let mut app = App::focused(&Wants::default(), Drawing::Direct3D11);
+        let mut app = App::focused(&Wants::default(), Drawing::USUAL);
         let (view, stage) = (app.space(XR_REFERENCE_SPACE_TYPE_VIEW), app.space(XR_REFERENCE_SPACE_TYPE_STAGE));
         // A point half a metre in front of the face.
         let nose = app.space_at(XR_REFERENCE_SPACE_TYPE_VIEW, pose([0.0, 0.0, -0.5], Quat::IDENTITY));
@@ -156,7 +156,7 @@ fn many(app: &App, world: &World, locate: Option<PFN_xrLocateSpaces>) {
 #[test]
 fn many_spaces_can_be_located_at_once() {
     play(Setup::default(), |world| {
-        let app = App::focused(&Wants { extensions: &["XR_KHR_locate_spaces"], ..Default::default() }, Drawing::Direct3D11);
+        let app = App::focused(&Wants { extensions: &["XR_KHR_locate_spaces"], ..Default::default() }, Drawing::USUAL);
         many(&app, world, app.xr.xrLocateSpacesKHR);
         app.leave();
     });
@@ -165,7 +165,7 @@ fn many_spaces_can_be_located_at_once() {
 #[test]
 fn a_program_for_openxr_1_1_needs_no_extensions_for_it() {
     play(Setup::default(), |world| {
-        let app = App::focused(&NEW, Drawing::Direct3D11);
+        let app = App::focused(&NEW, Drawing::USUAL);
         many(&app, world, app.xr.xrLocateSpaces);
         let floor = app.space(XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR);
         let time = app.begin_frame().predicted_display_time;
@@ -182,7 +182,7 @@ fn a_program_for_openxr_1_1_needs_no_extensions_for_it() {
 fn the_limits_of_the_settings_apply_at_once() {
     play(Setup::default(), |world| {
         world.set_room(ROOM);
-        let mut app = App::focused(&Wants::default(), Drawing::Direct3D11);
+        let mut app = App::focused(&Wants::default(), Drawing::USUAL);
         let (view, stage) = (app.space(XR_REFERENCE_SPACE_TYPE_VIEW), app.space(XR_REFERENCE_SPACE_TYPE_STAGE));
         let look = |app: &App| {
             let frame = app.begin_frame();

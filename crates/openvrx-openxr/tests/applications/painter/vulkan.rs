@@ -9,6 +9,7 @@ use std::ffi::{c_char, c_void, CStr, CString};
 use std::sync::Mutex;
 
 use ash::vk::{self, Handle};
+use openvrx_client::graphics::vulkan::card_number;
 use openvrx_openxr::sys::*;
 
 use super::{Painter, Part};
@@ -167,8 +168,8 @@ impl Asking<'_> {
     }
 }
 
-/// Whether Vulkan has the graphics card with this LUID, and which one it is.
-fn find_card(entry: &ash::Entry, instance: &ash::Instance, luid: u64) -> Option<vk::PhysicalDevice> {
+/// Whether Vulkan has the graphics card with this number, and which one it is.
+fn find_card(entry: &ash::Entry, instance: &ash::Instance, number: u64) -> Option<vk::PhysicalDevice> {
     // The extension is one that the runtime needs, so it is there.
     let functions = ash::khr::get_physical_device_properties2::Instance::new(entry, instance);
     let cards = unsafe { instance.enumerate_physical_devices() }.expect("the graphics cards");
@@ -176,7 +177,7 @@ fn find_card(entry: &ash::Entry, instance: &ash::Instance, luid: u64) -> Option<
         let mut id = vk::PhysicalDeviceIDProperties::default();
         let mut properties = vk::PhysicalDeviceProperties2::default().push_next(&mut id);
         unsafe { functions.get_physical_device_properties2(*card, &mut properties) };
-        id.device_luid_valid == vk::TRUE && u64::from_le_bytes(id.device_luid) == luid
+        card_number(&id) == Some(number)
     })
 }
 

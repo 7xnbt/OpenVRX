@@ -12,6 +12,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use openvrx_core::crash_report::CrashReport;
 use openvrx_core::registry::DeviceEntry;
 use openvrx_core::Runtime;
 use openvrx_drivers::{DriverHost, DriverPlaces, DriverState, DriverStatus, HostEvent, HostOptions, SettingValue};
@@ -102,11 +103,17 @@ impl Place {
 
     /// A host with the drivers of this folder, and a runtime for them.
     pub fn start(&self) -> Started {
+        self.start_after(Vec::new())
+    }
+
+    /// The same after earlier runs that wrote these reports.
+    pub fn start_after(&self, crashes: Vec<CrashReport>) -> Started {
         let (sender, events) = mpsc::channel();
         let options = HostOptions {
             places: DriverPlaces { own: vec![self.path().join("drivers")], ..DriverPlaces::default() },
             data_dir: self.path().join("data"),
             events: Some(sender),
+            crashes,
         };
         Started::new(options, events)
     }

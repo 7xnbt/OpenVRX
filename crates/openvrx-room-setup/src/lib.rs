@@ -14,7 +14,6 @@ use serde::{Deserialize, Serialize};
 
 use openvrx_core::device::DeviceId;
 use openvrx_core::pose::Pose;
-use openvrx_core::time::Timestamp;
 
 mod change;
 mod drawing;
@@ -25,6 +24,7 @@ mod headset_floor;
 pub mod picture;
 mod quick;
 mod rectangle;
+mod rest;
 mod rooms;
 mod stationary;
 mod turns;
@@ -320,88 +320,6 @@ impl BoundaryMonitor {
     }
 }
 
-/// Floor calibration: average head/controller heights while the user stands
-/// still.  OpenVRX does the same thing SteamVR's floor calibration does.
-#[derive(Debug, Clone)]
-pub struct FloorCalibrator {
-    /// Samples of tracking-space Y while the device was still.
-    samples: Vec<f32>,
-    /// Maximum samples to average.
-    max_samples: usize,
-    /// Window (seconds) over which samples are collected.
-    window_secs: f32,
-    first: Option<Timestamp>,
-    last: Option<Timestamp>,
-}
-
-impl Default for FloorCalibrator {
-    fn default() -> Self {
-        Self::new(64, 2.0)
-    }
-}
-
-impl FloorCalibrator {
-    /// Create a calibrator.
-    pub fn new(max_samples: usize, window_secs: f32) -> Self {
-        Self {
-            samples: Vec::with_capacity(max_samples),
-            max_samples,
-            window_secs,
-            first: None,
-            last: None,
-        }
-    }
-
-    /// Add a sample of a tracked device's height.  The device must be at rest;
-    /// callers check the pose velocity first.
-    pub fn push(&mut self, pose: &Pose, now: Timestamp) {
-        if !pose.result.is_valid() {
-            return;
-        }
-        if self.first.is_none() {
-            self.first = Some(now);
-        }
-        self.last = Some(now);
-        self.samples.push(pose.position.y);
-        if self.samples.len() > self.max_samples {
-            self.samples.remove(0);
-        }
-    }
-
-    /// True when enough samples were collected over the configured window.
-    pub fn is_complete(&self) -> bool {
-        match (self.first, self.last) {
-            (Some(first), Some(last)) => {
-                last.duration_since(first).as_secs_f32() >= self.window_secs
-                    && self.samples.len() >= 8
-            }
-            _ => false,
-        }
-    }
-
-    /// Current floor-height estimate (mean of the samples) and its spread.
-    pub fn estimate(&self) -> Option<(f32, f32)> {
-        if self.samples.len() < 4 {
-            return None;
-        }
-        let mean = self.samples.iter().sum::<f32>() / self.samples.len() as f32;
-        let variance = self
-            .samples
-            .iter()
-            .map(|s| (s - mean) * (s - mean))
-            .sum::<f32>()
-            / self.samples.len() as f32;
-        Some((mean, variance.sqrt()))
-    }
-
-    /// Discard all samples.
-    pub fn reset(&mut self) {
-        self.samples.clear();
-        self.first = None;
-        self.last = None;
-    }
-}
-
 /// Result of a capture workflow: the calibrated room written into a setup.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CaptureProgress {
@@ -521,23 +439,6 @@ mod tests {
         // Nobody can come close to a boundary that was never set up.
         let mut nowhere = BoundaryMonitor::new(RoomSetup::default());
         assert!(nowhere.evaluate(DeviceId(1), &near).is_none());
-    }
-
-    #[test]
-    fn floor_calibration_averages_still_samples() {
-        let mut calibrator = FloorCalibrator::new(64, 1.0);
-        let mut pose = Pose::identity_valid();
-        pose.position.y = 1.4;
-        for i in 0..48 {
-            pose.timestamp = Timestamp::from_ns(i * 25_000_000);
-            calibrator.push(&pose, pose.timestamp);
-        }
-        assert!(calibrator.is_complete());
-        let (estimate, spread) = calibrator.estimate().unwrap();
-        assert!((estimate - 1.4).abs() < 1e-6);
-        assert!(spread < 1e-6);
-        calibrator.reset();
-        assert!(calibrator.estimate().is_none());
     }
 
     #[test]

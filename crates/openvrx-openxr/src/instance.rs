@@ -2,13 +2,11 @@
 
 use std::ffi::c_char;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use openvrx_client::{AppIdentity, ClientError, ConnectOptions, RuntimeLink};
 use openvrx_ipc::session::DisplayDetail;
-use windows::core::PCWSTR;
-use windows::Win32::System::LibraryLoader::{GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN};
 
 use crate::border::{fixed_text, guard, input, list, output, text, write_text, Out};
 use crate::debug::{linked_messenger, Messenger, Names, Temporary};
@@ -127,30 +125,15 @@ impl Instance {
     }
 }
 
-/// Keep this library loaded until the process ends.
-///
-/// The loader unloads it when the program destroys its instance.  Other
-/// threads of the program may still be in here then, and the log would point
-/// into memory that is gone.
-fn pin_library() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        let mut module = Default::default();
-        let address = PCWSTR((pin_library as fn()) as *const u16);
-        // SAFETY: the address is inside this library.
-        let pinned = unsafe { GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, address, &mut module) };
-        if let Err(error) = pinned {
-            tracing::warn!(%error, "the library can't make sure that it stays loaded");
-        }
-    });
-}
-
 /// `xrCreateInstance`
 pub unsafe extern "system" fn create(info: *const XrInstanceCreateInfo, instance: *mut XrInstance) -> XrResult {
     guard("xrCreateInstance", || {
         let identity = AppIdentity::current();
         openvrx_client::log::init(&identity);
-        pin_library();
+        // The loader unloads this library when the program destroys its
+        // instance.  Other threads of the program may still be in here then,
+        // and the log would point into memory that is gone.
+        openvrx_client::library::stay_loaded();
         // SAFETY: the program passes pointers as the specification says.
         let (info, out, messenger) = unsafe {
             let info = input(info, "createInfo")?;

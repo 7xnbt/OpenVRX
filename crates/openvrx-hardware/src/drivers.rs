@@ -24,10 +24,14 @@ pub struct KnownDriver {
     pub other_presence: Vec<String>,
 }
 
+/// Where a driver's library is in its folder, and how the file's name ends.
+pub(crate) const LIBRARY: (&str, &str) = if cfg!(windows) { ("win64", "dll") } else { ("linux64", "so") };
+
 impl KnownDriver {
     /// Whether there is something to load.
     fn has_library(&self) -> bool {
-        self.path.join("bin").join("win64").join(format!("driver_{}.dll", self.name)).is_file()
+        let (folder, ending) = LIBRARY;
+        self.path.join("bin").join(folder).join(format!("driver_{}.{ending}", self.name)).is_file()
     }
 }
 
@@ -186,7 +190,7 @@ pub(crate) mod tests {
     fn a_missing_driver_comes_with_a_way_to_get_it() {
         let DriverMatch::Missing { name, get } = choose(&[VR2], Some("playstation_vr2"), &[]) else { panic!("not missing") };
         assert_eq!(name, "playstation_vr2");
-        assert!(get.contains("Steam"), "{get}");
+        assert!(get.contains(if cfg!(windows) { "Steam" } else { "Linux" }), "{get}");
     }
 
     #[test]
@@ -200,12 +204,12 @@ pub(crate) mod tests {
     #[test]
     fn a_driver_without_its_library_is_broken() {
         let folder = std::env::temp_dir().join(format!("openvrx-hardware-{}-library", std::process::id()));
-        let library = folder.join("bin").join("win64");
+        let library = folder.join("bin").join(LIBRARY.0);
         std::fs::create_dir_all(&library).unwrap();
         let mut left_over = driver("left_over", &["2833.*"]);
         left_over.path = folder.clone();
         assert_eq!(Drivers::new(vec![left_over.clone()]), Drivers { usable: vec![], broken: vec!["left_over".into()] });
-        std::fs::write(library.join("driver_left_over.dll"), b"").unwrap();
+        std::fs::write(library.join(format!("driver_left_over.{}", LIBRARY.1)), b"").unwrap();
         assert_eq!(Drivers::new(vec![left_over.clone()]), Drivers { usable: vec![left_over], broken: vec![] });
         std::fs::remove_dir_all(&folder).unwrap();
         assert_eq!(Drivers::new(vec![driver("only_pictures", &[])]), Drivers::default(), "that was never a driver");
@@ -217,6 +221,9 @@ pub(crate) mod tests {
         let pico = UsbId { vid: 0x2d40, pid: 0x00b7 };
         let DriverMatch::Missing { name, get } = drivers.choose(&[pico], Some("pico")) else { panic!("not missing") };
         assert_eq!(name, "pico");
+        #[cfg(windows)]
         assert!(get.contains("PICO Connect") && get.contains("again"), "{get}");
+        #[cfg(not(windows))]
+        assert!(get.contains("only made for Windows"), "{get}");
     }
 }

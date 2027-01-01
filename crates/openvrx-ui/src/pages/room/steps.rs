@@ -10,7 +10,7 @@ use openvrx_brand::{metrics, motion};
 use openvrx_room_setup::picture::{paint_kind, Heights, Map};
 use openvrx_room_setup::{
     needs_setup, set_up_there, CalibrationQuality, Countdown, HeadsetTracking, Here, Method, RoomSetup, Seen, SpaceKind, Stage, Warning, Wizard,
-    HEADSET_ON_FLOOR_M, SIDES_M, STATIONARY_RADII_M,
+    SIDES_M, STATIONARY_RADII_M,
 };
 
 use super::floor::{self, Purpose};
@@ -390,7 +390,7 @@ fn floor_page(ui: &mut Ui, ctx: &mut PageCtx<'_>, seen: &Seen, room: &mut RoomSe
     }
     ui.add_space(14.0);
     ui.label(RichText::new("Other ways").font(font::semibold(14.0)).color(p.text_strong));
-    let height = head(ctx).map(|(place, _)| place.y - HEADSET_ON_FLOOR_M);
+    let height = floor::below_headset(ctx);
     let help = "Lay the headset itself on the floor first, then press this";
     let r = ui.add_enabled(height.is_some(), Btn::secondary("The headset lies on the floor").icon(icons::VIRTUAL_REALITY).small());
     if r.on_hover_text(help).on_disabled_hover_text("Needs a tracked headset.").clicked() {
@@ -557,7 +557,7 @@ fn done(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
             });
             return;
         }
-        widgets::callout(ui, icons::WARNING_CIRCLE, Tone::Bad, "The runtime hasn't saved it yet. Nothing is lost: try again.");
+        widgets::callout(ui, icons::WARNING_CIRCLE, Tone::Bad, "It isn't saved yet. Nothing is lost: try again.");
         ui.add_space(6.0);
         if ui.add(Btn::secondary("Save again")).clicked() {
             if let Some(room) = state.sent_room.clone() {
@@ -577,5 +577,5 @@ fn done(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
         }
         ui.add_space(8.0);
     }
-    small_note(ui, "How the boundary looks and when it appears can be set in Room setup. In the headset it is under Settings, Boundary.");
+    small_note(ui, "How the boundary looks can be set on the Play area page. In the headset it is under Settings, Boundary.");
 }

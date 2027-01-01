@@ -37,18 +37,12 @@ pub fn card(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     let model = ctx.model;
     widgets::card(ui, |ui| {
         let count = model.live.library().len();
-        let subtitle = match count {
-            0 => "The VR applications on this PC".to_owned(),
-            1 => "One VR application on this PC".to_owned(),
-            n => format!("{n} VR applications on this PC"),
-        };
-        widgets::card_header(ui, icons::SQUARES_FOUR, "Library", Some(&subtitle), |ui| super::add_button(ui, ctx));
-        ui.add_space(2.0);
+        widgets::card_header(ui, icons::SQUARES_FOUR, "Library", None, |ui| super::add_button(ui, ctx));
         let library = match &model.live.applications {
             None => {
                 ui.horizontal(|ui| {
                     widgets::spinner(ui, 18.0);
-                    ui.label(RichText::new("Looking for VR applications…").color(p.text_dim));
+                    ui.label(RichText::new("Looking for VR apps…").color(p.text_dim));
                 });
                 return;
             }
@@ -57,8 +51,8 @@ pub fn card(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
                 return;
             }
             Some(Ok(library)) if library.is_empty() => {
-                let text = "Install one, or start a VR program: while it runs it is listed above.";
-                widgets::empty_state(ui, icons::SQUARES_FOUR, "No VR applications found", text);
+                let text = "Install one, or add a program you have";
+                widgets::empty_state(ui, icons::SQUARES_FOUR, "No VR apps found", text);
                 return;
             }
             Some(Ok(library)) => library,

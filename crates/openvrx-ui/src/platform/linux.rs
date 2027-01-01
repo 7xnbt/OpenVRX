@@ -23,7 +23,7 @@ pub use instance::SingleInstance;
 pub use opengl::best_kind;
 pub use portal::system_mode;
 pub use told::when_told_to_end;
-pub use x11::{is_usable as can_use_x11, monitors, work_area};
+pub use x11::{is_usable as can_use_x11, monitors, refresh_rate, work_area};
 
 use crate::prefs::TimeOfDay;
 

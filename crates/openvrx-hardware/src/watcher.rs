@@ -13,6 +13,7 @@ use crate::drivers::{Drivers, KnownDriver};
 use crate::pending::{Pace, Pending};
 use crate::scan::Source;
 use crate::state::{HardwareChange, How, State};
+use crate::words::SYSTEM;
 use crate::HardwareError;
 
 /// What the watcher's thread is told.
@@ -58,6 +59,9 @@ impl Nudge {
 /// doesn't report, such as the video cable of a headset that the graphics
 /// driver hides. That check takes about 7 ms.
 ///
+/// On Linux the kernel and udev wake it, and the check also finds out that the
+/// user may use a device now that was closed before.
+///
 /// The parts of a headset and its display don't arrive all at once. One that
 /// was just plugged in and isn't complete is reported when Windows reports
 /// something more and that completes it, and at the latest after 3 s, as it is
@@ -82,15 +86,9 @@ impl HardwareWatcher {
     /// look, possibly before this function has returned, then after each change
     /// of the report. While it runs, nothing else is noticed.
     ///
-    /// Fails when Windows can't list the devices or the thread doesn't start.
+    /// Fails when the system can't list the devices or the thread doesn't start.
     pub fn start(drivers: Vec<KnownDriver>, on_change: impl Fn(&HardwareChange) + Send + Sync + 'static) -> Result<Self, HardwareError> {
-        #[cfg(windows)]
-        return Self::start_with(crate::windows::ThisPc::new, Pace::default(), drivers, on_change);
-        #[cfg(not(windows))]
-        {
-            drop((drivers, on_change));
-            Err(HardwareError::Unsupported)
-        }
+        Self::start_with(crate::system::ThisPc::new, Pace::default(), drivers, on_change)
     }
 
     /// The newest report. Only copies what is known; nothing is looked up.
@@ -101,8 +99,8 @@ impl HardwareWatcher {
     /// Go by these drivers from now on. Returns at once. If this changes
     /// anything, `on_change` is called.
     ///
-    /// A driver whose library (`bin/win64/driver_<name>.dll` in its folder)
-    /// doesn't exist counts as missing.
+    /// A driver whose library (`bin/win64/driver_<name>.dll` in its folder, or
+    /// `bin/linux64/driver_<name>.so`) doesn't exist counts as missing.
     pub fn set_drivers(&self, drivers: Vec<KnownDriver>) {
         self.tell(Message::Drivers(drivers));
     }
@@ -233,7 +231,7 @@ impl<S: Source, F: Fn(&HardwareChange)> Watch<S, F> {
                 if self.state.displays_have_changed(&mut self.source) {
                     pending.report(now, true);
                 }
-                tracing::trace!(took = ?now.elapsed(), found = pending.due().is_some(), "checked for changes that Windows doesn't report");
+                tracing::trace!(took = ?now.elapsed(), found = pending.due().is_some(), "checked for changes that {SYSTEM} doesn't report");
                 checked = now;
             } else {
                 match inbox.recv_timeout(due.unwrap_or(check) - now) {
@@ -286,7 +284,7 @@ impl<S: Source, F: Fn(&HardwareChange)> Watch<S, F> {
             }
             Err(error) => {
                 if !self.failing {
-                    tracing::warn!(%error, "Windows can't list the devices; what is plugged in isn't known at the moment");
+                    tracing::warn!(%error, "{SYSTEM} can't list the devices; what is plugged in isn't known at the moment");
                 }
                 self.failing = true;
             }

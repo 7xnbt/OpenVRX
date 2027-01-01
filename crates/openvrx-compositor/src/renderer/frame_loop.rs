@@ -496,6 +496,11 @@ impl FrameLoop {
             self.schedule.move_to(1);
             self.repeated = None;
         }
+        // For anything else than eyes that move the workshop makes another
+        // canvas.
+        if let (Some(panel), Some(canvas)) = (&panel, self.machine.as_mut().and_then(|machine| machine.canvas.as_mut())) {
+            canvas.move_eyes(&panel.geometry);
+        }
         self.panel = panel;
         self.set_rhythm();
     }

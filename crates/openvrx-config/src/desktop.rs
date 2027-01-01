@@ -52,7 +52,7 @@ impl Steadiness {
         match self {
             Steadiness::Off => "The pointer is exactly where the hand points",
             Steadiness::Low => "Takes out a little of the hand's trembling",
-            Steadiness::Normal => "Takes out trembling and holds still for a click",
+            Steadiness::Normal => "Less trembling when you point",
             Steadiness::High => "Holds as still as it can, and starts to move a little later",
         }
     }

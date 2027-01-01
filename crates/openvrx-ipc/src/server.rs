@@ -172,6 +172,10 @@ pub trait Service: Send + Sync + 'static {
     async fn turn_off_device(&self, device: u32) -> Result<(), String> {
         Err(format!("device {device} can't be turned off"))
     }
+    /// Start a driver again that was left out after its last starts.
+    async fn try_driver_again(&self, driver: &str) -> Result<(), String> {
+        Err(format!("this runtime has no driver {driver}"))
+    }
     /// Handle a request of a VR application.  The requests of one connection
     /// arrive one at a time and in order.
     async fn app_request(&self, client: &ClientIdentity, request: AppRequest) -> AppResponse {
@@ -206,6 +210,7 @@ fn is_administration(request: &Request) -> bool {
             | Request::DebugCommand { .. }
             | Request::SetDeviceActivated { .. }
             | Request::TurnOffDevice { .. }
+            | Request::TryDriverAgain { .. }
             | Request::LaunchApplication { .. }
             | Request::CancelLaunch { .. }
             | Request::AddApplication { .. }
@@ -617,6 +622,7 @@ async fn dispatch(service: &Arc<dyn Service>, hub: &ServerHub, request: Request)
         Request::ShowDashboard { visible } => done(service.show_dashboard(visible).await),
         Request::IdentifyDevice { device } => done(service.identify_device(device).await),
         Request::TurnOffDevice { device } => done(service.turn_off_device(device).await),
+        Request::TryDriverAgain { driver } => done(service.try_driver_again(&driver).await),
         Request::GetCamera => match service.camera() {
             Some(feed) => Response::Camera { status: CameraStatus::of(&feed) },
             None => Response::Error { message: "this runtime shows no camera".into() },
@@ -875,6 +881,9 @@ mod tests {
         let setup = Request::SetUpRoom { by: SetupPlace::Pc, under_way: true, take_over: true, left: false };
         assert!(is_administration(&setup), "nor stop the user's setup");
         assert!(is_administration(&Request::EndApplication { pid: 7 }), "nor end another program");
+        let again = Request::TryDriverAgain { driver: "sample".into() };
+        assert_eq!(serde_json::to_string(&again).unwrap(), r#"{"request":"try_driver_again","driver":"sample"}"#);
+        assert!(is_administration(&again), "nor load drivers");
 
         let mut panel = connect_raw(&endpoint).await;
         handshake(&mut panel, ClientKind::ControlPanel).await;

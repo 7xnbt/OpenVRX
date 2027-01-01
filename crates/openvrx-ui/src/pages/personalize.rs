@@ -9,7 +9,7 @@ use std::sync::mpsc::Receiver;
 
 use egui::{RichText, Ui};
 use openvrx_brand::theme::{font, palette, Tone};
-use openvrx_brand::{icons, metrics};
+use openvrx_brand::icons;
 use openvrx_brand::widgets::{self, Btn};
 
 use super::{two_columns, PageCtx};
@@ -307,7 +307,7 @@ static GROUPS: &[Group] = &[
         section: Section::Surroundings,
         icon: icons::VIRTUAL_REALITY,
         title: "In the headset",
-        detail: "Around you when no application runs",
+        detail: "Around you when no game runs",
         words: "environment ground horizon grid panorama background brightness same scale size larger smaller dome distance camera height",
         show: headset_surroundings::show,
         reset: None,
@@ -315,9 +315,9 @@ static GROUPS: &[Group] = &[
     Group {
         section: Section::Surroundings,
         icon: icons::GAME_CONTROLLER,
-        title: "Device models in the headset",
+        title: "Devices you see in VR",
         detail: "Which ones show, their opacity, tint and reflections",
-        words: "render model controller tracker base station lighthouse transparent see through color tint hide light shiny gloss reflections",
+        words: "device models in the headset render model controller tracker base station lighthouse transparent see through color tint hide light shiny gloss reflections",
         show: device_models::show,
         reset: None,
     },
@@ -334,7 +334,7 @@ static GROUPS: &[Group] = &[
         section: Section::Elements,
         icon: icons::APP_WINDOW,
         title: "Status window and other windows",
-        detail: "Its title and button, menus, notifications, the start-up animation",
+        detail: "Its title and button, menus, notifications, the startup animation",
         words: "element single every menu toast notification splash start",
         show: elements::show_windows,
         reset: Some(elements::reset_windows),
@@ -436,7 +436,7 @@ pub fn header(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     stock.personalize_like(&Prefs::default());
     let changed = stock != *ctx.prefs;
     let button = Btn::secondary("Reset everything").icon(icons::ARROW_COUNTER_CLOCKWISE);
-    let response = ui.add_enabled(changed, button).on_hover_text("Make OpenVRX look as it did when it was new. Your saved themes stay.");
+    let response = ui.add_enabled(changed, button).on_hover_text("Back to how OpenVRX looked when it was new. Your saved themes stay.");
     if response.on_disabled_hover_text("Nothing is changed.").clicked() {
         change(ctx, "Everything on this page has its defaults again.", false, |prefs| *prefs = stock);
         ctx.actions.push(AppAction::SavePrefs);
@@ -463,16 +463,11 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     editors::keep_awake(ui, &ctx.state.personalize);
 
     let state = &mut ctx.state.personalize;
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(icons::MAGNIFYING_GLASS).font(font::icon(16.0)).color(palette().text_dim));
-        // Room for the button, whose size depends on the text size.
-        let clear = if state.search.is_empty() { 0.0 } else { font::grown(48.0) + ui.spacing().item_spacing.x };
-        let width = (ui.available_width() - clear).max(60.0);
-        ui.add(widgets::text_field(&mut state.search, "Search these settings").desired_width(width));
-        if !state.search.is_empty() && widgets::icon_button(ui, icons::X, "Show all settings again").clicked() {
-            state.search.clear();
-        }
-    });
+    // The search of the window finds every group; only the single elements are
+    // so many that they have one of their own.
+    if state.section == Section::Elements || !state.search.is_empty() {
+        search_field(ui, &mut state.search);
+    }
     let query = state.search.trim().to_lowercase();
     let sections = Section::ALL.map(|section| (section, section.label()));
     if query.is_empty() {
@@ -503,12 +498,9 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     }
     if elements_found {
         widgets::card(ui, |ui| {
-            let detail = "Every element · what matches your search";
-            widgets::card_header(ui, icons::SLIDERS_HORIZONTAL, "Single elements", Some(detail), |_| {});
-            ui.add_space(4.0);
+            widgets::card_header(ui, icons::SLIDERS_HORIZONTAL, "Single elements", None, |_| {});
             elements::show_found(ui, ctx, &query);
         });
-        ui.add_space(metrics::gap(8.0));
     }
     let (left, right) = groups.split_at(groups.len().div_ceil(2));
     let found = !query.is_empty();
@@ -526,12 +518,24 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     }
 }
 
+fn search_field(ui: &mut Ui, search: &mut String) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(icons::MAGNIFYING_GLASS).font(font::icon(16.0)).color(palette().text_dim));
+        // Room for the button, whose size depends on the text size.
+        let clear = if search.is_empty() { 0.0 } else { font::grown(48.0) + ui.spacing().item_spacing.x };
+        let width = (ui.available_width() - clear).max(60.0);
+        ui.add(widgets::text_field(search, "Search elements").desired_width(width));
+        if !search.is_empty() && widgets::icon_button(ui, icons::X, "Show all settings again").clicked() {
+            search.clear();
+        }
+    });
+}
+
 /// Draw a group.  One that was `found` says where it is.
 fn card(ui: &mut Ui, ctx: &mut PageCtx<'_>, group: &Group, found: bool) {
     widgets::card(ui, |ui| {
-        let detail = if found { format!("{} · {}", group.section.label(), group.detail) } else { group.detail.to_owned() };
         let mut reset = false;
-        widgets::card_header(ui, group.icon, group.title, Some(&detail), |ui| {
+        widgets::card_header(ui, group.icon, group.title, found.then(|| group.section.label()), |ui| {
             if group.is_changed(ctx.prefs) {
                 let button = Btn::ghost("Reset").icon(icons::ARROW_COUNTER_CLOCKWISE).small();
                 reset = ui.add(button).on_hover_text("Back to the defaults of this group").clicked();
@@ -540,7 +544,6 @@ fn card(ui: &mut Ui, ctx: &mut PageCtx<'_>, group: &Group, found: bool) {
         if let Some(to_stock) = group.reset.filter(|_| reset) {
             change(ctx, format!("“{}” has its defaults again.", group.title), false, to_stock);
         }
-        ui.add_space(8.0);
         ui.push_id((group.section.label(), group.title), |ui| (group.show)(ui, ctx));
     });
 }

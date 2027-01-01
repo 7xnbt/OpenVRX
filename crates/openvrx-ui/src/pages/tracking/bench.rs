@@ -12,7 +12,7 @@ pub(super) fn card(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     let p = palette();
     widgets::card(ui, |ui| {
         let running = ctx.model.bench_running;
-        widgets::card_header(ui, icons::TIMER, "Benchmarks", Some("Filter accuracy and latency on recorded motion"), |ui| {
+        widgets::card_header(ui, icons::TIMER, "Benchmarks", None, |ui| {
             if running {
                 widgets::spinner(ui, 20.0);
             } else if ui.add(Btn::secondary("Run").icon(icons::PLAY).small()).clicked() {
@@ -22,7 +22,7 @@ pub(super) fn card(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
         ui.add_space(10.0);
         match &ctx.model.benchmarks {
             None => {
-                ui.label(RichText::new("Run the suite to compare the current build against its thresholds.").color(p.text_dim));
+                ui.label(RichText::new("Checks how fast and exact the tracking code is on this PC").color(p.text_dim));
             }
             Some(Err(e)) => widgets::callout(ui, icons::WARNING_CIRCLE, Tone::Bad, e),
             Some(Ok(lines)) => {

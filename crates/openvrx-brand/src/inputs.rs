@@ -6,7 +6,7 @@ use std::hash::Hash;
 use std::ops::RangeInclusive;
 
 use egui::{
-    pos2, vec2, Align, Align2, Color32, CornerRadius, CursorIcon, Id, Key, Layout, Margin, Modifiers, Painter, Rect, Response, RichText, Sense,
+    pos2, vec2, Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Id, Key, Layout, Margin, Modifiers, Painter, Rect, Response, RichText, Sense,
     Stroke, StrokeKind, Ui, UiBuilder, Vec2, Widget, WidgetInfo, WidgetType,
 };
 
@@ -37,14 +37,25 @@ pub(crate) fn paint_focus(painter: &Painter, rect: Rect, radius: u8) {
     painter.rect_stroke(rect.expand(1.0 + stroke.width), CornerRadius::same(ring), stroke, StrokeKind::Outside);
 }
 
-/// A settings line: the title with its control at the right end of the same
-/// line, and the explanation below both.
+/// The height of a settings line with one line of explanation, or none.
+const ROW_HEIGHT: f32 = 40.0;
+/// The height of most controls, for a line that wasn't measured yet.
+const CONTROL_HEIGHT: f32 = 32.0;
+
+/// A settings line: the title with a short explanation under it, and the
+/// control at the right end, centered on both.
 ///
 /// The control stands in a column of [`CONTROL_COLUMN`] width that buttons,
 /// switches, segmented controls and sliders fill.  One that is wider by
 /// nature keeps its width, which is remembered from the last time it was
 /// drawn; where that leaves no room for the title, it moves under it.
 pub fn setting_row<R>(ui: &mut Ui, title: &str, description: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
+    setting_row_hint(ui, title, description, "", control)
+}
+
+/// The same with details that only some people need: a sign beside the title
+/// shows them while the pointer is on the title.
+pub fn setting_row_hint<R>(ui: &mut Ui, title: &str, description: &str, hint: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
     let p = palette();
     let (row, detail) = (styled::of(Element::SettingRow), styled::of(Element::SettingDetail));
     let row_w = ui.available_width();
@@ -54,40 +65,80 @@ pub fn setting_row<R>(ui: &mut Ui, title: &str, description: &str, control: impl
     let control_w = last.map_or(0.0, |size| size.x).max(font::grown(CONTROL_COLUMN)).min(row_w);
     let room = row_w - control_w - 16.0;
     let title_font = font::regular(row.text_size(14.0));
-    let title_text = RichText::new(title).font(title_font.clone()).color(row.text(p.text_strong));
-    let one_line = ui.fonts(|f| f.layout_no_wrap(title.to_owned(), title_font.clone(), Color32::PLACEHOLDER).size());
-    let beside = one_line.x <= room || room >= font::grown(MIN_TITLE);
+    let detail_font = font::regular(detail.text_size(12.5));
+    let ctx = ui.ctx().clone();
+    let lines = |text: &str, font: &FontId, width: f32| ctx.fonts(|f| f.layout(text.to_owned(), font.clone(), Color32::PLACEHOLDER, width));
+    let layout = |text: &str, font: &FontId, width: f32| lines(text, font, width).size();
+    let sign = if hint.is_empty() { 0.0 } else { font::grown(20.0) };
+    let description = if detail.shown() { description } else { "" };
+    // In little room only what is short: an explanation of many short lines is
+    // easier to read above the control.
+    let short = || {
+        let below = if description.is_empty() { 0 } else { lines(description, &detail_font, room.max(1.0)).rows.len() };
+        layout(title, &title_font, f32::INFINITY).x + sign <= room && below <= 2
+    };
+    let beside = room >= font::grown(MIN_TITLE) || short();
+
+    // The title with what explains it, `width` wide.
+    let words = |ui: &mut Ui, width: f32| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.set_width(width);
+        let text = RichText::new(title).font(title_font.clone()).color(row.text(p.text_strong));
+        let label = ui
+            .scope(|ui| {
+                ui.set_max_width((width - sign).max(1.0));
+                ui.add(egui::Label::new(text).wrap())
+            })
+            .inner;
+        if !hint.is_empty() {
+            // Behind the last word.
+            let end = lines(title, &title_font, (width - sign).max(1.0)).rows.last().map_or(0.0, |line| line.rect.right());
+            let area = Rect::from_min_max(label.rect.min, pos2(label.rect.right().max(label.rect.left() + end + sign), label.rect.bottom()));
+            let pointed = ui.interact(area, id.with("hint"), Sense::hover()).on_hover_text(hint);
+            let color = if pointed.hovered() { p.text } else { p.text_faint };
+            let center = pos2(label.rect.left() + end + sign * 0.5 + 2.0, area.bottom() - title_font.size * 0.62);
+            ui.painter().text(center, Align2::CENTER_CENTER, crate::icons::INFO, font::icon(font::grown(13.0)), color);
+        }
+        if !description.is_empty() {
+            let text = RichText::new(description).font(detail_font.clone()).color(detail.text(p.text_dim));
+            ui.add(egui::Label::new(text).wrap());
+        }
+    };
 
     let mut out = None;
     let mut used = Vec2::ZERO;
+    let mut expected = Vec2::ZERO;
     let marked = spot::before_row(ui, title);
     let drawn = ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = row.spacing(8.0);
+        ui.spacing_mut().item_spacing.y = row.spacing(4.0);
         ui.add_space(row.spacing(4.0));
         if !beside {
-            ui.add(egui::Label::new(title_text.clone()).wrap());
+            ui.scope(|ui| words(ui, row_w));
+            // The control belongs to these words, but isn't a line of them.
+            ui.add_space(row.spacing(4.0));
         }
         let top = ui.cursor().min;
-        // The control is laid out first; the title is centered on it, or it
-        // on a title of several lines.
-        let title_h = if beside { ui.fonts(|f| f.layout(title.to_owned(), title_font, Color32::PLACEHOLDER, room.max(1.0)).size().y) } else { 0.0 };
-        let shift = (title_h - last.map_or(title_h, |size| size.y)).max(0.0) * 0.5;
+        // The control is laid out first, where it was as high the last time.
+        expected = last.unwrap_or(vec2(control_w, metrics::height(CONTROL_HEIGHT)));
+        let words_h = if beside {
+            let below = if description.is_empty() { 0.0 } else { 2.0 + layout(description, &detail_font, room.max(1.0)).y };
+            layout(title, &title_font, (room - sign).max(1.0)).y + below
+        } else {
+            0.0
+        };
+        let least = if beside { words_h.max(metrics::height(ROW_HEIGHT)) } else { 0.0 };
+        let shift = ((least - expected.y) * 0.5).max(0.0).round();
         let column = Rect::from_min_size(pos2(top.x + row_w - control_w, top.y + shift), vec2(control_w, f32::INFINITY));
         let mut child = ui.new_child(UiBuilder::new().max_rect(column).layout(Layout::top_down_justified(Align::Max)));
         child.spacing_mut().slider_width = control_w;
         out = Some(control(&mut child));
         used = child.min_rect().size();
-        let line = Rect::from_min_size(top, vec2(row_w, (used.y + shift).max(title_h)));
+        let line = Rect::from_min_size(top, vec2(row_w, (used.y + shift).max(least)));
         ui.allocate_rect(line, Sense::hover());
         if beside {
-            let area = line.with_max_x(top.x + room.max(1.0));
-            ui.scope_builder(UiBuilder::new().max_rect(area).layout(Layout::left_to_right(Align::Center)), |ui| {
-                ui.add(egui::Label::new(title_text).wrap());
-            });
-        }
-        if !description.is_empty() && detail.shown() {
-            let text = RichText::new(description).font(font::regular(detail.text_size(12.5))).color(detail.text(p.text_dim));
-            ui.add(egui::Label::new(text).wrap());
+            let start = pos2(top.x, top.y + ((line.height() - words_h) * 0.5).round());
+            let area = Rect::from_min_size(start, vec2(room.max(1.0), words_h));
+            ui.scope_builder(UiBuilder::new().max_rect(area).layout(Layout::top_down(Align::Min)), |ui| words(ui, room.max(1.0)));
         }
         ui.add_space(row.spacing(4.0));
     });
@@ -95,7 +146,7 @@ pub fn setting_row<R>(ui: &mut Ui, title: &str, description: &str, control: impl
     if last != Some(used) {
         ui.data_mut(|d| d.insert_temp(id, used));
         // Lay this frame out again where the measured size moves anything.
-        if used.x > control_w + 0.5 || last.is_some_and(|size| (size.x - used.x).abs() > 0.5) {
+        if used.x > control_w + 0.5 || last.is_some_and(|size| (size.x - used.x).abs() > 0.5) || (expected.y - used.y).abs() > 0.5 {
             ui.ctx().request_discard("setting row measured");
         }
     }
@@ -497,14 +548,18 @@ fn segments(ui: &mut Ui, element: Element, id: Option<Id>, labels: &[&str], sele
     let p = palette();
     let s = styled::of(element);
     let size = s.text_size(13.0);
+    let (h, inset) = (s.height(32.0), 3.0);
+    let n = labels.len().max(1) as f32;
     // Measured in the heavier face of the selected one, so that choosing
     // another doesn't move anything.
-    let widths: Vec<f32> = labels
+    let mut widths: Vec<f32> = labels
         .iter()
-        .map(|label| ui.fonts(|f| f.layout_no_wrap((*label).to_owned(), s.font(Weight::Semibold, 13.0), Color32::PLACEHOLDER).size().x) + 24.0)
+        .map(|label| ui.fonts(|f| f.layout_no_wrap((*label).to_owned(), s.font(Weight::Semibold, 13.0), Color32::PLACEHOLDER).size().x))
         .collect();
-    let (h, inset) = (s.height(32.0), 3.0);
-    let n = widths.len().max(1) as f32;
+    // The labels move together a little before the control leaves its column.
+    let spare = (ui.available_width() - inset * 2.0 - widths.iter().sum::<f32>()) / n;
+    let around = if fills_column(ui) { spare.clamp(11.0, 24.0) } else { 24.0 };
+    widths.iter_mut().for_each(|width| *width += around);
     let natural = widths.iter().sum::<f32>() + inset * 2.0;
     let total = if fills_column(ui) { ui.available_width().max(natural) } else { natural };
     let (rect, resp) = ui.allocate_exact_size(vec2(total, h), Sense::hover());

@@ -162,6 +162,7 @@ impl Service for Daemon {
             native_drivers: self.devices.summary(),
             native_drivers_enabled: self.settings.current().drivers.allow_native_drivers,
             problems: self.problems(),
+            left_out: self.devices.left_out(),
         }
     }
 
@@ -178,7 +179,15 @@ impl Service for Daemon {
             })
             .collect();
         let frames = self.sessions.compositor().and_then(|c| summarize(&c.frame_timing(0).0));
-        let report = openvrx_diagnostics::build_report(frames, tracking, self.problems());
+        #[cfg(windows)]
+        let system = Vec::new();
+        #[cfg(target_os = "linux")]
+        let system = {
+            let shown = crate::compositor::shown(&Service::compositor(self).await);
+            let around = tokio::task::spawn_blocking(crate::compositor::surroundings).await;
+            shown.into_iter().chain(around.map_err(|e| format!("the desktop can't be asked: {e}"))?).collect()
+        };
+        let report = openvrx_diagnostics::build_report(frames, tracking, self.problems(), system);
         let path = openvrx_diagnostics::write_report(&report).map_err(|e| e.to_string())?;
         tracing::info!(path = %path.display(), "report written");
         Ok(path.display().to_string())
@@ -311,6 +320,10 @@ impl Service for Daemon {
             }
         });
         Ok(())
+    }
+
+    async fn try_driver_again(&self, driver: &str) -> Result<(), String> {
+        self.devices.try_again(driver)
     }
 
     async fn tool(&self, request: ToolRequest) -> Result<Option<ToolResponse>, String> {

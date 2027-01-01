@@ -20,8 +20,10 @@ const REPROJECTION_REASON_CPU: u32 = 1;
 /// program.
 const REPROJECTION_ASYNC: u32 = 4;
 
-/// One picture (`Compositor_FrameTiming`).
-#[repr(C)]
+/// One picture (`Compositor_FrameTiming`).  On Linux it is packed, which only
+/// takes away the empty bytes at the end.
+#[cfg_attr(windows, repr(C))]
+#[cfg_attr(not(windows), repr(C, packed(4)))]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FrameTiming {
     /// Size of the structure, set by the program.
@@ -116,7 +118,7 @@ pub struct CumulativeStats {
 }
 
 layouts! {
-    FrameTiming = 192,
+    FrameTiming = if cfg!(windows) { 192 } else { 188 },
     CumulativeStats = 112,
 }
 const _: () = assert!(std::mem::offset_of!(FrameTiming, vsync_s) == 24);

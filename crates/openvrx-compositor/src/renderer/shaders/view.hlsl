@@ -7,6 +7,9 @@ Texture2D<float4> eye_image : register(t0);
 // its lower end).
 Texture2D<float4> other_image : register(t1);
 Texture2D<float> closeness : register(t2);
+// How far inside of what both eyes' images show a place is, on the line to
+// their middles; less than 0 is outside.
+Texture2D<float2> insides : register(t3);
 SamplerState eye_sampler : register(s0);
 
 cbuffer View : register(b1) {
@@ -32,6 +35,9 @@ cbuffer View : register(b1) {
     float4 other_place;
     // How much a new measurement counts, and whether there is none yet.
     float4 measured;
+    // The middles of what the images show: x and y of this eye's, and of the
+    // other one's.
+    float4 middles;
     // Where the images end towards the nose, from top to bottom: this eye's to
     // the right, the other one's to the left.
     float4 ends[8];
@@ -106,9 +112,17 @@ float3 direction(float2 position) {
     return mul(eye_from_camera, float4(ray, 0.0)).xyz;
 }
 
-float4 camera_view_ps(Full input) : SV_Target {
+float3 camera_view(Full input) {
     float2 uv = place_in(view, direction(input.position.xy));
-    return float4(shown(eye_image, uv, ddx(uv), ddy(uv)), 1.0);
+    return shown(eye_image, uv, ddx(uv), ddy(uv));
+}
+
+float4 camera_view_ps(Full input) : SV_Target {
+    return float4(camera_view(input), 1.0);
+}
+
+float4 camera_view_graded_ps(Full input) : SV_Target {
+    return float4(graded(camera_view(input), input.position.xy), 1.0);
 }
 
 // One picture of both eyes.  It is this eye's as far as its image goes, so that
@@ -130,13 +144,28 @@ float2 place_in_other(float3 seen, float close) {
     return place_in(other_view, mul(other_from_eye, float4(from, 0.0)).xyz);
 }
 
-// Not quite to the edge: between the places where it was looked whether a
-// window fits, a hair of it may be outside.
 float inside(float2 uv) {
     return all(uv >= -0.01) && all(uv <= 1.01) ? 1.0 : 0.0;
 }
 
-float4 joined_ps(Full input) : SV_Target {
+// How long before its end this eye's image may go over into the other one's, as
+// a part of the image.  The closeness is measured around there.
+static const float MOST_BEFORE = 0.08;
+// How far the places that `insides` is known for go beyond the image.
+static const float AROUND = 0.125;
+
+float2 insides_at(float2 uv) {
+    return insides.SampleLevel(eye_sampler, (uv + AROUND) / (1.0 + 2.0 * AROUND), 0.0);
+}
+
+// The nearest place on the way to the middle that the image shows.  Between the
+// places where it was looked whether a window fits, a hair of it may be outside.
+float2 brought_in(float2 uv, float2 middle, float far) {
+    float2 away = uv - middle;
+    return far >= 0.0 ? uv : middle + away * saturate(1.0 + far / max(length(away), 1e-3));
+}
+
+float3 joined(Full input) {
     float3 seen = direction(input.position.xy);
     float2 uv = place_in(view, seen);
     float close = closeness.SampleLevel(eye_sampler, float2(0.5, uv.y), 0.0);
@@ -145,25 +174,41 @@ float4 joined_ps(Full input) : SV_Target {
     float2 below = ddy(uv);
     float2 there_right = ddx(there);
     float2 there_below = ddy(there);
-    float end = at_height(ends, uv.y);
-    float other = 1.0;
-    if (seen.z < -1e-3 && uv.x < end) {
-        float begin = at_height(other_begins, there.y);
-        other = smoothstep(end - other_place.w, end, uv.x) * smoothstep(begin, begin + 0.02, there.x);
-        // An eye that is turned outwards sees less high up on the far side than
-        // the other one does.
-        float left_above = min(uv.y, 1.0 - uv.y);
-        float more = min(there.y, 1.0 - there.y) - left_above;
-        other = max(other, smoothstep(0.0, 0.02, more) * (1.0 - smoothstep(0.0, 0.02, left_above)));
+    float own = seen.z < -1e-3 ? insides_at(uv).x : -1.0;
+    float seam = other_place.w;
+    float others = 0.0;
+    float other = 0.0;
+    // This eye's image goes over into the other one's before it ends, but only
+    // where that one goes on farther.  Many programs darken their images
+    // towards the edges, so it is done where both eyes are about as far from
+    // theirs, or as close to that as it may be: the farther in, the more of the
+    // middle would have a seam.
+    [branch] if (own < MOST_BEFORE + seam) {
+        others = insides_at(there).y;
+        other = others > own ? 1.0 : 0.0;
+        if (own > 0.0) {
+            float before = clamp((others - own) * 0.5, 0.0, MOST_BEFORE);
+            float here = smoothstep(0.0, seam, own - before);
+            float beyond = (1.0 - here) * smoothstep(0.0, seam, others) * smoothstep(0.0, seam * 0.5, others - own);
+            other = beyond / max(here + beyond, 1e-6);
+        }
     }
     float3 color = 0.0;
     [branch] if (other < 1.0) {
-        color += shown(eye_image, uv, right, below) * (inside(uv) * (1.0 - other));
+        color += shown(eye_image, brought_in(uv, middles.xy, own), right, below) * (1.0 - other);
     }
     [branch] if (other > 0.0) {
-        color += shown(other_image, there, there_right, there_below) * (inside(there) * other);
+        color += shown(other_image, brought_in(there, middles.zw, others), there_right, there_below) * other;
     }
-    return float4(color, 1.0);
+    return color;
+}
+
+float4 joined_ps(Full input) : SV_Target {
+    return float4(joined(input), 1.0);
+}
+
+float4 joined_graded_ps(Full input) : SV_Target {
+    return float4(graded(joined(input), input.position.xy), 1.0);
 }
 
 // How close things are along the edge: the distance at which both eyes see the
@@ -176,6 +221,8 @@ static const int GUESSES = 26;
 static const float CLOSEST = 2.5;
 static const float USUAL = 0.4;
 static const float STRIP = 0.16;
+// The difference where the two images have too little in common to tell.
+static const float UNKNOWN = -1.0;
 
 // How far apart both eyes' images are: a column for each guess, a row for each
 // row.
@@ -192,18 +239,25 @@ float3 coarse(Texture2D<float4> image, float2 uv) {
 
 float difference_ps(Full input) : SV_Target {
     float close = CLOSEST * floor(input.position.x) / (GUESSES - 1.0);
-    float2 found = float2(0.0, 1e-3);
+    float count = 0.0;
+    // The squares of both, and their product.
+    float3 found = 0.0;
     [loop] for (uint n = 0; n < COLUMNS * LINES; n++) {
         float2 at = float2(n % COLUMNS + 0.5, n / COLUMNS + 0.5) / float2(COLUMNS, LINES);
         float v = (floor(input.position.y) - 0.5 + at.y * 2.0) / ROWS;
         float2 uv = float2(at_height(ends, v) - 0.01 - at.x * STRIP, v);
         float3 seen = float3(view.x + uv.x * view.z, view.y - uv.y * view.w, -1.0);
         float2 there = place_in_other(seen, close);
-        float counts = inside(there) * inside(uv);
-        float3 apart = abs(coarse(eye_image, uv) - coarse(other_image, there));
-        found += float2(dot(apart, 0.333), 1.0) * counts;
+        float counts = inside(there) * inside(uv) * (there.x > at_height(other_begins, there.y) ? 1.0 : 0.0);
+        float3 own = coarse(eye_image, uv);
+        float3 others = coarse(other_image, there);
+        found += float3(dot(own, own), dot(others, others), dot(own, others)) * counts;
+        count += counts;
     }
-    return found.x / found.y;
+    // What is left when one is made as bright as the other: programs may darken
+    // both differently here, as close as it is to the edge of one of them.
+    float left = found.x - found.z * found.z / max(found.y, 1e-6);
+    return count < COLUMNS * LINES * 0.6 ? UNKNOWN : sqrt(max(left, 0.0) / (3.0 * count));
 }
 
 float before_at(int row) {
@@ -222,7 +276,11 @@ float closeness_ps(Full input) : SV_Target {
     float sum = 0.0;
     float least = 1e9;
     int best = 0;
+    // A row says nothing when not all distances could be tried: it may be one
+    // of the others.
+    float known = 1.0;
     [loop] for (int guess = 0; guess < GUESSES; guess++) {
+        known = differences.Load(int3(guess, row, 0)) < 0.0 ? 0.0 : known;
         float off = off_by(guess, row, before);
         sum += off;
         if (off < least) {
@@ -239,5 +297,5 @@ float closeness_ps(Full input) : SV_Target {
     }
     float close = CLOSEST * (best + part) / (GUESSES - 1.0);
     float clear = saturate((sum / GUESSES - least) / (least + 0.01));
-    return lerp(before, close, measured.x * clear);
+    return lerp(before, close, measured.x * clear * known);
 }

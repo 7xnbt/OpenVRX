@@ -164,9 +164,11 @@ fn setting(program: &Program, section: &str, key: &str) -> Option<String> {
 /// The file that a path or a `file:` address means.  `None` when it is
 /// neither, or not complete.
 pub fn file_of(address: &str) -> Option<PathBuf> {
-    let Some(rest) = address.strip_prefix("file:///") else {
+    let Some(rest) = address.strip_prefix("file://").filter(|rest| rest.starts_with('/')) else {
         return Some(PathBuf::from(address)).filter(|path| path.is_absolute());
     };
+    // A path of Windows doesn't begin with the slash.
+    let rest = if cfg!(windows) { &rest[1..] } else { rest };
     let mut bytes = Vec::with_capacity(rest.len());
     let mut left = rest.as_bytes();
     while let Some((first, after)) = left.split_first() {
@@ -416,8 +418,13 @@ mod tests {
 
     #[test]
     fn addresses_of_files() {
-        assert_eq!(file_of(r"C:\My games\actions.json"), Some(PathBuf::from(r"C:\My games\actions.json")));
-        assert_eq!(file_of("file:///C:/My%20games/100%/%C3%A4.json"), Some(PathBuf::from("C:/My games/100%/ä.json")));
+        let (plain, address, means) = if cfg!(windows) {
+            (r"C:\My games\actions.json", "file:///C:/My%20games/100%/%C3%A4.json", "C:/My games/100%/ä.json")
+        } else {
+            ("/home/me/My games/actions.json", "file:///home/me/My%20games/100%/%C3%A4.json", "/home/me/My games/100%/ä.json")
+        };
+        assert_eq!(file_of(plain), Some(PathBuf::from(plain)));
+        assert_eq!(file_of(address), Some(PathBuf::from(means)));
         assert_eq!((file_of("actions.json"), file_of("vr-input-workshop://12"), file_of("")), (None, None, None));
     }
 }

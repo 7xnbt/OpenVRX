@@ -33,7 +33,8 @@ pub fn desktop(ui: &mut Ui, state: &State, act: &mut Vec<Action>) {
     } else if let Some(problem) = &desktop.problem {
         widgets::empty(ui, PAGE_AREA, icons::MONITOR, NOT_SHOWN, problem);
     } else if desktop.monitors.is_empty() {
-        widgets::empty(ui, PAGE_AREA, icons::MONITOR, "There is no monitor", "Windows shows its desktop on no monitor at the moment.");
+        let (title, detail) = crate::desktop::NO_MONITOR;
+        widgets::empty(ui, PAGE_AREA, icons::MONITOR, title, detail);
     } else if !desktop.shown {
         widgets::spinner(ui, PAGE_AREA.center(), 20.0);
     } else {

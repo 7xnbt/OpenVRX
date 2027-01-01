@@ -1,29 +1,33 @@
 //! Programs that draw with Vulkan.
 //!
-//! Everything goes through `vkGetInstanceProcAddr` of the `vulkan-1.dll` the
-//! program has loaded, so that its own layers see what is done here.
+//! Everything goes through `vkGetInstanceProcAddr` of the `vulkan-1.dll` (or
+//! `libvulkan.so.1`) the program has loaded, so that its own layers see what is done here.
 
 mod commands;
 mod device;
 mod formats;
 mod functions;
+#[cfg_attr(target_os = "linux", path = "sharing/linux.rs")]
+mod sharing;
 
 use std::collections::HashMap;
 use std::ffi::CStr;
-use std::os::windows::io::OwnedHandle;
 use std::sync::{Arc, Mutex, Weak};
 
 use ash::vk;
-use ash::vk::Handle;
+use ash::vk::Handle as _;
 use openvrx_core::display::PixelRect;
 use openvrx_ipc::formats as shared_formats;
 use openvrx_ipc::session::SwapchainRequest;
 
 use self::commands::{Commands, Place, Used};
-use self::device::{refuse, Device, Image, Semaphore};
+use self::device::{refuse, Device, Image};
+pub use self::sharing::card_number;
+use self::sharing::SessionFence;
 use super::copying::{self, Kept, Texture};
 use super::{GraphicsDevice, Source, SourceInfo, SwapchainImages};
 use crate::connection::lock;
+use crate::handles::{Fence, Handle};
 use crate::ClientError;
 
 /// What a program tells about its Vulkan device.
@@ -67,6 +71,12 @@ pub struct VulkanImage {
 }
 
 impl VulkanImage {
+    /// The compositor has images of its format.
+    #[cfg(target_os = "linux")]
+    pub fn can_be_shown(&self) -> bool {
+        formats::from_vulkan(self.format).is_some()
+    }
+
     /// What [`copying::check`] wants to know.
     fn shape(&self) -> Result<Texture, ClientError> {
         if self.image.is_null() {
@@ -104,7 +114,7 @@ impl VulkanImage {
 pub struct Vulkan {
     device: Arc<Device>,
     commands: Arc<Mutex<Commands>>,
-    fence: Mutex<Option<Arc<Semaphore>>>,
+    fence: Mutex<Option<Arc<SessionFence>>>,
     /// The swapchain images there are.  Vulkan can't be asked about them.
     images: Mutex<HashMap<u64, Weak<Image>>>,
     /// Where multisampled images are resolved to.
@@ -139,24 +149,18 @@ impl Vulkan {
     /// Extensions the program's instance needs.  All of them are part of
     /// Vulkan 1.1 and may be enabled there as well.
     pub fn instance_extensions() -> &'static [&'static CStr] {
-        &[c"VK_KHR_get_physical_device_properties2", c"VK_KHR_external_memory_capabilities", c"VK_KHR_external_semaphore_capabilities"]
+        sharing::INSTANCE_EXTENSIONS
     }
 
-    /// Extensions the program's device needs.  All but the two for Windows
-    /// are part of Vulkan 1.1 and may be enabled there as well.  No features
+    /// Extensions the program's device needs.  All but those for Windows or
+    /// for file descriptors are part of Vulkan 1.1 and may be enabled there as well.  No features
     /// are needed.
     pub fn device_extensions() -> &'static [&'static CStr] {
-        &[
-            c"VK_KHR_external_memory",
-            c"VK_KHR_external_memory_win32",
-            c"VK_KHR_get_memory_requirements2",
-            c"VK_KHR_dedicated_allocation",
-            c"VK_KHR_external_semaphore",
-            c"VK_KHR_external_semaphore_win32",
-        ]
+        sharing::DEVICE_EXTENSIONS
     }
 
-    /// The graphics card with this LUID.  A program has to make its device on
+    /// The graphics card with this LUID (on Linux: the number made of its
+    /// UUID, see [`card_number`]).  A program has to make its device on
     /// the compositor's, `DisplayDetail::adapter_luid`.
     ///
     /// # Safety
@@ -221,11 +225,11 @@ impl SwapchainImages for Images {
 
 impl GraphicsDevice for Vulkan {
     fn adapter_luid(&self) -> Option<u64> {
-        self.device.luid()
+        self.device.card()
     }
 
-    fn import_fence(&self, fence: OwnedHandle) -> Result<(), ClientError> {
-        let semaphore = Semaphore::import(&self.device, &fence)?;
+    fn import_fence(&self, fence: Fence) -> Result<(), ClientError> {
+        let semaphore = SessionFence::import(&self.device, fence)?;
         *lock(&self.fence) = Some(Arc::new(semaphore));
         Ok(())
     }
@@ -239,7 +243,7 @@ impl GraphicsDevice for Vulkan {
         formats::to_vulkan(format).map(|f| i64::from(f.as_raw()))
     }
 
-    /// Without those whose Direct3D textures the driver can't open.
+    /// Without those whose textures the driver can't open.
     fn formats(&self) -> Vec<i64> {
         let opens = |format: &&shared_formats::Format| {
             let request = SwapchainRequest::new(16, 16, 1, format.format);
@@ -252,7 +256,7 @@ impl GraphicsDevice for Vulkan {
         super::with_matching_slices(request)
     }
 
-    fn import_images(&self, images: Vec<OwnedHandle>, request: &SwapchainRequest) -> Result<Box<dyn SwapchainImages>, ClientError> {
+    fn import_images(&self, images: Vec<Handle>, request: &SwapchainRequest) -> Result<Box<dyn SwapchainImages>, ClientError> {
         let images = images.iter().map(|image| Image::import(&self.device, image, request).map(Arc::new)).collect::<Result<Vec<_>, _>>()?;
         let native: Vec<_> = images.iter().map(|image| image.handle.as_raw()).collect();
         let mut known = lock(&self.images);

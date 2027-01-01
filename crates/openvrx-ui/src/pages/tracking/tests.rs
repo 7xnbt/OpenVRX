@@ -41,14 +41,13 @@ struct Settings {
     ctx: egui::Context,
     now: f64,
     model: Model,
-    advanced: bool,
 }
 
 impl Settings {
     fn new() -> Self {
         let ctx = egui::Context::default();
         openvrx_brand::theme::install_fonts(&ctx);
-        Self { ctx, now: 1.0, model: model(), advanced: false }
+        Self { ctx, now: 1.0, model: model() }
     }
 
     /// Draw it for one device; what is written, and where.
@@ -66,12 +65,12 @@ impl Settings {
         self.now += 0.1;
         // As wide as the page in the smallest Settings window.
         let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(520.0, 2400.0)));
-        let (model, advanced) = (&self.model, &mut self.advanced);
+        let model = &self.model;
         let output = self.ctx.run(RawInput { screen_rect, time: Some(self.now), events, ..Default::default() }, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let list = targets::list(model, filters);
                 let entry = list.iter().find(|entry| entry.target == *target).expect("it is in the list");
-                filter::settings(ui, advanced, filters, entry);
+                filter::settings(ui, filters, entry);
             });
         });
         let mut texts = Vec::new();
@@ -142,18 +141,18 @@ fn a_device_gets_its_own_settings_and_gives_them_back() {
     let (mut page, mut filters) = (Settings::new(), FilterConfig::all(of(FilterPreset::Light)));
     let target = device(TRACKERS[0]);
     assert!(!page.texts(&filters, &target).iter().any(|text| text.starts_with("Use the settings")), "it has none to give back");
-    page.click(&mut filters, &target, "Filter tracking", "Strong");
+    page.click(&mut filters, &target, "Strength", "Strong");
     let own = &filters.devices[TRACKERS[0]];
     assert_eq!((own.settings.preset, own.name.as_str(), own.kind), (FilterPreset::Strong, "Tracker", Some(FilterKind::Trackers)));
     assert_eq!((filters.all, filters.devices.len()), (of(FilterPreset::Light), 1), "only it changed");
     // Off is a choice of its own, too.
-    page.click(&mut filters, &target, "Filter tracking", "Off");
+    page.click(&mut filters, &target, "Strength", "Off");
     assert_eq!(filters.effective(FilterKind::Trackers, TRACKERS[0]).numbers(), None);
     page.click(&mut filters, &target, "", "Use the settings for all devices");
     assert_eq!(filters, FilterConfig::all(of(FilterPreset::Light)));
     // The same for a kind, which its devices then go back to.
-    page.click(&mut filters, &FilterTarget::Kind(FilterKind::Trackers), "Filter tracking", "Balanced");
-    page.click(&mut filters, &target, "Filter tracking", "Strong");
+    page.click(&mut filters, &FilterTarget::Kind(FilterKind::Trackers), "Strength", "Balanced");
+    page.click(&mut filters, &target, "Strength", "Strong");
     page.click(&mut filters, &target, "", "Use the settings for trackers");
     assert_eq!(filters.effective(FilterKind::Trackers, TRACKERS[0]).settings.preset, FilterPreset::Balanced);
 }
@@ -161,7 +160,7 @@ fn a_device_gets_its_own_settings_and_gives_them_back() {
 #[test]
 fn every_switch_of_a_custom_filter_does_what_it_says() {
     let (mut page, mut filters) = (Settings::new(), FilterConfig::all(of(FilterPreset::Balanced)));
-    page.click(&mut filters, &FilterTarget::All, "Filter tracking", "Custom");
+    page.click(&mut filters, &FilterTarget::All, "Strength", "Custom");
     assert_eq!(filters.all.custom, FilterPreset::Balanced.numbers(), "it begins with what was used");
     for (row, read) in [
         ("Reduce tremor", (|n| n.reduce_tremor) as fn(&openvrx_tracking::filters::FilterNumbers) -> bool),

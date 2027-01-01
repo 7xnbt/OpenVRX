@@ -5,10 +5,10 @@
 //! a function of this module first, which writes a [`CrashReport`]: the library
 //! it happened in and who had called that.
 //!
-//! Some crashes never get there.  Windows ends a process at once when its heap
-//! is broken or a program gives up by itself (`abort`), and a driver's thread
-//! that has used up its stack has none left for this.  That last one is the
-//! same on Linux, where a program that gives up does leave a report.
+//! Some crashes never get there: on Windows, code that finds its own stack
+//! broken ends the process at once, and on Linux a driver's thread that has
+//! used up its stack has none left for this.  The desktop app then writes a
+//! report without a place, by the exit code.
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -21,7 +21,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
-use openvrx_core::crash_report::CrashReport;
+use openvrx_core::crash_report::{self, CrashReport};
 use openvrx_core::logging;
 
 #[cfg(target_os = "linux")]
@@ -38,7 +38,8 @@ static REPORT: OnceLock<(File, String)> = OnceLock::new();
 static ENDING: AtomicBool = AtomicBool::new(false);
 
 /// Get ready for a crash, which will be written to `file`.  The report of an
-/// earlier one is kept beside it, and mentioned in the log.
+/// earlier one is kept beside it, and mentioned in the log.  Drivers that were
+/// loaded or initialized have [`stay`] called, as they may ask for crashes too.
 pub fn install(file: &Path) -> std::io::Result<()> {
     if let Some(folder) = file.parent() {
         std::fs::create_dir_all(folder)?;
@@ -48,11 +49,16 @@ pub fn install(file: &Path) -> std::io::Result<()> {
             let (process, code) = (last.process, format_args!("{:#x}", last.code));
             tracing::warn!(process, %code, place = last.place, driver = last.driver(), "an earlier run of the runtime crashed");
         }
-        std::fs::rename(file, CrashReport::previous(file))?;
+        CrashReport::put_aside(file)?;
     }
     let opened = File::create(file)?;
-    let start = format!("OpenVRX {} crashed\nprocess {}\n", logging::build_id(), std::process::id());
+    let mut start = format!("OpenVRX {} crashed\nprocess {}\n", logging::build_id(), std::process::id());
+    // By this the next run knows which of its notes about drivers go with it.
+    if let Some(started) = openvrx_drivers::this_process_start() {
+        start += &format!("started {started}\n");
+    }
     if REPORT.set((opened, start)).is_ok() {
+        crash_report::watch_with(stay);
         stay();
     }
     Ok(())

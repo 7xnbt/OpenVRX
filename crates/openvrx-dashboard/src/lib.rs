@@ -15,13 +15,13 @@
 //!   ui         the panels, functions of a State that answer with Actions
 //!   easel      runs egui for them and paints with gpu
 //!   stage      the session, its overlays and their textures
+//!   cues       which click is heard, and as what
 //! worker     a second connection for everything that may take a while
 //! ```
 
-#![cfg(windows)]
-
 pub mod aim;
 mod app;
+pub mod cues;
 pub mod desktop;
 pub mod direct;
 pub mod easel;
@@ -53,6 +53,7 @@ use std::time::Duration;
 pub use app::{Probe, Seen};
 
 use desktop::{DesktopInput, DesktopSource};
+use openvrx_audio::cues::{CuePlayer, Player};
 use openvrx_client::{AppIdentity, ConnectOptions};
 use openvrx_ipc::protocol::ClientKind;
 use sound::SoundControl;
@@ -62,6 +63,8 @@ use sound::SoundControl;
 pub trait Parts: Send + Sync {
     /// The loudness.  Called on the thread that uses it.
     fn sound(&self) -> Box<dyn SoundControl>;
+    /// What plays the dashboard's own sounds.
+    fn cues(&self) -> Box<dyn CuePlayer>;
     /// Pictures of the monitors.
     fn desktop(&self) -> Box<dyn DesktopSource>;
     /// The PC's mouse and keyboard.
@@ -70,11 +73,16 @@ pub trait Parts: Send + Sync {
 
 /// The PC itself.
 #[derive(Debug, Default)]
-pub struct Windows;
+pub struct ThisPc;
 
-impl Parts for Windows {
+#[cfg(windows)]
+impl Parts for ThisPc {
     fn sound(&self) -> Box<dyn SoundControl> {
         Box::new(sound::WindowsSound::new())
+    }
+
+    fn cues(&self) -> Box<dyn CuePlayer> {
+        Box::new(Player::start())
     }
 
     fn desktop(&self) -> Box<dyn DesktopSource> {
@@ -83,6 +91,25 @@ impl Parts for Windows {
 
     fn input(&self) -> Box<dyn DesktopInput> {
         Box::new(desktop::input::WindowsInput)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Parts for ThisPc {
+    fn sound(&self) -> Box<dyn SoundControl> {
+        Box::new(sound::PulseSound::new())
+    }
+
+    fn cues(&self) -> Box<dyn CuePlayer> {
+        Box::new(Player::start())
+    }
+
+    fn desktop(&self) -> Box<dyn DesktopSource> {
+        Box::new(desktop::missing::NoDesktop)
+    }
+
+    fn input(&self) -> Box<dyn DesktopInput> {
+        Box::new(desktop::missing::NoDesktop)
     }
 }
 
@@ -99,7 +126,7 @@ pub struct DashboardOptions {
     pub folder: PathBuf,
     /// File to write a log to.  `None` leaves logging to the caller.
     pub log: Option<PathBuf>,
-    /// Speakers, monitors, mouse and keyboard.
+    /// Speakers, sounds, monitors, mouse and keyboard.
     pub parts: Arc<dyn Parts>,
     /// Show the room page by itself while no play area is set up and the
     /// headset is worn.
@@ -119,18 +146,24 @@ impl Default for DashboardOptions {
             appearance: Some(folder.join("ui.toml")),
             folder,
             log: Some(openvrx_core::logging::log_dir().join("openvrx-dashboard.log")),
-            parts: Arc::new(Windows),
+            parts: Arc::new(ThisPc),
             ask_for_room: true,
             probe: None,
         }
     }
 }
 
+/// How long a dashboard that is just ending may still have its log open.
+const LAST_WORDS: Duration = Duration::from_secs(2);
+
 /// Run the dashboard until the runtime ends.  Returns the process's exit
 /// code: 0, or 1 when there is no runtime to connect to.
 pub fn run(options: DashboardOptions) -> i32 {
     if let Some(log) = &options.log {
-        if let Err(error) = openvrx_core::logging::init_tracing_with_file("info", log) {
+        // The runtime starts one, but a second one can be started by hand.
+        if !openvrx_core::logging::is_free_within(log, LAST_WORDS) {
+            eprintln!("another dashboard writes to {}, so this one writes no log", log.display());
+        } else if let Err(error) = openvrx_core::logging::init_tracing_with_file("info", log) {
             // Nobody may be there to read it, but it costs nothing.
             eprintln!("no log in {}: {error}", log.display());
         }

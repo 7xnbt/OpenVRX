@@ -2,14 +2,19 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(windows)]
 use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
+#[cfg(windows)]
 use std::time::Duration;
 
+#[cfg(windows)]
 use openvrx_core::time::shared_now_ns;
+#[cfg(windows)]
 use windows::Win32::Graphics::Direct3D11::ID3D11Fence;
 
 use super::Feedback;
+#[cfg(windows)]
 use crate::renderer::wait::{Precedence, Signal};
 use crate::timing::{Given, Recent};
 
@@ -140,6 +145,7 @@ impl Queue {
 
     /// This picture is the next one the display should get.  One before it
     /// would never be seen if this came first.
+    #[cfg(any(windows, test))]
     pub fn is_next(&self, number: u64) -> bool {
         self.waiting.front().is_none_or(|first| first.number >= number)
     }
@@ -147,6 +153,7 @@ impl Queue {
     /// The display may get this picture at `now_ns`, to show it at the next
     /// refresh.  It is the next one, and it isn't meant for a later refresh:
     /// after one was left out, the next can be ready a whole refresh too early.
+    #[cfg(any(windows, test))]
     pub fn is_due(&self, number: u64, now_ns: u64) -> bool {
         let too_early = |planned_ns: u64| planned_ns > now_ns.max(self.last_ns + self.period_ns) + self.period_ns / 2;
         // Before the second refresh nobody knows when the next one is.
@@ -170,6 +177,13 @@ impl Queue {
             let after = |at_ns: u64| at_ns as i64 - picture.planned_ns as i64;
             picture.given = Some(Given { begun_ns: after(begun_ns), returned_ns: after(returned_ns), counted_ns: after(counted_ns) });
         }
+    }
+
+    /// Pictures up to this one are done with, and nobody knows when they were
+    /// shown.
+    #[cfg(target_os = "linux")]
+    pub fn forget(&mut self, number: u64) {
+        self.waiting.retain(|picture| picture.number > number);
     }
 
     /// What there is to say since the last report.  `way_ns`: how long the
@@ -206,11 +220,13 @@ impl Longest {
 
 /// Measures how long the graphics card takes until pictures are ready.  It
 /// has a thread, which ends when this is dropped.
+#[cfg(windows)]
 pub struct Stopwatch {
     handed: Sender<(u64, u64)>,
     longest: Longest,
 }
 
+#[cfg(windows)]
 impl Stopwatch {
     /// For pictures whose numbers this fence reaches when they are ready.
     pub fn new(fence: ID3D11Fence) -> std::io::Result<Self> {
@@ -259,6 +275,7 @@ mod tests {
     use std::sync::LazyLock;
 
     use super::*;
+    #[cfg(windows)]
     use crate::gpu::{AdapterChoice, Gpu};
     use crate::renderer::schedule::Schedule;
 
@@ -1082,6 +1099,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn a_thread_notices_when_the_graphics_card_is_done() {
         let gpu = Gpu::new(AdapterChoice::Software, false).expect("Windows has a software device");
         let fence = gpu.create_shared_fence().expect("a fence");

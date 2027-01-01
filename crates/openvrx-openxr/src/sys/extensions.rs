@@ -14,6 +14,11 @@ pub type PFN_xrDebugUtilsMessengerCallbackEXT = unsafe extern "system" fn(
 ) -> XrBool32;
 
 plain_structures! {
+    /// `struct timespec` of Linux.
+    Timespec, 16 {
+        seconds @ 0: i64,
+        nanoseconds @ 8: i64,
+    }
     /// A joint's place.
     XrHandJointLocationEXT, 40 {
         location_flags @ 0: XrSpaceLocationFlags,

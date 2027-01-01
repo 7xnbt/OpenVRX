@@ -1,5 +1,6 @@
 //! The extensions this runtime has.  One belongs here when everything in it
-//! is implemented: programs rely on what is in this list.
+//! is implemented: programs rely on what is in this list.  Some are only for
+//! one system.
 
 use crate::sys::{make_version, XrVersion};
 
@@ -7,29 +8,29 @@ use crate::sys::{make_version, XrVersion};
 pub const VERSION_1_1: XrVersion = make_version(1, 1, 0);
 
 macro_rules! extensions {
-    ($($(#[$doc:meta])* $variant:ident = $name:literal, $version:literal;)*) => {
+    ($($(#[$doc:meta])* $([$system:meta])? $variant:ident = $name:literal, $version:literal;)*) => {
         /// An extension.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         #[repr(u8)]
         pub enum Extension {
-            $($(#[$doc])* $variant,)*
+            $($(#[$doc])* $(#[$system])? $variant,)*
         }
 
         impl Extension {
             /// Every one, in the order programs see them.
-            pub const ALL: &'static [Self] = &[$(Self::$variant,)*];
+            pub const ALL: &'static [Self] = &[$($(#[$system])? Self::$variant,)*];
 
             /// Its name.
             pub const fn name(self) -> &'static str {
                 match self {
-                    $(Self::$variant => $name,)*
+                    $($(#[$system])? Self::$variant => $name,)*
                 }
             }
 
             /// The version of the extension that was implemented.
             pub const fn version(self) -> u32 {
                 match self {
-                    $(Self::$variant => $version,)*
+                    $($(#[$system])? Self::$variant => $version,)*
                 }
             }
         }
@@ -38,15 +39,15 @@ macro_rules! extensions {
 
 extensions! {
     /// Programs that draw with Direct3D 11.
-    D3d11 = "XR_KHR_D3D11_enable", 11;
+    [cfg(windows)] D3d11 = "XR_KHR_D3D11_enable", 11;
     /// Programs that draw with Direct3D 12.
-    D3d12 = "XR_KHR_D3D12_enable", 11;
+    [cfg(windows)] D3d12 = "XR_KHR_D3D12_enable", 11;
     /// Programs that draw with Vulkan and make their own device.
     Vulkan = "XR_KHR_vulkan_enable", 8;
     /// Programs that draw with Vulkan and let the runtime make the device.
     Vulkan2 = "XR_KHR_vulkan_enable2", 4;
     /// Programs that draw with OpenGL.
-    OpenGl = "XR_KHR_opengl_enable", 11;
+    [cfg(windows)] OpenGl = "XR_KHR_opengl_enable", 11;
     /// Programs that don't draw at all.
     Headless = "XR_MND_headless", 2;
 
@@ -64,7 +65,9 @@ extensions! {
     LayerImageLayout = "XR_FB_composition_layer_image_layout", 1;
 
     /// Times on Windows' performance counter.
-    Win32Time = "XR_KHR_win32_convert_performance_counter_time", 1;
+    [cfg(windows)] Win32Time = "XR_KHR_win32_convert_performance_counter_time", 1;
+    /// Times as `clock_gettime` tells them.
+    [cfg(not(windows))] TimespecTime = "XR_KHR_convert_timespec_time", 1;
     /// The part of the picture nobody can see.
     VisibilityMask = "XR_KHR_visibility_mask", 2;
     /// Vulkan's input attachments.
@@ -165,11 +168,19 @@ mod tests {
 
     #[test]
     fn only_what_was_enabled_is_enabled() {
-        let enabled: Enabled = [Extension::D3d11, Extension::ViveTracker].into_iter().collect();
-        assert!(enabled.has(Extension::D3d11) && enabled.has(Extension::ViveTracker));
-        assert!(!enabled.has(Extension::D3d12) && !Enabled::default().has(Extension::D3d11));
-        assert_eq!(enabled.names(), ["XR_KHR_D3D11_enable", "XR_HTCX_vive_tracker_interaction"]);
-        assert_eq!(Extension::find("XR_KHR_D3D11_enable"), Some(Extension::D3d11));
+        let enabled: Enabled = [Extension::Vulkan, Extension::ViveTracker].into_iter().collect();
+        assert!(enabled.has(Extension::Vulkan) && enabled.has(Extension::ViveTracker));
+        assert!(!enabled.has(Extension::Vulkan2) && !Enabled::default().has(Extension::Vulkan));
+        assert_eq!(enabled.names(), ["XR_KHR_vulkan_enable", "XR_HTCX_vive_tracker_interaction"]);
+        assert_eq!(Extension::find("XR_KHR_vulkan_enable"), Some(Extension::Vulkan));
         assert_eq!(Extension::find("XR_KHR_composition_layer_cube"), None, "cube maps can't be shared");
+    }
+
+    #[test]
+    fn each_system_has_its_own_graphics_and_clock() {
+        for name in ["XR_KHR_D3D11_enable", "XR_KHR_D3D12_enable", "XR_KHR_opengl_enable", "XR_KHR_win32_convert_performance_counter_time"] {
+            assert_eq!(Extension::find(name).is_some(), cfg!(windows), "{name}");
+        }
+        assert_eq!(Extension::find("XR_KHR_convert_timespec_time").is_some(), cfg!(not(windows)));
     }
 }

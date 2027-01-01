@@ -80,16 +80,13 @@ pub fn show_app(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
 /// The group of the other windows' elements.
 pub fn show_windows(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     show_area(ui, ctx, Area::Windows);
-    elsewhere(ui, &["Colors, background, border and logo of the status window: “Status window”", "Place, time and sound: “Notifications”"]);
+    elsewhere(ui, &["More about them: “Status window” and “Notifications”"]);
 }
 
 /// The group of the dashboard's elements.
 pub fn show_dashboard(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
-    let text = "The dashboard reads these when it opens and whenever they change. The pictures here are sketches in its colors.";
-    ui.label(RichText::new(text).font(font::regular(12.5)).color(palette().text_dim));
-    ui.add_space(4.0);
     show_area(ui, ctx, Area::Dashboard);
-    elsewhere(ui, &["Light, dark or black, the buttons, the bar, the library, distance, size, opacity and beam length: Settings › Dashboard"]);
+    elsewhere(ui, &["Everything else about the dashboard: Settings, Dashboard"]);
 }
 
 /// Where the settings of an area are that aren't single elements.

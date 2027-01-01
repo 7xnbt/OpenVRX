@@ -29,7 +29,9 @@ pub fn reveal_path(path: &Path) -> Result<(), String> {
 }
 
 mod view;
-pub use view::{date_for_a_name, pictures_folder, refresh_rate};
+#[cfg(windows)]
+pub use view::refresh_rate;
+pub use view::{date_for_a_name, pictures_folder};
 
 /// A monitor the desktop is on.
 #[derive(Debug, Clone, PartialEq, Eq)]

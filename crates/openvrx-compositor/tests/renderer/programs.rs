@@ -10,12 +10,8 @@ use openvrx_core::pose::Pose;
 use openvrx_ipc::session::SwapchainRequest;
 use openvrx_ipc::shared::{FrameSubmission, FrameTicket};
 use openvrx_sessions::testing::{wait_until, HEADSET};
-use windows::Win32::Graphics::Direct3D11::{
-    ID3D11Device1, ID3D11Texture2D, D3D11_CPU_ACCESS_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
-};
-use windows::core::Interface;
 
-use crate::common::{close, create_device, Program, Room, RGBA8_SRGB, SECOND};
+use crate::common::{close, pixel_of, Program, Room, RGBA8_SRGB, SECOND};
 
 const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 const WHITE: [f32; 4] = [1.0; 4];
@@ -158,7 +154,7 @@ fn nobody_ever_sees_a_program_draw() {
                 for slice in 0..2 {
                     program.paint(&chain, image, slice, (BLUE, &[]));
                 }
-                unsafe { program.context.Flush() };
+                program.card.flush();
                 std::thread::sleep(Duration::from_millis(2));
                 let head = program.head(&ticket);
                 program.submit_image(&ticket, &chain, image, [(RED, &[]), (RED, &[])], &head).expect("a frame");
@@ -216,29 +212,8 @@ fn a_mirror_texture_shows_another_device_what_an_eye_sees() {
     let mirrors = [0, 1].map(|eye| room.renderer.open_mirror(eye).expect("a texture"));
     assert_eq!(room.renderer.open_mirror(0).expect("the same"), mirrors[0]);
     assert!(room.renderer.open_mirror(2).is_err());
-    let (device, context) = create_device(room.renderer.adapter_luid().expect("a device"));
-    let device: ID3D11Device1 = device.cast().expect("Direct3D 11.1");
-    let read = |eye: usize| -> [u8; 4] {
-        // SAFETY of the calls: the handle belongs to a texture that exists,
-        // and the mapped row has 200 pixels.
-        unsafe {
-            let shared: ID3D11Texture2D = device.OpenSharedResource1(openvrx_compositor::gpu::handle(mirrors[eye].handle)).expect("it opens");
-            let mut desc = D3D11_TEXTURE2D_DESC::default();
-            shared.GetDesc(&mut desc);
-            assert_eq!([desc.Width, desc.Height], mirrors[eye].size);
-            (desc.Usage, desc.BindFlags, desc.MiscFlags) = (D3D11_USAGE_STAGING, 0, 0);
-            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
-            let mut copy = None;
-            device.CreateTexture2D(&desc, None, Some(&mut copy)).expect("a copy");
-            let copy = copy.expect("a copy");
-            context.CopyResource(&copy, &shared);
-            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            context.Map(&copy, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).expect("it can be read");
-            let pixel = *mapped.pData.cast::<u8>().add(100 * mapped.RowPitch as usize + 50 * 4).cast::<[u8; 4]>();
-            context.Unmap(&copy, 0);
-            pixel
-        }
-    };
+    let luid = room.renderer.adapter_luid().expect("a device");
+    let read = |eye: usize| pixel_of(luid, &mirrors[eye], [50, 100]);
     let start = Instant::now();
     loop {
         for _ in 0..10 {

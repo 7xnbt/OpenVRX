@@ -8,6 +8,7 @@
 //! The crate owns *which* device and *how* it is configured; the actual audio
 //! callbacks belong to the applications/OpenXR layer (which owns the OpenAL /
 //! spatial audio), because the runtime never runs an audio thread of its own.
+//! Only the dashboard, a program beside it, plays something: [`cues`].
 
 use std::collections::BTreeMap;
 
@@ -15,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use openvrx_core::logging;
 
+pub mod cues;
 pub mod mirror;
 #[cfg(target_os = "linux")]
 pub mod pulse;

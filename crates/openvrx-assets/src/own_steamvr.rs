@@ -34,7 +34,8 @@ mod linux;
 
 /// The copy's folder in OpenVRX's folder.
 pub const FOLDER: &str = "steamvr";
-/// Written last: without it the copy isn't used.
+/// Written last, and taken away before anything is changed: without it the
+/// copy isn't used, as it may be a mixture of two versions of SteamVR.
 const WHOLE: &str = "openvrx-copy.json";
 /// Folders of `resources` that only SteamVR's own windows use.
 const NOT_NEEDED: [&str; 1] = ["webinterface"];
@@ -105,10 +106,41 @@ impl Mirrored {
     }
 }
 
+/// The mark that the copy is whole.
+struct Mark {
+    file: PathBuf,
+    gone: bool,
+}
+
+impl Mark {
+    /// To be called before each change of the copy.  When this fails nothing
+    /// may be changed: OpenVRX could end at any moment, and the next one would
+    /// use what is there.
+    fn take_away(&mut self) -> std::io::Result<()> {
+        if self.gone {
+            return Ok(());
+        }
+        match fs::remove_file(&self.file) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                Err(std::io::Error::new(error.kind(), format!("{WHOLE} can't be removed first: {error}")))
+            }
+            _ => {
+                self.gone = true;
+                Ok(())
+            }
+        }
+    }
+}
+
 /// Bring the copy in `to` up to date with SteamVR in `from`, and mark it
 /// whole when nothing failed.  Files that SteamVR no longer has stay.
+///
+/// Files that are the same one under two names need no thought here: Steam
+/// puts new files in place of those it changes, and one that is changed where
+/// it is has changed in both folders.
 pub fn mirror(from: &Path, to: &Path) -> Mirrored {
     let mut done = Mirrored::default();
+    let mut mark = Mark { file: to.join(WHOLE), gone: false };
     let lighthouse_tools = Path::new("tools").join("lighthouse");
     let folders = [(Path::new("drivers"), &[] as &[&str]), (Path::new("resources"), &NOT_NEEDED), (&lighthouse_tools, &[])];
     let list = |place: &Path| {
@@ -144,7 +176,7 @@ pub fn mirror(from: &Path, to: &Path) -> Mirrored {
         if !source.is_file() {
             continue;
         }
-        match bring(&source, &target) {
+        match bring(&source, &target, &mut mark) {
             Ok(Brought::Unchanged) => done.unchanged += 1,
             Ok(Brought::Linked) => done.linked += 1,
             Ok(Brought::Copied) => done.copied += 1,
@@ -152,11 +184,11 @@ pub fn mirror(from: &Path, to: &Path) -> Mirrored {
         }
     }
     #[cfg(target_os = "linux")]
-    linux::bring_links(from, to, &folders, &mut done);
+    linux::bring_links(from, to, &folders, &mut mark, &mut done);
     if done.failed.is_empty() {
         let version = fs::read_to_string(from.join("bin").join("version.txt")).unwrap_or_default();
-        let mark = json!({ "from": from.to_string_lossy(), "steamvr_version": version.trim(), "files": done.linked + done.copied + done.unchanged });
-        if let Err(error) = fs::write(to.join(WHOLE), serde_json::to_string_pretty(&mark).unwrap_or_default()) {
+        let text = json!({ "from": from.to_string_lossy(), "steamvr_version": version.trim(), "files": done.linked + done.copied + done.unchanged });
+        if let Err(error) = fs::write(&mark.file, serde_json::to_string_pretty(&text).unwrap_or_default()) {
             done.failed.push(format!("{WHOLE}: {error}"));
         }
     }
@@ -200,11 +232,12 @@ fn stamp_of(meta: &fs::Metadata) -> Option<Stamp> {
 }
 
 /// Make `target` what `source` is.
-fn bring(source: &Path, target: &Path) -> std::io::Result<Brought> {
+fn bring(source: &Path, target: &Path, mark: &mut Mark) -> std::io::Result<Brought> {
     let wanted = stamp(source).ok_or_else(|| std::io::Error::other("it can't be read"))?;
     if stamp(target) == Some(wanted) {
         return Ok(Brought::Unchanged);
     }
+    mark.take_away()?;
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -301,5 +334,42 @@ mod tests {
         fs::remove_dir_all(&steamvr).unwrap();
         assert!(is_whole(&copy));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_copy_that_was_only_changed_in_part_isnt_used() {
+        let dir = temp("part");
+        let (steamvr, copy) = (dir.join("SteamVR"), dir.join("copy"));
+        let (settings, version) = ("resources/settings/default.vrsettings", "bin/version.txt");
+        for (file, text) in [(DRIVER, "null"), (settings, "{}"), (version, "1")] {
+            put(&steamvr.join(file), text);
+        }
+        assert_eq!(mirror(&steamvr, &copy).failed, [""; 0]);
+        assert!(is_whole(&copy));
+        let update = |file: &str, text: &str| {
+            fs::remove_file(steamvr.join(file)).unwrap();
+            put(&steamvr.join(file), text);
+        };
+
+        // An update of which one file can't be brought: a folder is there.
+        update(DRIVER, "newer null");
+        update(settings, "{ }");
+        fs::remove_file(copy.join(settings)).unwrap();
+        put(&copy.join(settings).join("file"), "in the way");
+        let part = mirror(&steamvr, &copy);
+        assert_eq!((part.changed(), part.failed.len()), (1, 1), "{part:?}");
+        assert!(!is_whole(&copy), "it has a new driver and old settings");
+        fs::remove_dir_all(copy.join(settings)).unwrap();
+        assert_eq!(mirror(&steamvr, &copy).failed, [""; 0]);
+        assert!(is_whole(&copy));
+
+        // Nothing is changed when the mark can't be taken away.
+        fs::remove_file(copy.join(WHOLE)).unwrap();
+        put(&copy.join(WHOLE).join("file"), "in the way");
+        update(DRIVER, "newest null");
+        let nothing = mirror(&steamvr, &copy);
+        assert_eq!((nothing.changed(), nothing.failed.len()), (0, 1), "{nothing:?}");
+        assert_eq!(fs::read_to_string(copy.join(DRIVER)).unwrap(), "newer null");
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

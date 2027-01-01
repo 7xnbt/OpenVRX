@@ -7,6 +7,9 @@ use openvrx_ipc::shared::{Placement, MIRROR_BOTH, MIRROR_UPRIGHT, MIRROR_WHOLE};
 use super::super::paint::tests::bench::{display, Bench, Pixels};
 use super::*;
 
+mod grade;
+mod headsets;
+
 const STEADY: MirrorRequest = MirrorRequest {
     view: MIRROR_BOTH,
     width: 128,
@@ -345,6 +348,7 @@ fn pictures_of_both_eyes() {
 #[test]
 #[ignore = "measures the PC's graphics card"]
 fn what_a_picture_costs() {
+    use crate::renderer::backend::hand_over;
     use crate::renderer::progress::Progress;
     use std::time::{Duration, Instant};
     let mut display = display();
@@ -367,8 +371,7 @@ fn what_a_picture_costs() {
             let request = MirrorRequest { width, height, flags, ..STEADY };
             viewer.view.draw(&viewer.bench.painter, &viewer.bench.canvas, request, Quat::IDENTITY, false, n * 10_000_000).expect("the view is drawn");
             progress.end().expect("signalling works");
-            // SAFETY: plain COM call on this thread's context.
-            unsafe { viewer.bench.gpu.context.Flush() };
+            hand_over(&viewer.bench.gpu).expect("the card has it");
             card.push(loop {
                 if let Some((_, took)) = progress.measured() {
                     break took.unwrap_or_default();
@@ -390,6 +393,17 @@ fn what_a_picture_costs() {
         let got = viewer.view.ring.as_ref().map(|ring| ring.size);
         println!("flags {flags}, {width}x{height}, supplied {got:?}: card {:?}, out {:?}, taken {:?}", median(card), median(out), median(taken));
     }
+    // While the picture goes over to other ends of the images, every one of
+    // them has another window.
+    let eyes = Eye::both(&viewer.bench.canvas.geometry);
+    let fitted = |n: u32| {
+        let start = Instant::now();
+        let rims = [0, 1].map(|eye| eyes[eye].rim().map(|rim: f32| rim.min(0.5) * (1.0 - n as f32 * 1e-3)));
+        let mut pair = Pair::new([0, 1].map(|eye| eyes[eye].ending(&rims[eye], [2016, 2240])));
+        std::hint::black_box(pair.window(&STEADY, 16.0 / 9.0));
+        start.elapsed()
+    };
+    println!("another window: {:?}", median((0..50).map(fitted).collect()));
 }
 
 /// An empty block, which is too large for the stack.

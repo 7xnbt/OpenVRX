@@ -14,7 +14,7 @@ use crate::xr::{list, ok};
 
 /// A program with one action set, whose session has begun.
 fn begin(wants: &Wants) -> (App, XrActionSet) {
-    let app = App::focused(wants, Drawing::Direct3D11);
+    let app = App::focused(wants, Drawing::USUAL);
     let set = app.action_set("play", 0);
     (app, set)
 }

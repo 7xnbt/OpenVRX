@@ -53,8 +53,11 @@ pub enum Reason {
     ResourceOnly,
     /// The user turned it off.
     TurnedOff,
-    /// OpenVRX ended while it was starting.
+    /// It crashed while it was starting, twice in a row.
     Crashed,
+    /// OpenVRX ended while it was starting, several times in a row, and nobody
+    /// knows why.
+    NeverStarted,
     /// Its library isn't where it should be.
     LibraryMissing(PathBuf),
     /// SteamVR is using the hardware.
@@ -86,7 +89,8 @@ impl fmt::Display for Reason {
             Self::Always => f.write_str("it runs with every headset"),
             Self::ResourceOnly => f.write_str("it only has icons and models for other drivers"),
             Self::TurnedOff => f.write_str("it is turned off"),
-            Self::Crashed => f.write_str("OpenVRX ended unexpectedly while this driver was starting; turn it on again to give it another try"),
+            Self::Crashed => f.write_str("it crashed twice while starting"),
+            Self::NeverStarted => f.write_str("OpenVRX closed several times while it was starting"),
             Self::LibraryMissing(path) => write!(f, "its file {} is missing; the program it belongs to has to be installed again", path.display()),
             Self::SteamVrRuns => f.write_str("SteamVR is running and uses the same hardware; close SteamVR first"),
             Self::TurnedOffInSteamVr => f.write_str("it is turned off in SteamVR's settings"),
@@ -122,8 +126,8 @@ pub(crate) struct Facts {
     pub blocked: bool,
     /// `loadPriority` in the settings; higher ones come first.
     pub priority: i32,
-    /// It took OpenVRX down at its last start.
-    pub crashed: bool,
+    /// Why it isn't started any more after its last starts, if so.
+    pub left_out: Option<Reason>,
     /// Its library exists.
     pub library: bool,
     /// It's running here already.
@@ -212,8 +216,8 @@ impl<'a> Candidate<'a> {
             Some(Reason::ResourceOnly)
         } else if listed(&situation.turned_off, driver) {
             Some(Reason::TurnedOff)
-        } else if facts.crashed {
-            Some(Reason::Crashed)
+        } else if facts.left_out.is_some() {
+            facts.left_out.clone()
         } else if !facts.library {
             Some(Reason::LibraryMissing(driver.library()))
         } else if turned_on {
@@ -443,7 +447,7 @@ mod tests {
     }
 
     const FINE: Facts =
-        Facts { enabled: true, enabled_by_user: false, blocked: false, priority: 0, crashed: false, library: true, running: false };
+        Facts { enabled: true, enabled_by_user: false, blocked: false, priority: 0, left_out: None, library: true, running: false };
 
     fn facts(driver: &InstalledDriver) -> Facts {
         let priority = match driver.name.as_str() {
@@ -468,6 +472,7 @@ mod tests {
             panel: if headset { PanelState::Reserved { target: 1 } } else { PanelState::NotNeeded },
             display: None,
             driver: DriverMatch::Unknown,
+            blocked: None,
         }
     }
 
@@ -698,8 +703,12 @@ mod tests {
         assert_eq!(decide(Facts { blocked: true, ..FINE }, &["mine"]), (true, Reason::TurnedOn));
         assert_eq!(decide(Facts { enabled_by_user: true, ..FINE }, &[]), (true, Reason::TurnedOn));
         assert_eq!(decide(Facts { enabled_by_user: true, blocked: true, ..FINE }, &[]), (false, Reason::BlockedBySteamVr));
-        assert_eq!(decide(Facts { crashed: true, ..FINE }, &["mine"]), (false, Reason::Crashed));
+        assert_eq!(decide(Facts { left_out: Some(Reason::Crashed), ..FINE }, &["mine"]), (false, Reason::Crashed));
         assert_eq!(decide(Facts { library: false, ..FINE }, &["mine"]), (false, Reason::LibraryMissing(always.library())));
+        // What the user turned off isn't offered for another try.
+        let off = Situation { turned_off: vec!["mine".into()], ..Situation::default() };
+        let left_out = Facts { left_out: Some(Reason::Crashed), ..FINE };
+        assert_eq!(choose(&[(&always, left_out)], &off, &Rules::default()).remove(0).reason, Reason::TurnedOff);
     }
 
     #[test]

@@ -2,20 +2,24 @@
 //!
 //! ```text
 //!   surroundings ─► the world ─► fades ─► overlays ─► dim ─► camera ─►
-//!   boundary ─► dashboard ─► controllers ─► eye image ─► lens correction ─► output
+//!   boundary ─► dashboard ─► controllers ─► eye image ─► lens correction ─►
+//!   the user's colours ─► output
 //! ```
 //!
 //! Colours are added up in linear light.  The eye images keep them
 //! gamma-encoded in eight bits, so a program's eight-bit picture that is
 //! shown as it is comes out as the same numbers.
 
+pub mod back;
 pub mod boundary;
 pub mod camera;
+pub mod grade;
 pub mod joined;
 pub mod layers;
 pub mod lens;
 pub mod models;
 pub mod motion;
+pub mod rim;
 pub mod shaders;
 pub mod surroundings;
 pub mod targets;
@@ -23,17 +27,18 @@ pub mod targets;
 pub mod tests;
 pub mod tools;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use glam::Quat;
 use openvrx_core::display::{DisplayGeometry, Fov};
-use windows::core::Result;
-use windows::Win32::Graphics::Direct3D11::{ID3D11DepthStencilView, ID3D11RenderTargetView, ID3D11ShaderResourceView};
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
 
+#[cfg(test)]
+use super::backend::Texture;
+use super::backend::{DepthView, ImageView, Result, TargetView};
 use super::picture::{EyeView, Picture};
 use crate::gpu::Gpu;
+use grade::Grade;
 use lens::Lenses;
 use models::Light;
 use motion::Smoother;
@@ -76,6 +81,17 @@ impl Canvas {
         })
     }
 
+    /// The eyes of its display are somewhere else now.  Whether all the rest
+    /// is as before is for [`DisplayGeometry::is_same_but_for_places`] to
+    /// say; then images and meshes still fit.  Returns whether they do.
+    pub fn move_eyes(&mut self, geometry: &Arc<DisplayGeometry>) -> bool {
+        let fits = self.geometry.is_same_but_for_places(geometry);
+        if fits {
+            self.geometry = Arc::clone(geometry);
+        }
+        fits
+    }
+
     /// What an eye sees, before the correction for the lens.
     pub fn eye(&self, eye: usize) -> &Image {
         &self.targets.eyes[eye]
@@ -88,18 +104,20 @@ pub struct Painter {
     tools: Tools,
     /// Made when motion smoothing is used for the first time.
     smoother: RefCell<Option<Smoother>>,
+    /// The colours the last picture is shown in.
+    grade: Cell<Option<Grade>>,
 }
 
 impl Painter {
     /// Make everything on a device.
     pub fn new(gpu: &Gpu, shaders: &Compiled) -> Result<Self> {
-        Ok(Self { tools: Tools::new(gpu, shaders)?, smoother: RefCell::new(None) })
+        Ok(Self { tools: Tools::new(gpu, shaders)?, smoother: RefCell::new(None), grade: Cell::new(None) })
     }
 
     /// How far the last movements of an eye's world can be trusted, and which
     /// part of the differences they left, as halves.
     #[cfg(test)]
-    fn trust(&self) -> Option<windows::Win32::Graphics::Direct3D11::ID3D11Texture2D> {
+    fn trust(&self) -> Option<Texture> {
         self.smoother.borrow().as_ref().map(|smoother| smoother.trust(0).clone())
     }
 
@@ -108,8 +126,16 @@ impl Painter {
         &self.tools.gpu
     }
 
-    /// Draw what both eyes see into the canvas' eye images.
+    /// Whether the last picture is shown in other colours than its eye images
+    /// have.  Then a plain copy of these isn't what the headset shows.
+    pub fn is_graded(&self) -> bool {
+        self.grade.get().is_some()
+    }
+
+    /// Draw what both eyes see into the canvas' eye images.  The colours the
+    /// picture is to be shown in only count for what shows it from now on.
     pub fn draw(&self, canvas: &Canvas, picture: &Picture) -> Result<()> {
+        self.grade.set(picture.grade);
         self.tools.begin();
         for (eye, image) in canvas.targets.eyes.iter().enumerate() {
             match &picture.eyes {
@@ -203,15 +229,13 @@ impl Painter {
         tools.no_image();
         if meshes {
             tools.no_target();
-            // SAFETY: plain COM call on the context of this thread; both
-            // textures have the same size and belong to the same format.
-            unsafe { self.gpu().context.ResolveSubresource(&image.texture, 0, &targets.smooth.texture, 0, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB) };
+            tools.resolve(&targets.smooth.texture, &image.texture);
         }
         Ok(())
     }
 
     /// Where what an eye sees of the world has moved from, when that goes on.
-    fn shift(&self, picture: &Picture, eye: usize) -> Result<Option<ID3D11ShaderResourceView>> {
+    fn shift(&self, picture: &Picture, eye: usize) -> Result<Option<ImageView>> {
         let Some(motion) = &picture.motion else { return Ok(None) };
         let Some(layer) = picture.world.iter().find(|l| l.eye.is_none_or(|e| e == eye)) else { return Ok(None) };
         let mut smoother = self.smoother.borrow_mut();
@@ -221,7 +245,7 @@ impl Painter {
         smoother.as_mut().map_or(Ok(None), |smoother| smoother.shift(&self.tools, eye, layer, motion))
     }
 
-    fn begin_target(&self, color: &ID3D11RenderTargetView, depth: &ID3D11DepthStencilView, area: [f32; 4]) {
+    fn begin_target(&self, color: &TargetView, depth: &DepthView, area: [f32; 4]) {
         self.tools.target(Some(color), Some(depth), area);
         self.tools.clear(color, [0.0, 0.0, 0.0, 1.0]);
         self.tools.clear_depth(depth);
@@ -229,8 +253,8 @@ impl Painter {
 
     /// Show the eye images on a target with the whole panel, corrected for
     /// the lenses.
-    pub fn show(&self, canvas: &Canvas, target: &ID3D11RenderTargetView, size: [u32; 2]) -> Result<()> {
-        lens::correct(&self.tools, &canvas.lenses, &canvas.geometry, &canvas.targets.eyes, target, size)?;
+    pub fn show(&self, canvas: &Canvas, target: &TargetView, size: [u32; 2]) -> Result<()> {
+        lens::correct(&self.tools, &canvas.lenses, &canvas.geometry, &canvas.targets.eyes, self.grade.get().as_ref(), target, size)?;
         self.tools.no_target();
         Ok(())
     }
@@ -238,9 +262,9 @@ impl Painter {
     /// Show an eye image, which has the view `seen`, in the rectangle `into` of
     /// a target as a camera has it that is turned against the eye by `turn` and
     /// looks through `window`.
-    pub fn turned(&self, image: &Image, seen: Fov, turn: Quat, window: Fov, target: &ID3D11RenderTargetView, into: [f32; 4]) -> Result<()> {
+    pub fn turned(&self, image: &Image, seen: Fov, turn: Quat, window: Fov, target: &TargetView, into: [f32; 4]) -> Result<()> {
         self.tools.beyond(Edges::Same);
-        lens::turned(&self.tools, image, seen, turn, window, target, into)?;
+        lens::turned(&self.tools, image, seen, turn, window, self.grade.get().as_ref(), target, into)?;
         self.tools.no_target();
         Ok(())
     }
@@ -255,20 +279,38 @@ impl Painter {
         at_ns: u64,
         turn: Quat,
         window: Fov,
-        target: &ID3D11RenderTargetView,
+        target: &TargetView,
         into: [f32; 4],
     ) -> Result<()> {
         self.tools.beyond(Edges::Same);
-        joined::draw(&self.tools, images, eyes, closeness, at_ns, turn, window, target, into)?;
+        joined::draw(&self.tools, images, eyes, closeness, at_ns, turn, window, self.grade.get().as_ref(), target, into)?;
+        self.tools.no_target();
+        Ok(())
+    }
+
+    /// Have the card look where both eye images end; see [`rim`].
+    pub fn find_rims<T>(&self, finder: &mut rim::Finder<T>, images: [&Image; 2], middles: [glam::Vec2; 2], about: T) -> Result<()> {
+        self.tools.beyond(Edges::Same);
+        finder.ask(&self.tools, images, middles, about)?;
         self.tools.no_target();
         Ok(())
     }
 
     /// Show the part `from` (u0, v0, width, height) of an image in the
-    /// rectangle `into` (x, y, width, height) of a target.
-    pub fn copy(&self, image: &Image, from: [f32; 4], target: &ID3D11RenderTargetView, into: [f32; 4]) -> Result<()> {
+    /// rectangle `into` (x, y, width, height) of a target, in its own colours.
+    pub fn copy(&self, image: &Image, from: [f32; 4], target: &TargetView, into: [f32; 4]) -> Result<()> {
+        self.copy_in(None, image, from, target, into)
+    }
+
+    /// The same of an eye image in the colours the headset shows it in.  Not for
+    /// something that is shown by this painter again.
+    pub fn copy_as_shown(&self, image: &Image, from: [f32; 4], target: &TargetView, into: [f32; 4]) -> Result<()> {
+        self.copy_in(self.grade.get().as_ref(), image, from, target, into)
+    }
+
+    fn copy_in(&self, grade: Option<&Grade>, image: &Image, from: [f32; 4], target: &TargetView, into: [f32; 4]) -> Result<()> {
         self.tools.beyond(Edges::Same);
-        lens::copy(&self.tools, image, from, target, into)?;
+        lens::copy(&self.tools, image, from, grade, target, into)?;
         self.tools.no_target();
         Ok(())
     }

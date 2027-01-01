@@ -24,12 +24,14 @@ use openvrx_update::Version;
 
 use self::paint::{logo_pose, paint_device, paint_title, title_ends, title_right, Arranged, BUTTON_STEP, MIN_W};
 use crate::app::{AppAction, Page, RuntimeView};
-use crate::devicon::{self, DeviceIcons, IconTexture};
-use crate::live::headset_troubles;
+use crate::devicon::{Clock, DeviceIcons, IconTexture};
+use crate::backend::Command;
+use crate::live::{headset_troubles, Fix, Trouble};
 use crate::menu::{self, MenuKind, Menus};
 use crate::model::{display_name, tracking_status, Model};
 use crate::prefs::Prefs;
 use crate::skin::{BackgroundCache, GearSpin, Ink};
+use crate::windows::herald::{Cover, WAITING_S};
 use crate::windows::WindowKind;
 
 mod graph;
@@ -39,10 +41,21 @@ mod title_tests;
 
 pub use self::paint::{margin, Preview};
 
+/// What the window is called on the desktop.
+pub const TITLE: &str = "OpenVRX";
+
 /// Where the main menu opens, below the top of the window.
 const MENU_TOP: f32 = 33.0;
 /// Distance between an icon and its menu.
 const MENU_GAP: f32 = 8.0;
+/// How often it is looked beside a game whether another window covers this
+/// one, in seconds.  One that is seen again moves again that much later.
+const LOOK_S: f64 = 1.0;
+/// Where frames come this soon after another on average, in seconds, something
+/// else has the windows drawn, such as the pictures of the VR View.  The icons
+/// move with those: a frame more for them would draw all windows once more.
+/// They ask for one only in case no other comes ([`WAITING_S`]).
+const OFTEN_S: f64 = 0.025;
 
 /// Per-window state of the status window.
 pub struct StatusWindow {
@@ -57,6 +70,9 @@ pub struct StatusWindow {
     /// window.
     panel: Rect,
     icons: Vec<(u32, Rect)>,
+    cover: Cover,
+    /// The time of the last frame, and from one to the next on average.
+    drawn: (f64, f64),
 }
 
 /// What the status window needs each frame.
@@ -75,14 +91,20 @@ pub struct StatusCtx<'a> {
 }
 
 impl StatusCtx<'_> {
-    /// Whether a game runs, which needs what moving pictures here would take.
+    /// Whether a game runs, which needs what drawing here would take.
     fn playing(&self) -> bool {
         self.view == RuntimeView::Running && self.model.live.scene().is_some()
     }
 
-    /// The time for icons that move; `None` while they stand still.
-    fn time(&self) -> Option<f64> {
-        devicon::time(self.now).filter(|_| !self.playing())
+    /// Where icons that move are.  Beside a game they go on, in fewer steps.
+    fn clock(&self, ctx: &egui::Context, cover: &mut Cover, often: bool) -> Clock {
+        if !self.playing() {
+            return Clock::new(self.now);
+        }
+        // Nothing but other windows that stay on top is above one that does,
+        // and those may let it through.
+        let covered = !self.prefs.skin.always_on_top && cover.hides_titled(TITLE, self.now, LOOK_S);
+        Clock::beside_a_game(ctx, self.now, &self.prefs.skin.icons, (!covered).then_some(if often { WAITING_S } else { 0.0 }))
     }
 }
 
@@ -96,6 +118,8 @@ impl Default for StatusWindow {
             newer: None,
             panel: Rect::from_min_size(Pos2::ZERO, vec2(MIN_W, 150.0)),
             icons: Vec::new(),
+            cover: Cover::default(),
+            drawn: (0.0, 1.0),
         }
     }
 }
@@ -141,7 +165,10 @@ impl StatusWindow {
         let skin = &prefs.skin;
         let m = margin(skin);
         let boot_at = *self.boot_at.get_or_insert(sc.now);
-        let arranged = Arranged::new(ctx, &model.devices, prefs, sc.icons, &self.background, sc.time());
+        let (last, apart) = self.drawn;
+        self.drawn = (sc.now, apart + ((sc.now - last).clamp(0.0, 1.0) - apart) * 0.1);
+        let clock = sc.clock(ctx, &mut self.cover, self.drawn.1 < OFTEN_S);
+        let arranged = Arranged::new(ctx, &model.devices, prefs, sc.icons, &self.background, &clock);
         let (layout, ink) = (&arranged.layout, arranged.ink);
         let window_size = layout.size + Vec2::splat(m * 2.0);
         if self.requested_size.is_none_or(|s| (s - window_size).length() > 0.5) {
@@ -173,7 +200,7 @@ impl StatusWindow {
             self.title_bar(ui, sc, at(layout.title), ink, boot_at);
             message_area(ui, sc, at(layout.message), ink, &palette(), &mut self.hints);
             for ((dev, icon), (_, rect)) in arranged.devices.iter().zip(&arranged.icons).zip(&self.icons) {
-                self.device(ui, sc, dev, icon.as_ref(), *rect, ink);
+                self.device(ui, sc, dev, icon.as_ref(), *rect, ink, &clock);
             }
             if let Some(place) = &layout.graph {
                 graph::show(ui, sc, at(place.plot), at(place.text), ink);
@@ -227,7 +254,17 @@ impl StatusWindow {
     }
 
     /// A device's icon, with its menu on a click.
-    fn device(&self, ui: &mut Ui, sc: &mut StatusCtx<'_>, dev: &DeviceSnapshot, icon: Option<&IconTexture>, rect: Rect, ink: Ink) {
+    #[allow(clippy::too_many_arguments)]
+    fn device(
+        &self,
+        ui: &mut Ui,
+        sc: &mut StatusCtx<'_>,
+        dev: &DeviceSnapshot,
+        icon: Option<&IconTexture>,
+        rect: Rect,
+        ink: Ink,
+        clock: &Clock,
+    ) {
         let ctx = ui.ctx().clone();
         let id = dev.descriptor.id.0;
         let menu = MenuKind::Device(id);
@@ -238,7 +275,7 @@ impl StatusWindow {
         if lift > 0.0 {
             ui.painter().rect_filled(hit, metrics::corner(7), with_alpha(ink.text, 0.10 * lift));
         }
-        paint_device(ui, dev, icon, rect, sc.prefs, ink, sc.time());
+        paint_device(ui, dev, icon, rect, sc.prefs, ink, clock);
 
         if let Some(pointer) = response.interact_pointer_pos().filter(|_| response.secondary_clicked()) {
             sc.menus.toggle(menu, Rect::from_pos(window_origin(&ctx) + pointer.to_vec2()), sc.now);
@@ -316,11 +353,26 @@ struct Message {
     title: String,
     detail: String,
     tone: Tone,
+    /// The driver that can be tried again.
+    again: Option<String>,
 }
 
 impl Message {
     fn new(tone: Tone, title: impl Into<String>, detail: impl Into<String>) -> Option<Message> {
-        Some(Message { title: title.into(), detail: detail.into(), tone })
+        Some(Message { title: title.into(), detail: detail.into(), tone, again: None })
+    }
+
+    /// Say why a driver was left out, with a button to try it again.
+    fn left_out(title: &str, driver: &str, why: &str) -> Option<Message> {
+        Some(Message { title: title.into(), detail: why.into(), tone: Tone::Warn, again: Some(driver.into()) })
+    }
+
+    /// What is wrong with a headset.
+    fn of_trouble(trouble: Trouble) -> Option<Message> {
+        match &trouble.fix {
+            Some(Fix::TryAgain(driver)) => Self::left_out("Headset driver off", driver, &trouble.text),
+            _ => Self::new(trouble.tone, trouble.name, trouble.text),
+        }
     }
 }
 
@@ -335,12 +387,20 @@ fn message(view: RuntimeView, model: &Model, config: Option<&RuntimeConfig>, fai
         }
         RuntimeView::Running => {}
     }
-    // What is wrong with a headset, first of all with the one in use.  While
-    // hardware is simulated, those that are plugged in are left alone.
-    let trouble = || headset_troubles(model, config).into_iter().filter(|t| t.tone != Tone::Info).min_by_key(|t| !t.in_use);
+    // What is wrong with a headset, first of all with the one in use, then with
+    // one that a click may bring back.  While hardware is simulated, those
+    // that are plugged in are left alone.
+    let can_be_tried = |trouble: &Trouble| matches!(trouble.fix, Some(Fix::TryAgain(_)));
+    let trouble = || {
+        let troubles = headset_troubles(model, config).into_iter().filter(|t| t.tone != Tone::Info);
+        troubles.min_by_key(|t| (!t.in_use, !can_be_tried(t)))
+    };
     let Some(hmd) = model.devices.iter().find(|d| d.descriptor.class == DeviceClass::HeadMountedDisplay) else {
         if let Some(trouble) = trouble() {
-            return Message::new(trouble.tone, trouble.name, trouble.text);
+            return Message::of_trouble(trouble);
+        }
+        if let Some(driver) = model.info.as_ref().and_then(|info| info.left_out.first()) {
+            return Message::left_out("Driver turned off", &driver.name, &driver.text);
         }
         if let Some(problem) = model.info.as_ref().and_then(|info| info.problems.first()) {
             return Message::new(Tone::Warn, "Headset not found", problem);
@@ -355,7 +415,7 @@ fn message(view: RuntimeView, model: &Model, config: Option<&RuntimeConfig>, fai
     // has the same cause.  What is wrong with another one says less.
     let tracked = tracking_status(hmd).1 == Tone::Ok;
     if let Some(trouble) = trouble().filter(|t| hmd.connected && t.tone != Tone::Neutral && (t.in_use || tracked)) {
-        return Message::new(trouble.tone, trouble.name, trouble.text);
+        return Message::of_trouble(trouble);
     }
     match tracking_status(hmd) {
         (_, Tone::Ok) => {
@@ -388,23 +448,21 @@ fn message_area(ui: &mut Ui, sc: &mut StatusCtx<'_>, area: Rect, ink: Ink, p: &P
     let mut right = area.right();
     // The first line's center, where SteamVR has it.
     let first_line = area.top() + font::grown(14.0);
-    if sc.view == RuntimeView::Stopped {
-        let s = styled::with(Element::StatusStart, p);
-        let galley = ui.painter().layout_no_wrap("Start".into(), s.font(Weight::Semibold, 12.0), s.text(p.accent_ink));
-        let size = vec2(galley.size().x + 32.0, font::grown(26.0));
-        let rect = Rect::from_min_size(pos2(right - size.x, first_line - size.y * 0.5), size);
-        let response = ui.interact(rect, Id::new("status-start"), Sense::click());
-        response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Start"));
-        let fill = s.fill(p.accent);
-        let hovered = if s.has_fill() { openvrx_brand::theme::mix(fill, p.text_strong, 0.12) } else { p.accent_bright };
-        ui.painter().rect_filled(rect, s.corner(8), if response.hovered() { hovered } else { fill });
-        ui.painter().galley(rect.center() - galley.size() * 0.5, galley, s.text(p.accent_ink));
+    let message = message(sc.view, sc.model, sc.config, sc.detail);
+    let button = match message.as_ref().and_then(|message| message.again.as_ref()) {
+        _ if sc.view == RuntimeView::Stopped => Some(("status-start", "Start", 32.0, AppAction::StartRuntime)),
+        // The title next to it needs more room.
+        Some(driver) => Some(("status-try-again", "Try again", 20.0, AppAction::Send(Command::TryDriver(driver.clone())))),
+        None => None,
+    };
+    if let Some((id, label, around, action)) = button {
+        let response = message_button(ui, id, label, around, pos2(right, first_line), p);
+        right = response.rect.left() - 10.0;
         if response.clicked() {
-            sc.actions.push(AppAction::StartRuntime);
+            sc.actions.push(action);
         }
-        right = rect.left() - 10.0;
     }
-    let Some(message) = message(sc.view, sc.model, sc.config, sc.detail) else { return };
+    let Some(message) = message else { return };
 
     let color = match message.tone {
         Tone::Neutral => ink.text,
@@ -437,6 +495,22 @@ fn message_area(ui: &mut Ui, sc: &mut StatusCtx<'_>, area: Rect, ink: Ink, p: &P
     }
 }
 
+/// The button next to a message, left of `end`.  `around` is what it is wider
+/// than its text.
+fn message_button(ui: &mut Ui, id: &str, label: &str, around: f32, end: Pos2, p: &Palette) -> Response {
+    let s = styled::with(Element::StatusStart, p);
+    let galley = ui.painter().layout_no_wrap(label.into(), s.font(Weight::Semibold, 12.0), s.text(p.accent_ink));
+    let size = vec2(galley.size().x + around, font::grown(26.0));
+    let rect = Rect::from_min_size(pos2(end.x - size.x, end.y - size.y * 0.5), size);
+    let response = ui.interact(rect, Id::new(id), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+    let fill = s.fill(p.accent);
+    let hovered = if s.has_fill() { openvrx_brand::theme::mix(fill, p.text_strong, 0.12) } else { p.accent_bright };
+    ui.painter().rect_filled(rect, s.corner(8), if response.hovered() { hovered } else { fill });
+    ui.painter().galley(rect.center() - galley.size() * 0.5, galley, s.text(p.accent_ink));
+    response
+}
+
 /// Where a click on what is wrong leads: to the page that says more about it,
 /// or to the report of a problem that ended the runtime.
 fn more_about(message: &Message, view: RuntimeView, failure: Option<&str>) -> Option<AppAction> {
@@ -453,6 +527,7 @@ mod tests {
     use openvrx_core::hardware::{DriverMatch, HardwareItem, HardwareKind, HardwareReport, PanelState};
     use openvrx_core::pose::{Pose, TrackingResult};
     use openvrx_ipc::status::CompositorStatus;
+    use openvrx_ipc::{LeftOutDriver, RuntimeInfo};
 
     fn headset(tracking: bool) -> Model {
         let mut device = crate::model::test_device(0, DeviceClass::HeadMountedDisplay);
@@ -486,6 +561,24 @@ mod tests {
         ] {
             assert_eq!(logo_wait(view, t), wait.map(Duration::from_millis), "{view:?} at {t}");
         }
+    }
+
+    #[test]
+    fn no_frames_are_asked_for_while_a_game_covers_the_window() {
+        let mut shown = title_tests::Shown::new(1);
+        shown.prefs.skin.icons.tint = crate::skin::IconTint::Gradient;
+        shown.prefs.skin.icons.gradient.animate = true;
+        shown.model.live.sessions.push(title_tests::game());
+        let mut wait = |covered: bool| {
+            // The first frames of a context ask for others by themselves.
+            let mut wait = || {
+                shown.window.cover = if covered { Cover::found(shown.now) } else { Cover::default() };
+                shown.frame(Vec::new()).viewport_output[&egui::ViewportId::ROOT].repaint_delay
+            };
+            (0..10).map(|_| wait()).last().unwrap()
+        };
+        assert!(wait(false) < Duration::from_millis(250), "its colors change");
+        assert_eq!(wait(true), Duration::MAX);
     }
 
     #[test]
@@ -530,6 +623,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_driver_that_was_left_out_says_so_and_can_be_tried_again() {
+        let left_out = |name: &str| LeftOutDriver { name: name.into(), text: format!("{name} crashed twice while starting.") };
+        let mut model = Model::default();
+        let problems = vec!["The sound devices can't be switched.".into(), left_out("other").text];
+        model.info = Some(RuntimeInfo { problems, left_out: vec![left_out("other"), left_out("lighthouse")], ..RuntimeInfo::default() });
+        let shown = |model: &Model| {
+            let message = said(RuntimeView::Running, model, None).unwrap();
+            (message.title, message.detail, message.again)
+        };
+        let expect = |title: &str, driver: &str| (title.to_owned(), left_out(driver).text, Some(driver.to_owned()));
+        assert_eq!(shown(&model), expect("Driver turned off", "other"));
+        // That of the headset that is plugged in matters most.
+        let lighthouse = DriverMatch::Installed { name: "lighthouse".into(), path: String::new() };
+        let missing = DriverMatch::Missing { name: "example".into(), get: "Install it.".into() };
+        model.live.hardware = Some(Ok(plugged_in(&[("A second one", missing), ("HTC Vive", lighthouse)])));
+        assert_eq!(shown(&model), expect("Headset driver off", "lighthouse"));
+        model.info = Some(RuntimeInfo::default());
+        assert_eq!(shown(&model).2, None);
+    }
+
     /// Headsets on USB whose displays aren't connected.
     fn plugged_in(headsets: &[(&str, DriverMatch)]) -> HardwareReport {
         let item = |(name, driver): &(&str, DriverMatch)| HardwareItem {
@@ -542,6 +656,7 @@ mod tests {
             panel: PanelState::Missing,
             display: None,
             driver: driver.clone(),
+            blocked: None,
         };
         HardwareReport { items: headsets.iter().map(item).collect(), generation: 1 }
     }

@@ -518,7 +518,8 @@ impl Driver {
         lock(&self.status).interfaces = interfaces;
     }
 
-    /// The driver asked for an interface OpenVRX doesn't have.
+    /// The driver asked for an interface OpenVRX doesn't have.  It is logged
+    /// at once: a driver that can't do without it crashes right after.
     pub fn refuse_interface(&self, name: &str) {
         let new = {
             let mut status = lock(&self.status);

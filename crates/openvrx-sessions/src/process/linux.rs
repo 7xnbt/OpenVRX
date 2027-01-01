@@ -180,7 +180,7 @@ pub(super) fn started(pid: u32) -> Option<u64> {
     RunningProcess::open(pid)?.started()
 }
 
-/// A program that gets textures and fences.  Nothing can be passed on yet.
+/// A program that gets textures and fences.
 pub struct ClientProcess {
     pid: u32,
 }
@@ -191,10 +191,10 @@ impl ClientProcess {
         Self { pid }
     }
 
-    /// Always refused so far.
-    pub fn pass(&self, _handle: u64) -> io::Result<RemoteHandle> {
-        let problem = format!("OpenVRX can't share textures and fences with programs (here process {}) on Linux yet", self.pid);
-        Err(io::Error::new(io::ErrorKind::Unsupported, problem))
+    /// Keep what the compositor calls `handle` for it.  It has half a minute to
+    /// fetch it ([`openvrx_ipc::descriptors::fetch`]).
+    pub fn pass(&self, handle: u64) -> io::Result<RemoteHandle> {
+        openvrx_ipc::descriptors::pass(self.pid, handle)
     }
 }
 

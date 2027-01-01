@@ -1,6 +1,7 @@
 //! The parts of the runtime, and how they get to know of each other's
 //! changes.
 
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
@@ -51,7 +52,7 @@ pub struct Daemon {
     draws: bool,
     dashboard: Mutex<Option<DashboardProcess>>,
     /// What the user should know, by topic.
-    problems: Mutex<Vec<(&'static str, String)>>,
+    problems: Mutex<Vec<(Cow<'static, str>, String)>>,
     stop: Notify,
     ending: AtomicBool,
 }
@@ -175,7 +176,7 @@ impl Daemon {
 
     /// Note what the user should know about `topic`, or that it's all right
     /// again.
-    pub fn set_problem(&self, topic: &'static str, problem: Option<String>) {
+    pub fn set_problem(&self, topic: impl Into<Cow<'static, str>>, problem: Option<String>) {
         if let Some(text) = self.note_problem(topic, problem) {
             self.runtime.events().publish(RuntimeEvent::Notification { level: NotificationLevel::Warning, text });
         }
@@ -183,24 +184,25 @@ impl Daemon {
 
     /// The same without a message that pops up.  Returns the problem if it is
     /// a new one.
-    pub fn note_problem(&self, topic: &'static str, problem: Option<String>) -> Option<String> {
+    pub fn note_problem(&self, topic: impl Into<Cow<'static, str>>, problem: Option<String>) -> Option<String> {
+        let topic = topic.into();
         let news = {
             let mut problems = lock(&self.problems);
             let old = problems.iter().position(|(t, _)| *t == topic).map(|at| problems.remove(at).1);
             if let Some(problem) = &problem {
-                problems.push((topic, problem.clone()));
+                problems.push((topic.clone(), problem.clone()));
             }
             problem.filter(|p| Some(p) != old.as_ref())
         };
         if let Some(text) = &news {
-            tracing::warn!(topic, "{text}");
+            tracing::warn!(%topic, "{text}");
         }
         news
     }
 
     /// Everything the user should know at the moment.
     pub fn problems(&self) -> Vec<String> {
-        let no_card = lock(&self.problems).iter().any(|(_, text)| text == compositor::NO_CARD);
+        let no_card = lock(&self.problems).iter().any(|(_, text)| text.starts_with(compositor::NO_CARD));
         if no_card && compositor::draws_on_a_card(&self.sessions) {
             self.set_problem("compositor", None);
         }

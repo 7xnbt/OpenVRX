@@ -137,6 +137,8 @@ pub enum Command {
         /// Its name, for what the user is told.
         name: String,
     },
+    /// Start a driver again that was left out after its last starts.
+    TryDriver(String),
     /// Ask the driver of a controller or tracker to turn it off.  It is off
     /// once it disconnects; see `openvrx_ipc::turn_off`.
     TurnOff {
@@ -197,6 +199,8 @@ pub enum Task {
     ShowDashboard(bool),
     ShowCamera(bool),
     Identify(String),
+    /// Start this driver again.
+    TryDriver(String),
     /// A device's driver was asked to turn it off.
     TurnOff {
         /// Its number.
@@ -229,6 +233,7 @@ impl std::fmt::Display for Task {
             Task::ShowCamera(true) => f.write_str("show the camera"),
             Task::ShowCamera(false) => f.write_str("hide the camera"),
             Task::Identify(name) => write!(f, "make the {name} vibrate"),
+            Task::TryDriver(name) => write!(f, "start the driver {name}"),
             Task::TurnOff { name, .. } => write!(f, "turn off the {name}"),
             Task::Other(what) => f.write_str(what),
         }
@@ -301,6 +306,14 @@ impl Backend {
             })
             .expect("spawn IPC worker");
         Backend { commands: cmd_tx, updates: up_rx }
+    }
+
+    /// Without a runtime: a test says what it tells.
+    #[cfg(test)]
+    pub fn scripted() -> (Backend, mpsc::Sender<Update>) {
+        let (commands, _) = tmpsc::unbounded_channel();
+        let (told, updates) = mpsc::channel();
+        (Backend { commands, updates }, told)
     }
 
     /// Queue a command.

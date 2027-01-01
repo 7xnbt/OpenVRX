@@ -168,6 +168,11 @@ pub struct DiagnosticsReport {
     pub tracking: Vec<DeviceDiagnostics>,
     /// Runtime errors observed recently.
     pub errors: Vec<String>,
+    /// What the PC has that matters for the picture, in lines for people: the
+    /// desktop, the graphics cards with their drivers, the displays.  Only on
+    /// Linux, where it decides whether a headset gets one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub system: Vec<String>,
 }
 
 /// Per-device diagnostics for the report.
@@ -192,6 +197,7 @@ pub fn build_report(
     frames: Option<FrameStats>,
     devices: Vec<DeviceDiagnostics>,
     errors: Vec<String>,
+    system: Vec<String>,
 ) -> DiagnosticsReport {
     DiagnosticsReport {
         schema_version: REPORT_SCHEMA_VERSION,
@@ -200,6 +206,7 @@ pub fn build_report(
         frames,
         tracking: devices,
         errors,
+        system,
     }
 }
 
@@ -286,11 +293,12 @@ mod tests {
                 },
             }],
             vec!["device lost once".into()],
+            vec!["Desktop: none".into()],
         );
         let json = serialize_report(&report).unwrap();
         assert!(json.contains("schema_version"));
         // No compositor, no frame statistics.
-        assert!(json.contains(r#""frames": null"#));
+        assert!(json.contains(r#""frames": null"#) && json.contains("Desktop: none"));
         let decoded: DiagnosticsReport = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded, report);
     }

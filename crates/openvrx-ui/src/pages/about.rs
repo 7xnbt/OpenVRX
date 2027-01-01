@@ -38,15 +38,14 @@ fn about_card(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
             let (r, _) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());
             ui.painter().rect_filled(r, metrics::corner(16), p.surface_hi);
             skin::paint_logo(ui.painter(), r.shrink(8.0), &LogoSkin::colored(&p.swatches, !p.is_light()), &LogoPose::LIT, ctx.now, 1.0);
-            ui.add_space(8.0);
-            ui.vertical(|ui| {
+                ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.label(RichText::new("OpenVRX").font(font::semibold(20.0)).color(p.text_strong));
                 ui.label(RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION"))).color(p.text_dim));
                 // Both are one program, so this only says something while a
                 // runtime of another version still runs.
                 if let Some(info) = ctx.model.info.as_ref().filter(|info| info.build_id != openvrx_core::logging::build_id()) {
-                    ui.label(RichText::new(format!("Runtime build {}", info.build_id)).color(p.text_dim));
+                    ui.label(RichText::new(format!("Running now: build {}", info.build_id)).color(p.text_dim));
                 }
                 ui.label(RichText::new("Open source under MIT or Apache-2.0").font(font::regular(12.5)).color(p.text_faint));
             });
@@ -66,8 +65,7 @@ const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 /// The way to the source code.
 fn source_card(ui: &mut Ui) {
     widgets::card(ui, |ui| {
-        widgets::card_header(ui, icons::GITHUB_LOGO, "Source code", Some("Releases, questions and problems"), |_| {});
-        ui.add_space(8.0);
+        widgets::card_header(ui, icons::GITHUB_LOGO, "Source code", None, |_| {});
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if widgets::icon_button(ui, icons::COPY, "Copy the address").clicked() {
@@ -86,22 +84,14 @@ fn art_card(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     let p = palette();
     let install = ctx.library.install();
     widgets::card(ui, |ui| {
-        widgets::card_header(ui, icons::IMAGE, "Device artwork", Some("Status icons and 3D models"), |_| {});
-        ui.add_space(8.0);
-        ui.label(
-            RichText::new(
-                "OpenVRX ships none of SteamVR's or any vendor's artwork. It reads the icons and render models from your \
-                own SteamVR and driver installs while it runs, and uses SteamVR's generic models where a device has none.",
-            )
-            .color(p.text_dim),
-        );
-        ui.add_space(6.0);
+        widgets::card_header(ui, icons::IMAGE, "Device artwork", None, |_| {});
+        widgets::note(ui, "Pictures of devices come from your own SteamVR and drivers. None are part of OpenVRX.");
         match &install.runtime {
             Some(path) => {
                 ui.label(RichText::new("SteamVR").font(font::semibold(13.5)).color(p.text));
                 ui.add(egui::Label::new(RichText::new(path.display().to_string()).font(font::mono(12.0)).color(p.text_dim)).truncate());
             }
-            None => widgets::callout(ui, icons::INFO, Tone::Info, "SteamVR isn't installed: devices are shown with the icons and models of the drivers that are, or without any."),
+            None => widgets::callout(ui, icons::INFO, Tone::Info, "SteamVR isn't installed, so some devices have no picture."),
         }
         if !install.drivers.is_empty() {
             ui.add_space(6.0);
@@ -135,10 +125,9 @@ fn folders_card(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     let p = palette();
     widgets::card(ui, |ui| {
         widgets::card_header(ui, icons::FOLDER, "Folders", None, |_| {});
-        ui.add_space(8.0);
         // (label, path shown, folder opened)
         let mut rows: Vec<(&str, PathBuf, PathBuf)> = [
-            ("Runtime data", openvrx_core::logging::runtime_dir()),
+            ("Data", openvrx_core::logging::runtime_dir()),
             ("Logs", openvrx_core::logging::log_dir()),
             ("Drivers", openvrx_core::logging::driver_dir()),
             ("Preferences", crate::prefs::Prefs::path().parent().map(|p| p.to_path_buf()).unwrap_or_default()),
@@ -149,7 +138,7 @@ fn folders_card(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
         if let Some(exe) = ctx.daemon_exe {
             // Open the folder holding the runtime, never the program itself.
             if let Some(dir) = exe.parent() {
-                rows.push(("Runtime program", exe.to_path_buf(), dir.to_path_buf()));
+                rows.push(("Program", exe.to_path_buf(), dir.to_path_buf()));
             }
         }
         for (label, shown, open) in rows {

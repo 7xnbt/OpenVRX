@@ -9,12 +9,14 @@ use std::collections::HashMap;
 use std::ffi::CString;
 use std::io;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
+use openvrx_core::crash_report::{self, Utc};
 use openvrx_core::device::DeviceId;
 use openvrx_core::events::RuntimeEvent;
 use openvrx_core::properties::{id as prop, PropertyValue};
@@ -41,6 +43,11 @@ const PAUSE: Duration = Duration::from_millis(1);
 const IDLE: Duration = Duration::from_secs(1);
 /// A driver that has run for this long counts as started.
 const PROVEN_AFTER: Duration = Duration::from_secs(5);
+/// The note about a driver's start is a file, and virus scanners or backups
+/// may keep one for a moment.  Time until it is tried again to remove it, and
+/// how long that may hold up the end.
+const FORGET_AGAIN: Duration = Duration::from_secs(1);
+const FORGET_AT_END: Duration = Duration::from_secs(1);
 /// How long the compositor may take to leave a driver's display.
 const LEAVE_DISPLAY: Duration = Duration::from_secs(2);
 /// How long drivers run on after they were told that everything ends, so
@@ -76,7 +83,8 @@ impl DriversThread {
         let (commands, receiver) = mpsc::channel();
         let worker = move || {
             let prepared = system::DriversThreadSetup::enter();
-            let waiting = Worker { shared, commands: receiver, running: Vec::new(), leftovers: HashMap::new(), timer: None }.run();
+            let (running, leftovers, to_forget) = (Vec::new(), HashMap::new(), HashMap::new());
+            let waiting = Worker { shared, commands: receiver, running, leftovers, to_forget, timer: None }.run();
             // Whoever waits may end the program at once, and nothing should
             // be going on here then.
             drop(prepared);
@@ -157,6 +165,9 @@ struct Worker {
     running: Vec<Running>,
     /// Drivers whose library couldn't be unloaded, and why.
     leftovers: HashMap<usize, String>,
+    /// Drivers that started or ended well, but whose note is still there, and
+    /// when to try again.  The next start would count it against them.
+    to_forget: HashMap<usize, Instant>,
     /// Keeps the system's clock ticking fast enough while a driver runs.
     timer: Option<system::FineTimer>,
 }
@@ -227,6 +238,7 @@ impl Worker {
         } else {
             vr_state::SEARCHING
         };
+        let mut proven = Vec::new();
         for running in &mut self.running {
             let driver = &shared.drivers[running.number];
             tell_state(driver, running, state);
@@ -239,9 +251,11 @@ impl Worker {
             }
             if running.on_trial.is_some_and(|start| start.elapsed() >= PROVEN_AFTER) {
                 running.on_trial = None;
-                forget_marker(&shared, driver);
+                proven.push(running.number);
             }
         }
+        proven.into_iter().for_each(|number| self.forget_marker(number));
+        self.forget_what_is_due();
         if let Some(running) = self.running.first() {
             shared.bridge.look_after(&shared, running.run.context.now());
         }
@@ -258,6 +272,14 @@ impl Worker {
         if let Some(problem) = self.still_loaded(driver) {
             tracing::warn!(driver = driver.name(), "the driver couldn't be started: {problem}");
             driver.set_needs_restart(&shared, problem.clone());
+            context.emit(RuntimeEvent::ProviderError { provider: driver.name().to_owned(), message: problem });
+        } else if select::needs_hardware(&driver.installed) && select::steamvr_runs() {
+            // SteamVR has come up while this waited for its turn.  The driver
+            // hasn't failed: it is left out, as `select::choose` would have
+            // done, until SteamVR has ended.
+            let problem = Reason::SteamVrRuns.to_string();
+            tracing::warn!(driver = driver.name(), "the driver couldn't be started: {problem}");
+            driver.set_state(&shared, DriverState::Stopped, not_running_because(&Reason::SteamVrRuns));
             context.emit(RuntimeEvent::ProviderError { provider: driver.name().to_owned(), message: problem });
         } else if let Err(problem) = self.try_to_start(&shared, driver, context) {
             tracing::warn!(driver = driver.name(), "the driver couldn't be started: {problem}");
@@ -288,15 +310,14 @@ impl Worker {
         if !file.is_file() {
             return Err(Reason::LibraryMissing(file).to_string());
         }
-        // SteamVR may have come up while this waited for its turn.
-        if select::needs_hardware(&driver.installed) && select::steamvr_runs() {
-            return Err(Reason::SteamVrRuns.to_string());
-        }
         self.timer.get_or_insert_with(system::FineTimer::start);
+        // The new note takes the place of one that couldn't be removed.
+        self.to_forget.remove(&driver.number);
         leave_marker(shared, driver, Stage::Start);
+        tell_which(shared, driver, &file);
         let started = self.load_and_init(shared, driver, context);
         if started.is_err() {
-            forget_marker(shared, driver);
+            self.forget_marker(driver.number);
         }
         started
     }
@@ -310,10 +331,12 @@ impl Worker {
         driver.set_run(Some(Arc::clone(&run)));
         let file = driver.installed.library();
         let library = shared.inside(driver, "the start of its library", || DriverLibrary::load(&file)).inspect_err(|_| driver.set_run(None))?;
+        crash_report::watch_again();
         driver.set_interfaces(library.interfaces());
         // SAFETY: the library is loaded, so its provider is alive, and the
         // context stays forever.
         let error = shared.inside(driver, "Init", || unsafe { call!(library.provider, init, objects.context()) });
+        crash_report::watch_again();
         if error != 0 {
             run.end(shared);
             forget_run(shared, driver, &run);
@@ -375,9 +398,36 @@ impl Worker {
         } else {
             self.keep(driver, "its display is still busy with a picture".into())
         };
-        forget_marker(&shared, driver);
+        self.forget_marker(driver.number);
         tracing::info!(driver = driver.name(), "a driver was stopped");
         driver.set_state(&shared, DriverState::Stopped, text);
+    }
+
+    /// Nothing went wrong with this driver, so the next start isn't to know of
+    /// this one.
+    fn forget_marker(&mut self, number: usize) {
+        let driver = self.shared.drivers[number].name();
+        match self.shared.markers.clear(driver) {
+            Ok(()) => {
+                if self.to_forget.remove(&number).is_some() {
+                    tracing::info!(driver, "the note about the driver's start is removed by now");
+                }
+            }
+            Err(error) => {
+                if self.to_forget.insert(number, Instant::now() + FORGET_AGAIN).is_none() {
+                    tracing::warn!(driver, %error, "the note about the driver's start can't be removed yet; it is tried again");
+                }
+            }
+        }
+    }
+
+    fn forget_what_is_due(&mut self) {
+        if self.to_forget.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let due: Vec<usize> = self.to_forget.iter().filter(|(_, at)| **at <= now).map(|(number, _)| *number).collect();
+        due.into_iter().for_each(|number| self.forget_marker(number));
     }
 
     /// Unload a library, or remember that it stays.  Returns what is to be
@@ -432,9 +482,25 @@ impl Worker {
             self.clean_up(running);
         }
         self.timer = None;
+        let start = Instant::now();
+        while !self.to_forget.is_empty() && start.elapsed() < FORGET_AT_END {
+            thread::sleep(Duration::from_millis(50));
+            let left: Vec<usize> = self.to_forget.keys().copied().collect();
+            left.into_iter().for_each(|number| self.forget_marker(number));
+        }
+        for number in self.to_forget.keys() {
+            let driver = shared.drivers[*number].name();
+            tracing::error!(driver, "the next start will count this one against the driver, though nothing went wrong");
+        }
         // It's logged where it happens.
         let _ = shared.settings.save();
     }
+}
+
+/// What is told about a driver that was left out for this reason, the same as
+/// [`Driver::explain`] says.
+pub(crate) fn not_running_because(reason: &Reason) -> String {
+    format!("{NOT_RUNNING}: {reason}")
 }
 
 /// Run something that must not end the thread.  Only mistakes of OpenVRX
@@ -481,17 +547,26 @@ fn first_properties(shared: &Shared, driver: &Driver) {
     }
 }
 
-/// Write down what is about to happen to a driver, in case OpenVRX doesn't
-/// live to tell.
-fn leave_marker(shared: &Shared, driver: &Driver, stage: Stage) {
-    if let Err(error) = shared.markers.set(driver.name(), stage) {
-        tracing::error!(driver = driver.name(), %error, "if this driver crashes now, OpenVRX won't know at its next start");
+/// Log which driver is about to start.  If the log ends there, this says
+/// whether it is the one that others have.  The numbers of SteamVR and of the
+/// file are what tells them apart: Valve gives all of them the same version.
+fn tell_which(shared: &Shared, driver: &Driver, file: &Path) {
+    let steamvr = shared.places.steamvr.as_ref().and_then(|folder| std::fs::read_to_string(folder.join("bin/version.txt")).ok());
+    let steamvr = steamvr.as_deref().map_or("unknown", str::trim);
+    match std::fs::metadata(file) {
+        Ok(about) => {
+            let changed = about.modified().map_or_else(|_| "unknown".to_owned(), |at| Utc(at).to_string());
+            tracing::info!(driver = driver.name(), steamvr, size = about.len(), %changed, "a driver is about to start");
+        }
+        Err(error) => tracing::warn!(driver = driver.name(), steamvr, %error, "a driver is about to start, and nothing is known about its file"),
     }
 }
 
-fn forget_marker(shared: &Shared, driver: &Driver) {
-    if let Err(error) = shared.markers.clear(driver.name()) {
-        tracing::error!(driver = driver.name(), %error, "the next start will blame this driver for a crash that didn't happen");
+/// Write down what is about to happen to a driver, in case OpenVRX doesn't
+/// live to tell.
+fn leave_marker(shared: &Shared, driver: &Driver, stage: Stage) {
+    if let Err(error) = shared.markers.set(driver.name(), &driver.installed.library(), stage) {
+        tracing::error!(driver = driver.name(), %error, "if this driver crashes now, OpenVRX won't know at its next start");
     }
 }
 

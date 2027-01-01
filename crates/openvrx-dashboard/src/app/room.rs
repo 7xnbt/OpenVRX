@@ -307,9 +307,8 @@ impl App {
     /// Look at the headset while it is laid on the floor.
     fn follow_headset_floor(&mut self) {
         let now = self.seconds();
-        let sees = self.link.device_pose(0).has(DEVICE_POSE_VALID);
         let Some(search) = &mut self.headset_floor else { return };
-        let step = search.follow(self.view.head.filter(|_| sees).map(|head| head.translation()), now);
+        let step = search.follow(self.link.device_pose(0).measured().map(|at| (at.translation(), at.rotation())), now);
         let floor = match step {
             HeadsetFloorStep::LayDown(left) => Floor::LayDown(left),
             HeadsetFloorStep::Waiting => Floor::Lies,

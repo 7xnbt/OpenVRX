@@ -5,26 +5,24 @@
 //! and is made anew together.
 
 pub mod laser;
+#[cfg_attr(windows, path = "stage/windows.rs")]
+#[cfg_attr(target_os = "linux", path = "stage/linux.rs")]
+mod system;
 
-use std::ffi::c_void;
 use std::sync::Arc;
 use std::time::Duration;
 
 use openvrx_brand::look::Appearance;
-use openvrx_client::graphics::d3d11::Direct3D11;
-use openvrx_client::graphics::{GraphicsDevice, OpenSwapchain};
 use openvrx_client::space::{Space, TrackingSpace};
 use openvrx_client::{ClientError, Overlay, RuntimeLink, Session};
 use openvrx_ipc::formats::RGBA8_SRGB;
 use openvrx_ipc::session::{AppApi, AppKind, OverlayAnchor, OverlayPurpose, OverlayState, SwapchainRequest};
 use openvrx_ipc::shared::RoomOrigins;
-use windows::core::Interface;
-use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
 
 use crate::easel::{Easel, Panel};
 use crate::geometry::Surface;
 use crate::gpu::{Adapter, Canvas, Gpu, GpuError, Target};
+use system::{Chain, Device};
 
 /// What is drawn over what; higher numbers are in front.
 pub mod order {
@@ -81,7 +79,7 @@ pub struct Tools {
     /// The session.
     pub session: Arc<Session>,
     /// The graphics device as the runtime knows it.
-    device: Direct3D11,
+    device: Device,
     /// The same device for drawing.
     pub gpu: Gpu,
 }
@@ -89,7 +87,7 @@ pub struct Tools {
 /// An overlay of the dashboard, with its pictures.
 pub struct Sheet {
     overlay: Overlay,
-    images: OpenSwapchain,
+    images: Chain,
     targets: Vec<Target>,
     size: [u32; 2],
     /// Its appearance as the runtime knows it.
@@ -117,20 +115,7 @@ impl Sheet {
     fn with_levels(tools: &Tools, name: &str, size: [u32; 2], images: u32, levels: u32) -> Result<Self, Trouble> {
         let overlay = tools.session.create_overlay(&format!("openvrx.dashboard.{name}"), "OpenVRX dashboard", OverlayPurpose::Dashboard)?;
         let request = SwapchainRequest { mip_count: levels, images, ..SwapchainRequest::new(size[0], size[1], 1, RGBA8_SRGB) };
-        let images = tools.session.open_swapchain(&tools.device, request)?;
-        let targets = images
-            .images
-            .native()
-            .iter()
-            .map(|raw| {
-                let pointer = *raw as *mut c_void;
-                // SAFETY: the numbers are pointers to the textures, which
-                // live as long as `images`.
-                let texture = unsafe { ID3D11Texture2D::from_raw_borrowed(&pointer) };
-                let texture = texture.ok_or_else(|| ClientError::Graphics("a texture of the runtime is missing".into()))?;
-                Ok(Target::new(&tools.gpu, texture, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB)?)
-            })
-            .collect::<Result<Vec<_>, Trouble>>()?;
+        let (images, targets) = system::open(tools, request)?;
         Ok(Self { overlay, images, targets, size, state: None, filled: false, waiting: false })
     }
 
@@ -151,15 +136,7 @@ impl Sheet {
     /// Show a picture that was made for each size this has.
     fn fill(&mut self, tools: &Tools, sizes: &laser::Sizes) -> Result<(), Trouble> {
         self.hand_over(tools, |target| {
-            for (index, (level, bytes)) in target.levels().iter().zip(sizes).enumerate() {
-                debug_assert_eq!(bytes.len() as u32, level.width * level.height * 4);
-                // SAFETY: plain COM calls; there are four bytes for each pixel
-                // of the level.
-                unsafe {
-                    let texture = level.view.GetResource().map_err(|source| GpuError { what: "find a texture", source })?;
-                    tools.gpu.context.UpdateSubresource(&texture, index as u32, None, bytes.as_ptr().cast(), level.width * 4, 0);
-                }
-            }
+            tools.gpu.fill(target, sizes)?;
             Ok(())
         })
     }
@@ -292,8 +269,7 @@ impl Stage {
         let adapter = adapter.ok_or_else(|| ClientError::Graphics("there is no headset with a compositor yet".into()))?;
         let session = link.open_session(AppApi::Native, AppKind::Overlay, None)?;
         let gpu = Gpu::new(Adapter::Luid(adapter))?;
-        let device = Direct3D11::new(&gpu.device)?;
-        device.import_fence(session.take_fence()?)?;
+        let device = system::device(&gpu, session.take_fence()?)?;
         let tools = Tools { session, device, gpu };
         let easel = Easel::new(&tools.gpu, appearance)?;
         let panels = Panel::ALL

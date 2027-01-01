@@ -2,8 +2,6 @@
 //! and fences.  Only time is made up, as in [`super::replay`].
 
 use openvrx_ipc::shared::{FrameTicket, SessionState};
-use windows::core::Interface;
-use windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext4;
 
 use super::*;
 use crate::gpu::{AdapterChoice, Gpu};
@@ -43,7 +41,6 @@ fn draw(frames: &[Needs], limit: f32, shown: bool) -> Went {
     let fence = gpu.create_shared_fence().expect("a fence");
     let mut session = Session::new(setup(7, AppKind::Scene), fence);
     session.ledger.limits.frame_rate_cap = limit;
-    let context: ID3D11DeviceContext4 = gpu.context.cast().expect("a context with fences");
     let block = Arc::clone(&session.ledger.setup.block);
     block.state.store(SessionState::Focused as u32, Ordering::Release);
     let scene = shown.then_some(session.id());
@@ -63,11 +60,7 @@ fn draw(frames: &[Needs], limit: f32, shown: bool) -> Went {
         assert!(now_ns < began_ns + 600_000 * MS, "it gets on");
         while card.get(signalled as usize).is_some_and(|done_ns| *done_ns <= now_ns) {
             signalled += 1;
-            // SAFETY: plain COM calls; nobody else uses the device.
-            unsafe {
-                context.Signal(&session.ledger.fence.fence, signalled).expect("signalling works");
-                context.Flush();
-            }
+            gpu.reach(&session.ledger.fence, signalled);
             while session.ledger.fence.state(signalled) != FenceState::Reached {
                 std::thread::yield_now();
             }

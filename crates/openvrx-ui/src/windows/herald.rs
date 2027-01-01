@@ -92,9 +92,15 @@ pub struct Cover {
 impl Cover {
     /// Whether nothing of the window can be seen.
     pub fn hides(&mut self, window: WindowKind, now: f64) -> bool {
+        self.hides_titled(window.title(), now, WAITING_S * 0.8)
+    }
+
+    /// The same for the window with this title.  What was seen counts for
+    /// `lasts` seconds.
+    pub fn hides_titled(&mut self, title: &str, now: f64, lasts: f64) -> bool {
         match self.looked {
-            Some((at, hidden)) if (0.0..WAITING_S * 0.8).contains(&(now - at)) => hidden,
-            _ => self.looked.insert((now, platform::own_window_is_covered(window.title()))).1,
+            Some((at, hidden)) if (0.0..lasts).contains(&(now - at)) => hidden,
+            _ => self.looked.insert((now, platform::own_window_is_covered(title))).1,
         }
     }
 

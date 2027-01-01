@@ -14,6 +14,7 @@ const COMMANDS: &[Command] = &[
     ("devices", "", "every device with its state"),
     ("identify", "<id>", "make a device vibrate, to see which one it is"),
     ("turn-off", "<id>", "ask the driver of a controller or tracker to turn it off"),
+    ("try-driver", "<name>", "start a driver again that was left out because its last starts went wrong"),
     ("hardware", "", "VR hardware plugged into the PC"),
     ("picture", "", "where the picture goes, and how long frames take"),
     ("sessions", "", "programs that are running in VR"),

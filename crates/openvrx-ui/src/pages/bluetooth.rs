@@ -1,10 +1,9 @@
-//! Bluetooth: what OpenVRX does with this PC's Bluetooth, which is waking
-//! base stations and putting them to rest (`power.base_stations`), and the
-//! base stations it heard.
+//! Base stations: waking them over this PC's Bluetooth and putting them to
+//! rest (`power.base_stations`), and those that were found.
 
-use egui::{RichText, Ui};
+use egui::Ui;
 use openvrx_brand::icons;
-use openvrx_brand::theme::{palette, Tone};
+use openvrx_brand::theme::Tone;
 use openvrx_brand::widgets::{self, Btn};
 use openvrx_config::BaseStationPower as Mode;
 
@@ -16,7 +15,7 @@ use crate::windows::WindowKind;
 /// are put to rest when the user turns that on.
 pub(super) fn managed(ui: &mut Ui, power: &mut Mode, rest: Mode) {
     let mut managed = *power != Mode::Manual;
-    let help = "On while a headset tracked by them is in use, at rest when OpenVRX ends";
+    let help = "On while a headset needs them";
     widgets::setting_row(ui, "Turn base stations on and off", help, |ui| widgets::toggle(ui, &mut managed));
     match (managed, *power) {
         (true, Mode::Manual) => *power = rest,
@@ -26,7 +25,6 @@ pub(super) fn managed(ui: &mut Ui, power: &mut Mode, rest: Mode) {
 }
 
 pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
-    let p = palette();
     let (backend, now, connected) = (ctx.backend, ctx.now, ctx.model.connected());
     ctx.state.tools.stations.poll(backend, connected, now);
     if connected {
@@ -34,55 +32,40 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     }
 
     widgets::card(ui, |ui| {
-        widgets::card_header(ui, icons::BLUETOOTH, "This PC's Bluetooth", Some("Base stations are reached over it; they need no pairing"), |_| {});
-        ui.add_space(4.0);
-        let (text, tone) = match ctx.state.tools.stations.bluetooth() {
-            _ if !connected => ("Shown while the runtime runs".to_owned(), Tone::Neutral),
-            None => ("Asking the runtime…".to_owned(), Tone::Neutral),
-            Some(None) => ("Ready".to_owned(), Tone::Ok),
-            Some(Some(problem)) => (capital(problem), Tone::Warn),
-        };
-        widgets::setting_row(ui, "State", if cfg!(windows) { "Windows' Bluetooth, as the runtime finds it" } else { "The PC's Bluetooth, as the runtime finds it" }, |ui| widgets::pill(ui, &text, tone));
-    });
-    ui.add_space(10.0);
-
-    if let Some(mut config) = ctx.config() {
-        let before = config.power.base_stations;
-        widgets::card(ui, |ui| {
-            widgets::card_header(ui, icons::LIGHTHOUSE, "Base station power management", None, |_| {});
-            ui.add_space(4.0);
-            managed(ui, &mut config.power.base_stations, ctx.state.base_stations_rest);
-            if config.power.base_stations != Mode::Manual {
-                let help = "Standby keeps them ready to start at once; base stations 1.0 have none and sleep";
-                widgets::setting_row(ui, "When OpenVRX ends", help, |ui| {
-                    widgets::chips(ui, "bluetooth-rest", &mut config.power.base_stations, &[(Mode::Sleep, "Sleep"), (Mode::Standby, "Standby")]);
-                });
-            }
-        });
-        if config.power.base_stations != before {
-            ctx.set_config(config);
-        }
-        ui.add_space(10.0);
-    }
-
-    widgets::card(ui, |ui| {
         let stations = &mut ctx.state.tools.stations;
-        widgets::card_header(ui, icons::LIGHTHOUSE, "Base stations", Some("Those the headset sees and those heard over Bluetooth"), |ui| {
+        widgets::card_header(ui, icons::LIGHTHOUSE, "Base stations", None, |ui| {
             if connected {
                 stations.header(ui, backend, now);
             }
         });
-        ui.add_space(4.0);
         if !connected {
-            ui.label(RichText::new("Shown while the runtime runs.").color(p.text_dim));
+            widgets::note(ui, "Shown while VR runs");
             return;
         }
+        if let Some(Some(problem)) = stations.bluetooth() {
+            widgets::callout(ui, icons::BLUETOOTH_X, Tone::Warn, &format!("This PC's Bluetooth can't be used: {}", capital(problem)));
+        }
         stations.list(ui, backend, now, false);
-        ui.add_space(4.0);
         if ui.add(Btn::secondary("Base station settings").icon(icons::SLIDERS)).clicked() {
             ctx.actions.push(AppAction::Open(WindowKind::BaseStations));
         }
     });
+
+    let Some(mut config) = ctx.config() else { return };
+    let before = config.power.base_stations;
+    widgets::card(ui, |ui| {
+        widgets::card_header(ui, icons::POWER, "Power", None, |_| {});
+        managed(ui, &mut config.power.base_stations, ctx.state.base_stations_rest);
+        if config.power.base_stations != Mode::Manual {
+            let hint = "Base stations 1.0 have no standby, so they sleep";
+            widgets::setting_row_hint(ui, "When not in use", "Sleep saves more, standby is faster", hint, |ui| {
+                widgets::segmented(ui, "bluetooth-rest", &mut config.power.base_stations, &[(Mode::Sleep, "Sleep"), (Mode::Standby, "Standby")]);
+            });
+        }
+    });
+    if config.power.base_stations != before {
+        ctx.set_config(config);
+    }
 }
 
 /// A sentence starts with a capital.

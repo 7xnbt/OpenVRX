@@ -46,6 +46,37 @@ impl Edid {
     }
 }
 
+/// What identifies one display among those of its kind.
+#[cfg(not(windows))]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Unit {
+    /// The serial number as a number. 0 when there is none.
+    pub serial: u32,
+    /// The serial number that is written out.
+    pub serial_text: Option<String>,
+    /// The name of the model.
+    pub model: Option<String>,
+}
+
+/// Read them from identification data that [`Edid::parse`] takes.
+#[cfg(not(windows))]
+pub(crate) fn unit(data: &[u8]) -> Unit {
+    const SERIAL: u8 = 0xff;
+    const MODEL: u8 = 0xfc;
+    let Some(base) = data.get(..BLOCK) else { return Unit::default() };
+    // Four places of 18 bytes for timings or texts. A text begins with three
+    // zeros and its kind, and ends with a new line if it's short.
+    let written = |kind: u8| {
+        let text = base[54..126].chunks_exact(18).find(|place| place[..3] == [0; 3] && place[3] == kind)?;
+        crate::ids::readable(&String::from_utf8_lossy(text[5..].split(|&byte| byte == b'\n').next()?))
+    };
+    Unit {
+        serial: u32::from_le_bytes([base[12], base[13], base[14], base[15]]),
+        serial_text: written(SERIAL),
+        model: written(MODEL),
+    }
+}
+
 #[derive(Clone, Copy)]
 struct MicrosoftBlock {
     container: u128,
@@ -86,6 +117,7 @@ fn microsoft_block(extension: &[u8]) -> Option<MicrosoftBlock> {
 }
 
 /// Manufacturer and product from the name Windows gives a display, `DEL7FCE`.
+#[cfg(any(windows, test))]
 pub(crate) fn from_windows_name(name: &str) -> Option<EdidId> {
     let (letters, digits) = name.split_at_checked(3)?;
     let letters: [u8; 3] = letters.to_ascii_uppercase().as_bytes().try_into().ok()?;
@@ -176,6 +208,20 @@ pub(crate) mod tests {
                 Edid::parse(&bad);
             }
         }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_unit_is_read_too() {
+        let mut data = sample(b"HVR", 0xaa01, None);
+        assert_eq!(unit(&data), Unit::default());
+        data[12..16].copy_from_slice(&7u32.to_le_bytes());
+        data[54..56].copy_from_slice(&[0x01, 0xff]); // a timing
+        data[72..90].copy_from_slice(b"\0\0\0\xfc\0HTC-VIVE\n    ");
+        data[90..108].copy_from_slice(b"\0\0\0\xff\0UNIT-00000001");
+        let wanted = Unit { serial: 7, serial_text: Some("UNIT-00000001".into()), model: Some("HTC-VIVE".into()) };
+        assert_eq!(unit(&data), wanted);
+        assert_eq!(unit(&data[..100]), Unit::default());
     }
 
     #[test]

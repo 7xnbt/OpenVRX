@@ -21,7 +21,7 @@ use crate::AudioError;
 
 /// What `GetDefaultAudioEndpoint` answers when there is no default device:
 /// `HRESULT_FROM_WIN32(ERROR_NOT_FOUND)`.
-const E_NOTFOUND: HRESULT = HRESULT(0x8007_0490_u32 as i32);
+pub(crate) const E_NOTFOUND: HRESULT = HRESULT(0x8007_0490_u32 as i32);
 
 /// `PolicyConfigClient`, the class behind `IPolicyConfig`.
 const POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
@@ -67,14 +67,14 @@ fn failed(what: &str, error: windows::core::Error) -> AudioError {
 }
 
 /// COM set up on this thread; taken down again when dropped.
-struct Com {
+pub(crate) struct Com {
     initialized: bool,
     /// COM belongs to the thread.
     _not_send: std::marker::PhantomData<*const ()>,
 }
 
 impl Com {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         // SAFETY: plain COM call; `Drop` is its counterpart.
         let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
         Self { initialized, _not_send: std::marker::PhantomData }

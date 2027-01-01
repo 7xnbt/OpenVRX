@@ -95,10 +95,12 @@ pub fn obey(host: &Host, device: &Device, command: &str, rest: &str) -> String {
     let number = |place: usize| rest.split(' ').nth(place).and_then(|word| word.parse::<f32>().ok()).unwrap_or_default();
     match command {
         "calls" => return std::mem::take(&mut *lock(&CALLS)).join("\n"),
-        // Each eye is turned outwards by a quarter, to see the difference.
+        // Each eye is turned outwards by a quarter, to see the difference,
+        // and this many metres farther from the middle than 3 cm.
         "eyes" => {
+            let farther = rest.parse::<f32>().unwrap_or_default();
             let eye = |x: f32, turn: f32| [[0.0, 0.0, turn, x], [0.0, 1.0, 0.0, 0.01], [-turn, 0.0, 0.0, 0.02]];
-            host.set_eye_to_head(index, &eye(-0.03, 1.0), &eye(0.03, -1.0));
+            host.set_eye_to_head(index, &eye(-0.03 - farther, 1.0), &eye(0.03 + farther, -1.0));
         }
         // Left and top, right and bottom.
         "projection" => host.set_projection_raw(index, &[-1.5, -1.0, 0.5, 1.25], &[-0.5, -1.0, 1.5, 1.25]),

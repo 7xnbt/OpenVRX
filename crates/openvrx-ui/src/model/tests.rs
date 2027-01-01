@@ -106,6 +106,16 @@ fn only_what_the_user_has_to_know_is_a_warning() {
 }
 
 #[test]
+fn a_slider_that_moves_fills_no_log() {
+    let mut model = Model::default();
+    for event in [RuntimeEvent::SettingsChanged, RuntimeEvent::SettingsChanged, RuntimeEvent::RoomChanged, RuntimeEvent::SettingsChanged] {
+        model.apply(Update::Event(event));
+    }
+    let kinds: Vec<_> = model.events.iter().map(|logged| matches!(logged.event, RuntimeEvent::SettingsChanged)).collect();
+    assert_eq!(kinds, [true, false, true]);
+}
+
+#[test]
 fn a_program_that_connects_is_called_by_its_name() {
     let mut model = Model::default();
     let event = RuntimeEvent::ApplicationLaunched { app_key: "test.game".into(), pid: None };

@@ -85,17 +85,11 @@ impl<'a> Caller<'a> {
         }
     }
 
-    /// Three images of this size.  `None` on Linux, where the runtime has to say
-    /// that it has no textures yet: what is about pictures is only tested on
-    /// Windows.
+    /// Three images of this size.
     #[track_caller]
-    fn textures(&self, width: u32, height: u32, slices: u32) -> Option<SwapchainGrant> {
+    fn textures(&self, width: u32, height: u32, slices: u32) -> SwapchainGrant {
         match self.ask(AppRequest::CreateSwapchain(SwapchainRequest::new(width, height, slices, 28))) {
-            AppResponse::Swapchain(chain) if cfg!(windows) => Some(chain),
-            AppResponse::Failed { code: AppErrorCode::NotImplemented, message } if cfg!(target_os = "linux") => {
-                assert!(message.contains("on Linux yet"), "{message}");
-                None
-            }
+            AppResponse::Swapchain(chain) => chain,
             other => panic!("{other:?}"),
         }
     }
@@ -300,11 +294,9 @@ fn the_dashboard_knows_what_can_be_pointed_at() {
 
     // A picture gives it a height.
     let chain = tool.textures(64, 32, 1);
-    if let Some(chain) = &chain {
-        let picture = AppRequest::SetOverlayImage { overlay: panel, swapchain: chain.swapchain, image: 0, slice: 0, fence_value: 0, update: 1 };
-        tool.tell(picture);
-        assert_eq!(targets(&dashboard)[0].height_m(), Some(0.25));
-    }
+    let picture = AppRequest::SetOverlayImage { overlay: panel, swapchain: chain.swapchain, image: 0, slice: 0, fence_value: 0, update: 1 };
+    tool.tell(picture);
+    assert_eq!(targets(&dashboard)[0].height_m(), Some(0.25));
 
     // The same again is no change.
     dashboard.events(events::POINTER_TARGETS_CHANGED);
@@ -326,8 +318,7 @@ fn the_dashboard_knows_what_can_be_pointed_at() {
     let found = test.manager.handle(&stranger, AppRequest::FindOverlay { key: "tool.panel".into() });
     assert_eq!(found, AppResponse::Overlay { overlay: panel });
     let AppResponse::OverlayDetail(detail) = test.manager.handle(&stranger, AppRequest::GetOverlay { overlay: panel }) else { panic!() };
-    let size = if chain.is_some() { [64, 32] } else { [0, 0] };
-    assert_eq!((detail.name.as_str(), detail.image_size, detail.session), ("tool.panel, named", size, tool.session));
+    assert_eq!((detail.name.as_str(), detail.image_size, detail.session), ("tool.panel, named", [64, 32], tool.session));
     let missing = test.manager.handle(&stranger, AppRequest::FindOverlay { key: "nobody".into() });
     assert!(matches!(missing, AppResponse::Failed { code: AppErrorCode::NotFound, .. }));
     tool.tell(AppRequest::DestroyOverlay { overlay: panel });
@@ -350,7 +341,7 @@ fn a_page_says_what_belongs_around_it() {
     let too_long = AppRequest::RenameOverlay { overlay: page, name: "x".repeat(128) };
     assert_eq!(tool.refused(too_long), AppErrorCode::Invalid);
 
-    let Some(chain) = tool.textures(64, 48, 1) else { return };
+    let chain = tool.textures(64, 48, 1);
     let picture = |update| AppRequest::SetOverlayImage { overlay: page, swapchain: chain.swapchain, image: 0, slice: 0, fence_value: 0, update };
     tool.tell(picture(1));
     tool.tell(picture(2));
@@ -423,13 +414,7 @@ fn programs_can_change_what_is_around_their_world() {
     assert_eq!(test.compositor.effects(tool.session).unwrap().fade, ([0.0, 0.0, 0.0, 0.3], 0.0));
 
     let viewer = ClientIdentity { connection: 55, kind: ClientKind::Application, app_key: "viewer".into(), pid: Some(std::process::id()) };
-    let Some(chain) = game.textures(32, 32, 6) else {
-        // Nor is there a finished picture to look at.
-        let mirror = test.manager.handle(&viewer, AppRequest::OpenMirror { eye: 1 });
-        assert!(matches!(mirror, AppResponse::Failed { code: AppErrorCode::NotImplemented, .. }), "{mirror:?}");
-        assert_eq!(test.compositor.has_mirrors(), [false, false]);
-        return;
-    };
+    let chain = game.textures(32, 32, 6);
     let images = |n| (0..n).map(|slice| SkyImage { swapchain: chain.swapchain, image: 0, slice }).collect::<Vec<_>>();
     let sky = Sky { layout: SkyLayout::Cube, images: images(6), fence_value: 0 };
     game.tell(AppRequest::SetSky { sky: Some(sky.clone()) });

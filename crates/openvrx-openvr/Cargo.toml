@@ -45,6 +45,9 @@ windows = { workspace = true, features = [
     "Win32_System_Threading",
 ] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+openvrx-vulkan.workspace = true
+
 [dev-dependencies]
 libloading = "0.8"
 openvrx-compositor = { workspace = true, features = ["testing"] }

@@ -3,7 +3,9 @@
 //! Only those that more than one interface uses are here; the others are
 //! next to the methods that use them.  Names of fields follow what they mean
 //! rather than the headers; the layouts are checked against what the headers
-//! give with Visual C++ (64 bit).
+//! give with Visual C++ (64 bit), and on Linux against what they give there:
+//! a few structures are packed more tightly, and have been since the first
+//! Linux version.
 
 mod event;
 pub mod input;
@@ -64,6 +66,7 @@ pub mod role {
 pub struct Vector2(pub [f32; 2]);
 
 // SAFETY: a structure of eight bytes is passed in one integer register.
+#[cfg(windows)]
 unsafe impl Argument for Vector2 {
     type Raw = u64;
     unsafe fn from_raw(raw: u64) -> Self {
@@ -114,6 +117,7 @@ pub struct Rect2(pub [Vector2; 2]);
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Quad(pub [Vector3; 4]);
 
+#[cfg(windows)]
 macro_rules! passed_by_address {
     ($($type:ty),*) => {$(
         // SAFETY: the calling convention passes structures of more than
@@ -130,7 +134,26 @@ macro_rules! passed_by_address {
         }
     )*};
 }
+#[cfg(windows)]
 passed_by_address!(Color, Rect2);
+
+/// On Linux a structure of up to 16 bytes is passed in registers chosen by the
+/// types of its fields.  The compiler does that for `repr(C)` structures.
+#[cfg(not(windows))]
+macro_rules! passed_in_registers {
+    ($($type:ty),*) => {$(
+        const _: () = assert!(size_of::<$type>() <= 16);
+        // SAFETY: it is the structure of the header.
+        unsafe impl Argument for $type {
+            type Raw = Self;
+            unsafe fn from_raw(raw: Self) -> Self {
+                raw
+            }
+        }
+    )*};
+}
+#[cfg(not(windows))]
+passed_in_registers!(Vector2, Color, Rect2);
 
 /// The upper three rows of a matrix (`HmdMatrix34_t`).
 #[repr(C)]
@@ -248,6 +271,7 @@ mod tests {
         assert_eq!(Matrix34::IDENTITY.placement(), Some(Placement::default()));
     }
 
+    #[cfg(windows)]
     #[test]
     fn two_floats_come_in_one_register() {
         let raw = u64::from(0.25f32.to_bits()) | u64::from((-2.0f32).to_bits()) << 32;

@@ -22,18 +22,16 @@ pub struct State {
 
 pub fn card(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     widgets::card(ui, |ui| {
-        widgets::card_header(ui, icons::SLIDERS, "Import settings", Some("Those that OpenVRX has too; SteamVR's own file is only read"), |_| {});
-        ui.add_space(6.0);
+        widgets::card_header(ui, icons::SLIDERS, "Import settings", None, |_| {});
         let has_file = ctx.state.steamvr.files().steamvr.is_some_and(|places| places.settings_file().is_file());
         if !has_file {
             super::note(ui, if ctx.state.steamvr.files().steamvr.is_some() { "SteamVR has no settings file on this PC." } else { NO_STEAM });
         }
-        let button = |ui: &mut Ui| ui.add_enabled(has_file, Btn::secondary("Import").icon(icons::DOWNLOAD_SIMPLE).small()).clicked();
+        let button = |ui: &mut Ui| ui.add_enabled(has_file, Btn::secondary("Import").icon(icons::DOWNLOAD_SIMPLE)).clicked();
         if widgets::setting_row(ui, "For everything", "Render resolution and motion smoothing", button) {
             import(ctx, |text, _, config| everything(text, config));
         }
-        let text = "Resolution, world scale, field of view, frame rate limit and motion smoothing of each game";
-        if widgets::setting_row(ui, "For single applications", text, button) {
+        if widgets::setting_row(ui, "For single apps", "What you set for each game", button) {
             import(ctx, single_applications);
         }
         match &ctx.state.steamvr.settings.done {
@@ -92,9 +90,9 @@ fn single_applications(text: &str, hz: f32, config: &mut RuntimeConfig) -> Resul
     let import = applications::read(text, hz, config)?;
     applications::apply(&import, config);
     let line = match import.profiles.len() {
-        0 => "SteamVR has no settings for single applications that OpenVRX could use.".to_owned(),
-        1 => "Took over the settings of one application.".to_owned(),
-        n => format!("Took over the settings of {n} applications."),
+        0 => "SteamVR has no settings for single apps that OpenVRX could use.".to_owned(),
+        1 => "Took over the settings of one app.".to_owned(),
+        n => format!("Took over the settings of {n} apps."),
     };
     Ok((line, import.notes))
 }

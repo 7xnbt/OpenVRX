@@ -15,19 +15,18 @@ use windows::Win32::System::Threading::WaitForSingleObject;
 
 use super::host::Host;
 use super::queue::Stopwatch;
+use super::way::Way;
 use super::{Feedback, Refused, Shown};
 use crate::gpu::Gpu;
 use crate::renderer::paint::tools::target_view;
 use crate::renderer::paint::{Canvas, Painter};
-use crate::timing::{Recent, Vsync};
+use crate::timing::Vsync;
 
 /// Images of the window.  One is on the display, one on its way there, and
 /// one is drawn to.
 const BUFFERS: u32 = 3;
 /// Pictures that can be on their way at the same time.
 pub const DEEPEST: u32 = BUFFERS - 1;
-/// Pictures that show how long the way to the display usually is.
-const JUDGED: usize = 90;
 const FLAGS: DXGI_SWAP_CHAIN_FLAG = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
 
 /// A window's images.  They are made when the first picture is drawn, because
@@ -43,37 +42,6 @@ pub struct Surface {
     reported_ns: u64,
     /// Refreshes and pictures the display had counted at the last report.
     counted: Option<(u32, u32)>,
-}
-
-/// How long pictures take to the display.
-///
-/// A display that gets them directly shows them at the refresh they are meant
-/// for.  When Windows puts the desktop together first, every one of them
-/// appears a refresh or two later.  That is the way they go, and only what
-/// takes longer than the others is late.  One that is quicker once in a while
-/// doesn't make the others late: a quarter of them has to be.
-pub(super) struct Way {
-    /// Refreshes by which the last ones appeared later than planned.
-    delays: Recent,
-}
-
-impl Way {
-    pub fn new() -> Self {
-        Self { delays: Recent::new(JUDGED) }
-    }
-
-    /// A picture meant for `planned_ns` appeared at `shown_ns`.  Says whether
-    /// that was later than usual.
-    pub fn took(&mut self, planned_ns: u64, shown_ns: u64, period_ns: u64) -> bool {
-        let delay = (shown_ns.saturating_sub(planned_ns) + period_ns / 2) / period_ns.max(1);
-        self.delays.push(delay);
-        delay > u64::from(self.usual())
-    }
-
-    /// Refreshes by which every picture appears later than planned.
-    fn usual(&self) -> u32 {
-        self.delays.lower_quarter().unwrap_or(0).min(u64::from(u32::MAX)) as u32
-    }
 }
 
 struct Images {
@@ -268,52 +236,11 @@ fn repeated(last: (u32, u32), now: (u32, u32)) -> u32 {
 mod tests {
     use super::*;
 
-    const PERIOD: u64 = 10_000_000;
-
-    /// Judge pictures that appear so many refreshes later than planned.
-    fn judge(way: &mut Way, delays: &[u64]) -> Vec<bool> {
-        // The times that are reported are never quite the planned ones.
-        delays.iter().zip([0, 300_000, 900_000].iter().cycle()).map(|(d, off)| way.took(7 * PERIOD, (7 + d) * PERIOD + off, PERIOD)).collect()
-    }
-
-    #[test]
-    fn a_long_way_to_the_display_is_no_delay() {
-        let mut way = Way::new();
-        assert_eq!(way.usual(), 0);
-        assert_eq!(judge(&mut way, &[1, 1, 1, 2, 1]), [false, false, false, true, false]);
-        assert_eq!(way.usual(), 1);
-        // A direct way is noticed as soon as a quarter of them took it.
-        assert_eq!(judge(&mut way, &[0, 0, 0, 1]), [false, false, false, true]);
-        assert_eq!(way.usual(), 0);
-        // So are pictures that appear a little early.
-        assert!(!way.took(7 * PERIOD, 7 * PERIOD - 100_000, PERIOD));
-    }
-
     #[test]
     fn refreshes_without_a_new_picture_are_counted() {
         assert_eq!(repeated((100, 7), (101, 8)), 0);
         assert_eq!(repeated((100, 7), (103, 8)), 2);
         assert_eq!(repeated((u32::MAX, 7), (1, 7)), 2);
         assert_eq!(repeated((100, 7), (3, 1)), 0, "it was another display");
-    }
-
-    #[test]
-    fn a_picture_that_is_quicker_than_the_others_does_not_make_them_late() {
-        for seldom in [200, 80, 40, 10] {
-            let mut way = Way::new();
-            let delays: Vec<u64> = (1..=2000).map(|n| u64::from(n % seldom != 0)).collect();
-            assert!(!judge(&mut way, &delays).contains(&true), "one in {seldom}");
-            assert_eq!((way.usual(), judge(&mut way, &[2])), (1, vec![true]), "one in {seldom}");
-        }
-    }
-
-    #[test]
-    fn a_way_that_stays_longer_becomes_the_usual_one() {
-        let mut way = Way::new();
-        judge(&mut way, &[0; JUDGED]);
-        let late = judge(&mut way, &[2; JUDGED]);
-        let noticed = late.iter().position(|late| !late).expect("it becomes the usual one");
-        assert!((JUDGED / 2..JUDGED).contains(&noticed) && !late[noticed..].contains(&true), "{noticed}");
-        assert_eq!(way.usual(), 2);
     }
 }

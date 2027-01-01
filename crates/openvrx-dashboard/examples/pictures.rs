@@ -46,19 +46,26 @@ struct Shot {
     pointer: Option<(&'static str, bool)>,
     /// How far the page is scrolled down, in points.
     scroll: f32,
+    /// What is clicked before, such as the folds to open.
+    open: &'static [&'static str],
 }
 
 const fn shot(name: &'static str, panel: Panel, set: fn(&mut State)) -> Shot {
-    Shot { name, panel, set, pointer: None, scroll: 0.0 }
+    Shot { name, panel, set, pointer: None, scroll: 0.0, open: &[] }
 }
 
 const fn pointed(name: &'static str, panel: Panel, set: fn(&mut State), on: &'static str) -> Shot {
-    Shot { name, panel, set, pointer: Some((on, false)), scroll: 0.0 }
+    Shot { name, panel, set, pointer: Some((on, false)), scroll: 0.0, open: &[] }
 }
 
 /// A part of the settings, scrolled down by `scroll` points.
 const fn down(name: &'static str, set: fn(&mut State), scroll: f32) -> Shot {
-    Shot { name, panel: Panel::Main, set, pointer: None, scroll }
+    Shot { name, panel: Panel::Main, set, pointer: None, scroll, open: &[] }
+}
+
+/// The same with folds that are open.
+const fn unfolded(name: &'static str, set: fn(&mut State), open: &'static [&'static str], scroll: f32) -> Shot {
+    Shot { name, panel: Panel::Main, set, pointer: None, scroll, open }
 }
 
 fn section(state: &mut State, section: Section) {
@@ -157,6 +164,7 @@ const SHOTS: &[Shot] = &[
         let profile = s.config.applications.entry("sample.app.1".into()).or_default();
         (profile.render_scale, profile.frame_rate_cap) = (Some(1.35), Some(45.0));
     }),
+    unfolded("playing-more", |s| s.page = Page::Playing, &["fold:playing"], 1000.0),
     shot("playing-limited-for-all", Panel::Main, |s| {
         s.page = Page::Playing;
         // From a settings file: between two steps.
@@ -174,6 +182,10 @@ const SHOTS: &[Shot] = &[
     shot("desktop-problem", Panel::Main, |s| {
         s.page = Page::Desktop;
         s.desktop.problem = Some("Another program shows a protected picture on this monitor.".into());
+    }),
+    shot("desktop-no-monitor", Panel::Main, |s| {
+        s.page = Page::Desktop;
+        s.desktop.monitors.clear();
     }),
     shot("desktop-theater", Panel::Main, |s| {
         s.page = Page::Desktop;
@@ -250,6 +262,15 @@ const SHOTS: &[Shot] = &[
         s.room.setup.as_mut().unwrap().floor_height = Some(0.0);
         s.room.wizard = Some(at(s, Stage::Floor));
         s.room.floor = Floor::Failed(openvrx_room_setup::FloorFlaw::TooHigh(0.6).advice());
+    }),
+    shot("setup-3-poor", Panel::Main, |s| {
+        set_up(s, Stage::Floor, |_| {});
+        s.room.floor = Floor::Failed(openvrx_room_setup::FloorFlaw::PoorlyTracked.advice());
+    }),
+    shot("setup-3-guess", Panel::Main, |s| {
+        set_up(s, Stage::Floor, |_| {});
+        s.room.floor = Floor::Unsure(Lying { place: Vec3::ZERO, below_head: Some(1.6), unsure: 0.016, ..on_a_desk() });
+        s.room.heights = vec![0.0, 0.98];
     }),
     shot("setup-3-found", Panel::Main, |s| {
         set_up(s, Stage::Floor, |w| w.set_floor(0.0, CalibrationQuality::Good));
@@ -331,40 +352,54 @@ const SHOTS: &[Shot] = &[
         (s.config.boundary.headset, s.config.boundary.controllers) = (false, false);
     }),
     pointed("settings-video", Panel::Main, |s| section(s, Section::Video), "section:3"),
+    unfolded("settings-video-more", |s| section(s, Section::Video), &["fold:video"], 1000.0),
+    down("settings-video-everything", |s| {
+        section(s, Section::Video);
+        s.config.ipd.manual = true;
+        s.config.compositor.set_smoothing(openvrx_config::MotionSmoothing::HalfRate);
+        s.config.applications.entry("sample.app.1".into()).or_default().frame_rate_cap = Some(45.0);
+    }, 1000.0),
+    down("settings-output-monitor", |s| {
+        section(s, Section::Video);
+        s.config.output = openvrx_config::OutputChoice::Monitor("2".into());
+    }, 1000.0),
+    unfolded("settings-video-color", |s| {
+        section(s, Section::Video);
+        s.config.compositor.color = openvrx_config::ColorLook::Warm.config();
+    }, &["fold:color"], 400.0),
     shot("settings-dashboard", Panel::Main, |s| section(s, Section::Dashboard)),
-    down("settings-dashboard-pointer", |s| section(s, Section::Dashboard), 520.0),
-    down("settings-dashboard-desktop", |s| section(s, Section::Dashboard), 790.0),
+    down("settings-dashboard-lower", |s| section(s, Section::Dashboard), 1000.0),
+    unfolded("settings-dashboard-pointer", |s| section(s, Section::Dashboard), &["fold:pointer"], 520.0),
+    unfolded("settings-dashboard-desktop", |s| section(s, Section::Dashboard), &["fold:detached", "fold:hand"], 1000.0),
     shot("settings-customize", Panel::Main, |s| section(s, Section::Customize)),
-    down("settings-customize-bar", |s| section(s, Section::Customize), 480.0),
-    down("settings-customize-library", |s| section(s, Section::Customize), 1200.0),
-    down("settings-customize-end", |s| section(s, Section::Customize), 2000.0),
+    down("settings-customize-end", |s| section(s, Section::Customize), 1000.0),
+    unfolded("settings-customize-rail", |s| section(s, Section::Customize), &["fold:rail"], 100.0),
+    unfolded("settings-customize-bar", |s| section(s, Section::Customize), &["fold:bar"], 160.0),
     shot("settings-surroundings", Panel::Main, |s| section(s, Section::Surroundings)),
     down("settings-surroundings-scaled", |s| {
         s.config.environment.dome.enabled = true;
         section(s, Section::Surroundings);
-    }, 400.0),
+    }, 1000.0),
     down("settings-surroundings-scaled-no-floor", |s| {
         s.config.environment.dome = openvrx_config::DomeConfig { enabled: true, size: 24.0, ..Default::default() };
         s.room.setup = Some(Default::default());
         section(s, Section::Surroundings);
-    }, 400.0),
-    shot("settings-boundary", Panel::Main, |s| section(s, Section::Boundary)),
-    shot("settings-devices", Panel::Main, |s| section(s, Section::Devices)),
-    shot("settings-devices-none", Panel::Main, |s| {
-        section(s, Section::Devices);
-        s.devices.clear();
-    }),
-    shot("settings-sound", Panel::Main, |s| section(s, Section::Sound)),
-    down("settings-sound-devices", |s| section(s, Section::Sound), 330.0),
-    down("settings-video-more", |s| section(s, Section::Video), 420.0),
-    down("settings-surroundings-colors", |s| {
+    }, 1000.0),
+    unfolded("settings-surroundings-colors", |s| {
         s.config.environment.background = String::new();
         section(s, Section::Surroundings);
-    }, 400.0),
-    down("settings-boundary-more", |s| section(s, Section::Boundary), 500.0),
-    down("settings-boundary-floor", |s| section(s, Section::Boundary), 1000.0),
-    down("settings-boundary-warning", |s| section(s, Section::Boundary), 1500.0),
-    down("settings-boundary-advanced", advanced_boundary, 330.0),
+    }, &["fold:surroundings-colors"], 1000.0),
+    shot("settings-surroundings-off", Panel::Main, |s| {
+        s.config.environment.enabled = false;
+        section(s, Section::Surroundings);
+    }),
+    shot("settings-boundary", Panel::Main, |s| section(s, Section::Boundary)),
+    down("settings-boundary-lower", |s| section(s, Section::Boundary), 440.0),
+    down("settings-boundary-end", |s| section(s, Section::Boundary), 1500.0),
+    unfolded("settings-boundary-walls", |s| section(s, Section::Boundary), &["fold:walls"], 300.0),
+    unfolded("settings-boundary-appears", |s| section(s, Section::Boundary), &["fold:boundary-appears"], 440.0),
+    unfolded("settings-boundary-floor", |s| section(s, Section::Boundary), &["fold:boundary-floor", "fold:boundary-markers"], 740.0),
+    unfolded("settings-boundary-advanced", advanced_boundary, &["fold:walls"], 420.0),
     shot("settings-boundary-floor-only", Panel::Main, |s| {
         section(s, Section::Boundary);
         s.config.boundary.style = openvrx_config::BoundaryStyle::Floor;
@@ -373,28 +408,45 @@ const SHOTS: &[Shot] = &[
         section(s, Section::Boundary);
         (s.config.boundary.headset, s.config.boundary.controllers, s.config.boundary.floor_outline) = (false, false, true);
     }),
-    down("settings-devices-power", |s| section(s, Section::Devices), 420.0),
-    down("settings-devices-models", |s| section(s, Section::Devices), 1000.0),
+    shot("settings-devices", Panel::Main, |s| section(s, Section::Devices)),
+    shot("settings-devices-tabs", Panel::Main, |s| {
+        s.advanced = true;
+        section(s, Section::Devices);
+    }),
+    shot("settings-devices-none", Panel::Main, |s| {
+        section(s, Section::Devices);
+        s.devices.clear();
+    }),
+    down("settings-devices-lower", |s| section(s, Section::Devices), 1000.0),
+    unfolded("settings-devices-power", |s| {
+        section(s, Section::Devices);
+        (s.config.power.idle_off_minutes, s.config.power.headset_idle_seconds) = (5.0, 90.0);
+    }, &["fold:power"], 480.0),
+    unfolded("settings-devices-models", |s| section(s, Section::Devices), &["fold:models"], 1500.0),
+    shot("settings-sound", Panel::Main, |s| section(s, Section::Sound)),
+    down("settings-sound-end", |s| section(s, Section::Sound), 1000.0),
+    unfolded("settings-sound-devices", |s| {
+        section(s, Section::Sound);
+        s.config.audio.mirror_to_desktop = true;
+    }, &["fold:audio-output"], 280.0),
     shot("settings-camera", Panel::Main, |s| section(s, Section::Camera)),
-    down("settings-camera-look", |s| section(s, Section::Camera), 500.0),
+    down("settings-camera-lower", |s| section(s, Section::Camera), 1000.0),
+    unfolded("settings-camera-more", |s| section(s, Section::Camera), &["fold:camera"], 1000.0),
     shot("settings-tracking", Panel::Main, advanced_tracking),
-    down("settings-tracking-filters", filtered, 760.0),
-    down("settings-tracking-devices", filtered, 1150.0),
+    down("settings-tracking-filters", filtered, 400.0),
+    down("settings-tracking-devices", filtered, 1000.0),
     pointed("settings-tracker-new", Panel::Main, |s| tracker(s, "new"), "headset-tracker-device:1"),
     down("settings-tracker-new-lower", |s| tracker(s, "new"), 200.0),
     shot("settings-tracker-no-device", Panel::Main, |s| tracker(s, "no-device")),
     shot("settings-tracker-calibrating", Panel::Main, |s| tracker(s, "calibrating")),
-    shot("settings-tracker-calibrating-end", Panel::Main, |s| tracker(s, "calibrating-end")),
+    shot("settings-tracker-calibrating-enough", Panel::Main, |s| tracker(s, "calibrating-enough")),
     shot("settings-tracker-failed", Panel::Main, |s| tracker(s, "failed")),
-    down("settings-tracker-working-lower", |s| tracker(s, "working"), 260.0),
-    shot("settings-tracker-other-headset", Panel::Main, |s| tracker(s, "other-headset")),
+    unfolded("settings-tracker-working", |s| tracker(s, "working"), &["fold:headset-tracker"], 0.0),
+    shot("settings-tracker-loose", Panel::Main, |s| tracker(s, "loose")),
     shot("settings-tracker-other-driver", Panel::Main, |s| tracker(s, "other-driver")),
     shot("settings-steamvr", Panel::Main, |s| section(s, Section::SteamVr)),
-    down("settings-steamvr-games", |s| section(s, Section::SteamVr), 500.0),
-    shot("settings-output-monitor", Panel::Main, |s| {
-        section(s, Section::Video);
-        s.config.output = openvrx_config::OutputChoice::Monitor("2".into());
-    }),
+    unfolded("settings-steamvr-drivers", |s| section(s, Section::SteamVr), &["fold:drivers"], 330.0),
+    unfolded("settings-steamvr-more", |s| section(s, Section::SteamVr), &["fold:steamvr"], 1500.0),
     shot("settings-status", Panel::Main, |s| section(s, Section::Status)),
     pointed("bar", Panel::Bar, with_camera, "recenter"),
     shot("bar-few", Panel::Bar, |s| {
@@ -453,7 +505,7 @@ const SHOTS: &[Shot] = &[
         s.popover = Some(Popover::Quick);
     }),
     pointed("menu", Panel::Popover, |s| s.popover = Some(Popover::Menu), "menu-quit"),
-    Shot { name: "menu-sure", panel: Panel::Popover, set: |s| s.popover = Some(Popover::Sure), pointer: None, scroll: 0.0 },
+    Shot { name: "menu-sure", panel: Panel::Popover, set: |s| s.popover = Some(Popover::Sure), pointer: None, scroll: 0.0, open: &[] },
     shot("quick", Panel::Popover, |s| s.popover = Some(Popover::Quick)),
     shot("quick-silent", Panel::Popover, |s| {
         s.popover = Some(Popover::Quick);
@@ -506,11 +558,35 @@ impl Studio {
 
     /// Draw a panel until nothing moves any more.
     fn draw(&mut self, panel: Panel, state: &State, pointer: Option<(&str, bool)>) -> Result<Image, Failed> {
-        self.draw_scrolled(panel, state, pointer, 0.0)
+        self.draw_scrolled(panel, state, pointer, 0.0, &[])
     }
 
-    /// The same, with the page scrolled down by `scroll` points.
-    fn draw_scrolled(&mut self, panel: Panel, state: &State, pointer: Option<(&str, bool)>, scroll: f32) -> Result<Image, Failed> {
+    /// Click something on the main panel that has to be scrolled to.
+    fn open(&mut self, canvas: &Canvas, state: &State, name: &str) -> Result<(), Failed> {
+        let over = Pos2::new(PANEL.x - 200.0, PANEL.y / 2.0);
+        for _ in 0..40 {
+            for _ in 0..3 {
+                self.pass(canvas, Panel::Main, state, Vec::new())?;
+            }
+            let place = self.easel.marks(Panel::Main).places.get(name).copied();
+            if let Some(place) = place.filter(|place| place.height() > 30.0) {
+                let pos = place.center();
+                self.pass(canvas, Panel::Main, state, vec![Event::PointerMoved(pos)])?;
+                for pressed in [true, false] {
+                    let event = Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+                    self.pass(canvas, Panel::Main, state, vec![event])?;
+                }
+                return Ok(());
+            }
+            let wheel = Event::MouseWheel { unit: MouseWheelUnit::Point, delta: egui::vec2(0.0, -120.0), modifiers: Modifiers::NONE };
+            self.pass(canvas, Panel::Main, state, vec![Event::PointerMoved(over), wheel])?;
+        }
+        Err(format!("there is no {name}").into())
+    }
+
+    /// The same, with the page scrolled down by `scroll` points after `open`
+    /// was clicked.
+    fn draw_scrolled(&mut self, panel: Panel, state: &State, pointer: Option<(&str, bool)>, scroll: f32, open: &[&str]) -> Result<Image, Failed> {
         let [width, height] = panel.pixels();
         if !self.canvases.contains_key(&panel) {
             self.canvases.insert(panel, Rc::new(Canvas::new(&self.gpu, width, height)?));
@@ -527,6 +603,13 @@ impl Studio {
             // the top, which the shot before may have left, then down.
             let over = Pos2::new(PANEL.x - 200.0, PANEL.y / 2.0);
             let wheel = |by: f32| Event::MouseWheel { unit: MouseWheelUnit::Point, delta: egui::vec2(0.0, by), modifiers: Modifiers::NONE };
+            self.pass(&canvas, panel, state, vec![Event::PointerMoved(over), wheel(100_000.0)])?;
+            for _ in 0..8 {
+                self.pass(&canvas, panel, state, Vec::new())?;
+            }
+            for name in open {
+                self.open(&canvas, state, name)?;
+            }
             self.pass(&canvas, panel, state, vec![Event::PointerMoved(over), wheel(100_000.0)])?;
             for _ in 0..8 {
                 self.pass(&canvas, panel, state, Vec::new())?;
@@ -606,7 +689,7 @@ fn sample_state(ctx: &egui::Context) -> Result<State, Failed> {
 
 /// A controller that lies too high for the floor.
 fn on_a_desk() -> Lying {
-    Lying { device: 1, place: Vec3::new(0.3, 0.75, 0.0), below_head: Some(0.86) }
+    Lying { device: 1, place: Vec3::new(0.3, 0.75, 0.0), below_head: Some(0.86), unsure: 0.0 }
 }
 
 /// The setup for walking around, on this page and with nothing done there.
@@ -912,6 +995,7 @@ fn styles(folder: &Path) -> Result<Vec<Style>, Failed> {
         own("own-icons-light", DashboardColors::Light)?,
         Style { name: "dark", look: Look::default(), colors: DashboardColors::Theme, only: &[] },
         Style { name: "light", look: Look::default(), colors: DashboardColors::Light, only: &[] },
+        Style { name: "gray", look: Look::default(), colors: DashboardColors::Dark, only: &["settings-video", "settings-dashboard", "settings-boundary", "settings-devices"] },
         themed("ember", Mode::Dark, [0xD5CDC8, 0xFAF6F3, 0xEFA37A, 0x6E6560], Corners::Soft),
         themed("lagoon", Mode::Dark, [0xD8E2E0, 0xF7F9F9, 0x8FCBD0, 0x25797F], Corners::Round),
         themed("sandbar", Mode::Light, [0xE4DFD7, 0xFAF9F6, 0xDCC19A, 0x80613B], Corners::Soft),
@@ -968,7 +1052,11 @@ fn run() -> Result<usize, Failed> {
         for shot in SHOTS.iter().filter(|s| wanted(s.name)) {
             let mut state = sample_state(studio.easel.context())?;
             (shot.set)(&mut state);
-            let image = studio.draw_scrolled(shot.panel, &state, shot.pointer, shot.scroll).map_err(|e| format!("{}: {e}", shot.name))?;
+            let image = studio.draw_scrolled(shot.panel, &state, shot.pointer, shot.scroll, shot.open).map_err(|e| format!("{}: {e}", shot.name))?;
+            if !shot.open.is_empty() {
+                // They are closed for the next one.
+                studio = Studio::new(&look, colors)?;
+            }
             image.save(&folder.join(format!("{name}-{}.png", shot.name)), behind)?;
             count += 1;
         }

@@ -349,7 +349,8 @@ macro_rules! error_codes {
 }
 pub(crate) use error_codes;
 
-/// A structure a method can return.
+/// A structure a method can return.  It must be `repr(C)` with the fields of
+/// the header: on Linux their types decide which registers it comes in.
 pub trait StructAnswer: Copy {
     /// The answer when the call can't be served at all.
     fn failed() -> Self;
@@ -360,6 +361,7 @@ pub trait StructAnswer: Copy {
 ///
 /// # Safety
 /// `result` is null or good for writing a `T`.
+#[cfg(windows)]
 pub unsafe fn store<T>(result: *mut T, value: T) -> *mut T {
     if !result.is_null() {
         // SAFETY: see above.

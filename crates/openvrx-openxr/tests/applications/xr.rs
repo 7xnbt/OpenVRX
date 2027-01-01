@@ -8,12 +8,12 @@ use openvrx_openxr::sys::*;
 use crate::host;
 
 macro_rules! functions {
-    ($(#[$doc:meta])* $group:ident { $($name:ident: $type:ident,)* }) => {
+    ($(#[$doc:meta])* $group:ident { $($(#[$there:meta])* $name:ident: $type:ident,)* }) => {
         $(#[$doc])*
         #[allow(non_snake_case, dead_code)]
         #[derive(Clone, Copy)]
         pub struct $group {
-            $(pub $name: Option<$type>,)*
+            $($(#[$there])* pub $name: Option<$type>,)*
         }
 
         impl $group {
@@ -21,7 +21,7 @@ macro_rules! functions {
             pub fn of(get: PFN_xrGetInstanceProcAddr, instance: XrInstance) -> Self {
                 // SAFETY: the name says what type the function has.
                 unsafe {
-                    Self { $($name: function(get, instance, stringify!($name)).map(|f| std::mem::transmute::<PFN_xrVoidFunction, $type>(f)),)* }
+                    Self { $($(#[$there])* $name: function(get, instance, stringify!($name)).map(|f| std::mem::transmute::<PFN_xrVoidFunction, $type>(f)),)* }
                 }
             }
         }
@@ -94,8 +94,11 @@ functions! {
         xrStopHapticFeedback: PFN_xrStopHapticFeedback,
         xrLocateSpaces: PFN_xrLocateSpaces,
         xrLocateSpacesKHR: PFN_xrLocateSpaces,
+        #[cfg(windows)]
         xrGetD3D11GraphicsRequirementsKHR: PFN_xrGetD3D11GraphicsRequirementsKHR,
+        #[cfg(windows)]
         xrGetD3D12GraphicsRequirementsKHR: PFN_xrGetD3D12GraphicsRequirementsKHR,
+        #[cfg(windows)]
         xrGetOpenGLGraphicsRequirementsKHR: PFN_xrGetOpenGLGraphicsRequirementsKHR,
         xrGetVulkanInstanceExtensionsKHR: PFN_xrGetVulkanInstanceExtensionsKHR,
         xrGetVulkanDeviceExtensionsKHR: PFN_xrGetVulkanDeviceExtensionsKHR,
@@ -105,8 +108,14 @@ functions! {
         xrCreateVulkanDeviceKHR: PFN_xrCreateVulkanDeviceKHR,
         xrGetVulkanGraphicsDevice2KHR: PFN_xrGetVulkanGraphicsDevice2KHR,
         xrGetVulkanGraphicsRequirements2KHR: PFN_xrGetVulkanGraphicsRequirementsKHR,
+        #[cfg(windows)]
         xrConvertWin32PerformanceCounterToTimeKHR: PFN_xrConvertWin32PerformanceCounterToTimeKHR,
+        #[cfg(windows)]
         xrConvertTimeToWin32PerformanceCounterKHR: PFN_xrConvertTimeToWin32PerformanceCounterKHR,
+        #[cfg(target_os = "linux")]
+        xrConvertTimespecTimeToTimeKHR: PFN_xrConvertTimespecTimeToTimeKHR,
+        #[cfg(target_os = "linux")]
+        xrConvertTimeToTimespecTimeKHR: PFN_xrConvertTimeToTimespecTimeKHR,
         xrGetVisibilityMaskKHR: PFN_xrGetVisibilityMaskKHR,
         xrSetDebugUtilsObjectNameEXT: PFN_xrSetDebugUtilsObjectNameEXT,
         xrCreateDebugUtilsMessengerEXT: PFN_xrCreateDebugUtilsMessengerEXT,

@@ -170,22 +170,16 @@ pub fn init_tracing(default_filter: &str) {
 /// a terminal) and to `path` (for the control panel's log viewer and support
 /// bundles).  The previous session's log is kept beside it as
 /// `<name>.previous.log`, so a crash log survives the restart that follows.
+///
+/// Only for the one process that this log belongs to.  A program that may be
+/// started twice has to find out first whether it runs already ([`overhear`]
+/// keeps what is said meanwhile): the second one would put the log of the
+/// first away, and the one before that would be gone.
 pub fn init_tracing_with_file(default_filter: &str, path: &Path) -> std::io::Result<()> {
     use tracing_subscriber::layer::SubscriberExt;
     use tracing_subscriber::util::SubscriberInitExt;
 
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    if path.exists() {
-        let previous = path.with_extension("previous.log");
-        let _ = std::fs::remove_file(&previous);
-        let _ = std::fs::rename(path, &previous);
-    }
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)?;
+    let file = begin_log(path)?;
     let filter = std::env::var("RUST_LOG").unwrap_or_else(|_| default_filter.to_string());
     let stdout_layer = tracing_subscriber::fmt::layer()
         .with_target(true)
@@ -200,6 +194,65 @@ pub fn init_tracing_with_file(default_filter: &str, path: &Path) -> std::io::Res
         .with(file_layer)
         .try_init()
         .map_err(|e| std::io::Error::other(e.to_string()))
+}
+
+/// Put the log of the last session aside and begin a new one.
+pub fn begin_log(path: &Path) -> std::io::Result<std::fs::File> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    if path.exists() {
+        let previous = path.with_extension("previous.log");
+        let _ = std::fs::remove_file(&previous);
+        let _ = std::fs::rename(path, &previous);
+    }
+    std::fs::OpenOptions::new().create(true).append(true).open(path)
+}
+
+/// Whether the log at `path` is nobody's, so that a new one may be begun.
+/// A process that is just ending gets `patience`.
+pub fn is_free_within(path: &Path, patience: Duration) -> bool {
+    let since = std::time::Instant::now();
+    loop {
+        if !path.exists() || !in_use(path) {
+            return true;
+        }
+        if since.elapsed() >= patience {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Do something before there is a log.  Returns the warnings and errors it
+/// had meanwhile as well, a line for each, to be written down later.
+pub fn overhear<T>(act: impl FnOnce() -> T) -> (T, Vec<String>) {
+    #[derive(Clone, Default)]
+    struct Heard(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Heard {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).write(bytes)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let heard = Heard::default();
+    let writer = heard.clone();
+    let listener = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .without_time()
+        .with_level(false)
+        .with_target(false)
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    let done = tracing::subscriber::with_default(listener, act);
+    let bytes = std::mem::take(&mut *heard.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    (done, String::from_utf8_lossy(&bytes).lines().map(|line| line.trim().to_owned()).collect())
 }
 
 fn atty_stdout() -> bool {
@@ -291,6 +344,47 @@ mod tests {
     }
 
     const DAY: u64 = 24;
+
+    #[test]
+    fn a_new_log_puts_the_last_one_aside() {
+        let temp = Temp::new("begin");
+        let path = temp.0.join("logs").join("a.log");
+        for n in 1..=3 {
+            std::io::Write::write_all(&mut begin_log(&path).unwrap(), format!("session {n}").as_bytes()).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "session 3");
+        assert_eq!(std::fs::read_to_string(temp.0.join("logs/a.previous.log")).unwrap(), "session 2");
+    }
+
+    /// On Linux the same is tested with another process, in `linux`.
+    #[cfg(windows)]
+    #[test]
+    fn a_log_is_free_when_nobody_writes_to_it() {
+        let temp = Temp::new("free");
+        let path = temp.0.join("a.log");
+        assert!(is_free_within(&path, Duration::ZERO), "there is none");
+        let file = begin_log(&path).unwrap();
+        assert!(!is_free_within(&path, Duration::from_millis(60)));
+        let ending = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(file);
+        });
+        assert!(is_free_within(&path, Duration::from_secs(20)), "it is waited for");
+        ending.join().unwrap();
+    }
+
+    #[test]
+    fn what_is_said_before_there_is_a_log_is_kept() {
+        let (done, said) = overhear(|| {
+            tracing::info!("nothing special");
+            tracing::warn!(error = "no room", "it can't be told");
+            tracing::error!("nor this");
+            5
+        });
+        assert_eq!((done, said.len()), (5, 2), "{said:?}");
+        assert!(said[0].contains("it can't be told") && said[0].contains("no room") && said[1].contains("nor this"), "{said:?}");
+        assert!(overhear(|| ()).1.is_empty());
+    }
 
     #[test]
     fn missing_folders_are_created() {

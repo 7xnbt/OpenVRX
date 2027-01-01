@@ -3,6 +3,7 @@
 
 mod actions;
 mod beams;
+mod clock;
 mod devices;
 mod direct;
 mod first_room;
@@ -30,8 +31,8 @@ use openvrx_core::runtime::RuntimeState;
 use openvrx_core::time::shared_now_ns;
 use openvrx_ipc::protocol::{Request, Response};
 use openvrx_ipc::shared::{Placement, RUNTIME_DASHBOARD_OPEN};
-use windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED;
 
+use crate::cues::Cues;
 use crate::desktop::{DesktopInput, DesktopSource};
 use crate::easel::Panel;
 use crate::gpu::GpuError;
@@ -179,6 +180,7 @@ pub(crate) struct App {
     loader: Option<Loader>,
     input: Box<dyn DesktopInput>,
     source: Box<dyn DesktopSource>,
+    cues: Cues,
     folder: PathBuf,
     probe: Option<Arc<Probe>>,
 
@@ -250,6 +252,7 @@ impl App {
             loader,
             input: parts.input(),
             source: parts.desktop(),
+            cues: Cues::new(parts.cues()),
             look: news::Look::new(options.appearance),
             folder: options.folder,
             probe: options.probe,
@@ -396,6 +399,8 @@ impl App {
                 self.closed(stage)?;
             }
         }
+        self.cues.dashboard(open, &self.state.config.audio, Instant::now());
+        self.hear_problem();
         // After closing, which tells the user about a setup they left.
         self.ask_for_room();
         self.claim_room();
@@ -434,7 +439,7 @@ impl App {
         };
         let broken = self.probe.as_ref().is_some_and(|p| p.broken.swap(false, Ordering::AcqRel));
         if broken || !stage.tools.gpu.is_alive() {
-            return Err(GpuError { what: "go on", source: DXGI_ERROR_DEVICE_REMOVED.into() }.into());
+            return Err(GpuError::lost().into());
         }
         self.frame(stage, time)
     }
@@ -559,6 +564,11 @@ impl App {
                 place.insert(if path.is_some() { Picture::Loading } else { Picture::Missing });
             }
         }
+    }
+
+    /// Have it heard when something new didn't work.
+    fn hear_problem(&mut self) {
+        self.cues.problem(self.state.problem.as_deref(), &self.state.config.audio, Instant::now());
     }
 
     fn choose_notice(&mut self) {

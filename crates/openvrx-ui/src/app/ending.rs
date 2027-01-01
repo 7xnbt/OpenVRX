@@ -215,7 +215,7 @@ impl Ending {
         let questions = tokio::runtime::Builder::new_current_thread().enable_all().build();
         let questions = questions.inspect_err(|error| tracing::error!(%error, "the runtime can't be asked to stop")).ok();
         loop {
-            exit = self.daemon.poll().or(exit);
+            exit = self.daemon.poll(&openvrx_core::logging::log_dir()).or(exit);
             if !self.unknown && !self.daemon.running() && !self.other.as_ref().is_some_and(OtherProcess::is_running) {
                 return match exit.and_then(|exit| exit.problem()) {
                     Some(why) => Ended::Uncleanly(why),

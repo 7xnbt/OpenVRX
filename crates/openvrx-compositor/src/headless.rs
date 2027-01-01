@@ -5,9 +5,6 @@
 //! compositor, but draws nothing.  Tests look at what was submitted with
 //! [`HeadlessCompositor::last_frame`] and at the pixels with
 //! [`HeadlessCompositor::read_pixel`].
-//!
-//! On Linux there are only the tickets and the submissions so far: textures are
-//! refused, and a session has no fence.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};

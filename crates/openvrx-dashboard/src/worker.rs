@@ -28,6 +28,8 @@ use crate::state::{Device, Edit, Sound, SoundChange};
 /// Changes of the settings are collected for this long: dragging a slider
 /// makes one every frame, and each is written to the disk.
 const COLLECT: Duration = Duration::from_millis(200);
+/// The same for the picture's colours, which are chosen by eye.
+const COLLECT_COLORS: Duration = Duration::from_millis(80);
 
 /// What is asked for how often.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -250,6 +252,15 @@ struct Pending {
     last: u64,
 }
 
+impl Pending {
+    /// How long it is until they are saved, if there are any.
+    fn due_in(&self) -> Option<Duration> {
+        let colors = self.edits.iter().all(|edit| edit.name == "color" || edit.name.starts_with("color-"));
+        let collect = if colors { COLLECT_COLORS } else { COLLECT };
+        self.since.map(|since| collect.saturating_sub(since.elapsed()))
+    }
+}
+
 struct Work {
     link: Arc<RuntimeLink>,
     sound: Box<dyn SoundControl>,
@@ -270,7 +281,8 @@ struct Work {
 fn played(sessions: &[SessionSummary], applications: &[ApplicationEntry]) -> Option<String> {
     let game = sessions.iter().rev().find(|s| s.kind == AppKind::Scene && s.state != SessionState::Stopping)?;
     // One that was started on the PC may only be known by its file.
-    let file = |e: &ApplicationEntry| Some(std::path::Path::new(e.executable.as_ref()?).file_name()?.to_string_lossy().to_lowercase());
+    // Windows' games have its paths on Linux too, if they come from Proton.
+    let file = |e: &ApplicationEntry| Some(e.executable.as_ref()?.rsplit(['/', '\\']).next()?.to_lowercase());
     let by_file = || applications.iter().find(|e| e.running && file(e).as_deref() == Some(game.app_key.to_lowercase().as_str()));
     applications.iter().find(|e| e.key == game.app_key).or_else(by_file).map(|e| e.key.clone())
 }
@@ -300,7 +312,7 @@ impl Work {
             while let Ok(order) = orders.try_recv() {
                 self.carry_out(order);
             }
-            if self.pending.since.is_some_and(|since| since.elapsed() >= COLLECT) {
+            if self.pending.due_in() == Some(Duration::ZERO) {
                 self.save();
             }
             let due = Topic::ALL.into_iter().find(|topic| self.due_in(*topic) == Some(Duration::ZERO));
@@ -327,8 +339,7 @@ impl Work {
 
     fn next_due(&self) -> Duration {
         let topics = Topic::ALL.into_iter().filter_map(|topic| self.due_in(topic));
-        let save = self.pending.since.map(|since| COLLECT.saturating_sub(since.elapsed()));
-        topics.chain(save).min().unwrap_or(Duration::from_secs(1))
+        topics.chain(self.pending.due_in()).min().unwrap_or(Duration::from_secs(1))
     }
 
     /// Ask for a topic as soon as possible.
@@ -577,6 +588,19 @@ mod tests {
         applications[2].running = true;
         assert_eq!(played(&by_file, &applications), Some(key));
         assert_eq!(played(&[of("other.exe", SessionState::Visible)], &applications), None);
+    }
+
+    #[test]
+    fn colors_are_saved_sooner_than_other_settings() {
+        let edit = |name: &str| Edit::new(name, |_| {});
+        let mut pending = Pending::default();
+        assert_eq!(pending.due_in(), None);
+        // Nothing has passed until then, however slow this is.
+        pending.since = Some(Instant::now() + Duration::from_secs(60));
+        pending.edits.push(edit("color-contrast"));
+        assert_eq!(pending.due_in(), Some(COLLECT_COLORS));
+        pending.edits.push(edit("render-scale"));
+        assert_eq!(pending.due_in(), Some(COLLECT));
     }
 
     #[test]

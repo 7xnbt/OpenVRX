@@ -2,8 +2,8 @@
 //!
 //! SteamVR records where it is installed, and which drivers live outside its
 //! own `drivers` folder, in `%LOCALAPPDATA%\openvr\openvrpaths.vrpath`, or in
-//! `~/.config/openvr/openvrpaths.vrpath` on Linux.  Every
-//! driver folder has a `driver.vrdrivermanifest` (whose `name` is the token
+//! `~/.config/openvr/openvrpaths.vrpath` on Linux (and in a folder of its own
+//! when Steam is a Flatpak or a Snap).  Every driver folder has a `driver.vrdrivermanifest` (whose `name` is the token
 //! used in `{name}` resource paths) and usually a `resources` folder with
 //! `icons`, `rendermodels` and a `driver.vrresources` status icon table.
 //!
@@ -16,6 +16,11 @@ use std::sync::Arc;
 
 use crate::json;
 use crate::pack::{ArtPack, Files};
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::{outside, registration_files};
 
 /// One driver's resources.
 #[derive(Debug, Clone, PartialEq)]
@@ -99,12 +104,20 @@ pub struct SteamVrInstall {
     pub files: Files,
 }
 
+/// The file in which SteamVR keeps track of folders.
 fn openvrpaths_file() -> Option<PathBuf> {
     #[cfg(target_os = "linux")]
-    let base = xdg_folder("XDG_CONFIG_HOME", ".config")?;
+    return registration_files().into_iter().find(|file| file.is_file());
     #[cfg(not(target_os = "linux"))]
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?;
-    Some(base.join("openvr").join("openvrpaths.vrpath"))
+    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("openvr").join("openvrpaths.vrpath"))
+}
+
+/// A folder that this file names.
+fn named_folder(path: &str) -> PathBuf {
+    #[cfg(target_os = "linux")]
+    return outside(PathBuf::from(path));
+    #[cfg(not(target_os = "linux"))]
+    PathBuf::from(path)
 }
 
 /// One of the user's folders: what the variable says, else `usual` in the home
@@ -116,30 +129,25 @@ pub(crate) fn xdg_folder(variable: &str, usual: &str) -> Option<PathBuf> {
 }
 
 /// The default Steam library location of SteamVR.
+#[cfg(not(target_os = "linux"))]
 fn default_runtime_candidates(steam_hint: Option<&Path>) -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(steam) = steam_hint {
         v.push(steam.join("steamapps").join("common").join("SteamVR"));
     }
-    if cfg!(windows) {
-        v.push(PathBuf::from(
-            r"C:\Program Files (x86)\Steam\steamapps\common\SteamVR",
-        ));
-    } else if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-        v.push(home.join(".steam/steam/steamapps/common/SteamVR"));
-        v.push(home.join(".local/share/Steam/steamapps/common/SteamVR"));
-        // Steam from Flathub.
-        v.push(home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common/SteamVR"));
-    }
+    v.push(PathBuf::from(r"C:\Program Files (x86)\Steam\steamapps\common\SteamVR"));
     v
 }
+
+#[cfg(target_os = "linux")]
+use linux::runtime_candidates as default_runtime_candidates;
 
 /// Where SteamVR itself is installed, if it is.
 pub fn real_steamvr_folder(steam_hint: Option<&Path>) -> Option<PathBuf> {
     let listed = openvrpaths_file().and_then(|file| json::read(&file).ok()).map(|v| {
         v.get("runtime")
             .and_then(|a| a.as_array())
-            .map(|a| a.iter().filter_map(|x| x.as_str()).map(PathBuf::from).collect::<Vec<_>>())
+            .map(|a| a.iter().filter_map(|x| x.as_str()).map(named_folder).collect::<Vec<_>>())
             .unwrap_or_default()
     });
     listed.unwrap_or_default().into_iter().chain(default_runtime_candidates(steam_hint)).find(|p| looks_like_steamvr(p))
@@ -178,7 +186,7 @@ impl SteamVrInstall {
                             .map(|a| {
                                 a.iter()
                                     .filter_map(|x| x.as_str())
-                                    .map(PathBuf::from)
+                                    .map(named_folder)
                                     .collect()
                             })
                             .unwrap_or_default()

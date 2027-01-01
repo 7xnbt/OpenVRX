@@ -303,7 +303,8 @@ impl SessionManager {
             (display, geometry)
         });
         let first = self.compositor_changed.swap(false, Ordering::AcqRel);
-        {
+        // Only the eyes are somewhere else: the IPD knob is being turned.
+        let only_places = {
             let mut inner = lock(&self.inner);
             let same = match (&inner.headset, &current) {
                 (None, None) => true,
@@ -313,12 +314,17 @@ impl SessionManager {
             if same && !first {
                 return;
             }
-            inner.headset = current.clone();
-        }
+            let before = std::mem::replace(&mut inner.headset, current.clone());
+            !first && before.zip(current.as_ref()).is_some_and(|((a, ga), (b, gb))| Arc::ptr_eq(&a, b) && ga.is_same_but_for_places(gb))
+        };
         let headset = match (current, entry) {
             (Some((display, geometry)), Some(entry)) => {
                 let name = entry.descriptor().model;
                 match geometry.validate() {
+                    Ok(()) if only_places => {
+                        tracing::debug!(headset = name, ipd = geometry.ipd(), "the eyes of the headset have moved");
+                        Some(Headset { name, display })
+                    }
                     Ok(()) => {
                         tracing::info!(headset = name, size = ?geometry.recommended_size, hz = geometry.refresh_hz, "a headset's display is there");
                         Some(Headset { name, display })

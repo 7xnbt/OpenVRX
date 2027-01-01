@@ -103,6 +103,8 @@ fn a_driver_in_cpp_and_the_host_understand_each_other() {
     // Matrices as arguments.
     assert_near(left.eye_to_head.map(|row| row[3]), [-0.031, 0.002, 0.003]);
     assert_near(right.eye_to_head.map(|row| row[3]), [0.034, 0.005, 0.006]);
+    assert_eq!(left.hidden_area, [[0.0, 1.0], [0.25, 1.0], [0.0, 0.75]]);
+    assert_eq!(right.hidden_area, [[0.0, 1.0], [0.5, 1.0], [0.0, 0.5]]);
     // A structure that is returned.
     let point = right.distortion.at([0.5, 0.25]);
     assert_near(point.red, [0.625, 0.25]);
@@ -147,7 +149,30 @@ fn a_driver_in_cpp_and_the_host_understand_each_other() {
     assert_eq!(started.ask(&headset, "hello"), "hello, you say");
     started.host.shutdown();
     assert!(has("EnterStandby") && has("Cleanup"));
-    started.assert_checked("cpp", 25);
+    started.assert_checked("cpp", 27);
+}
+
+/// The pictures would have to go to the driver, which isn't possible yet.
+/// Everything else about the headset works.
+#[test]
+fn a_driver_that_shows_the_pictures_itself_is_told_apart() {
+    for (name, component) in [("direct", "IVRDriverDirectModeComponent_009"), ("virtual", "IVRVirtualDisplay_002")] {
+        let place = Place::new(&format!("a_driver_that_shows_the_pictures_itself_is_told_apart_{name}"));
+        // The driver knows itself by the name "cpp".
+        let file = place.install_without_library("cpp", "").join(library("cpp"));
+        if !compile("driver.cpp", &file, &[&format!("-DSHOWS_ITSELF=\"{component}\"")]) {
+            return;
+        }
+        let started = place.start();
+        started.run("cpp");
+        let headset = started.device("cpp-headset");
+        wait_until("the driver's problem is told", || started.status("cpp").message.contains("isn't available on Linux yet"));
+        assert_eq!(started.status("cpp").state, DriverState::Running);
+        assert!(headset.display().is_some(), "programs run with it all the same");
+        wait_until("it is tracked all the same", || headset.pose().result == TrackingResult::Valid);
+        started.host.shutdown();
+        started.assert_checked("cpp", 27);
+    }
 }
 
 /// SteamVR's drivers need libraries from its `bin/linux64`, and Linux only
@@ -172,6 +197,7 @@ fn what_a_driver_needs_is_found_in_steamvrs_folder() {
         places: DriverPlaces { steamvr: Some(steamvr), own: vec![place.path().join("drivers")], ..DriverPlaces::default() },
         data_dir: place.path().join("data"),
         events: Some(sender),
+        crashes: Vec::new(),
     };
     let started = Started::new(options, events);
     started.add("cpp");
@@ -182,4 +208,24 @@ fn what_a_driver_needs_is_found_in_steamvrs_folder() {
     assert!(started.runtime.rescan().is_empty());
     started.wait_for("cpp", DriverState::Running);
     assert!(started.log("cpp").iter().any(|line| line == "the helper says 4711"));
+}
+
+/// One that doesn't say its own name isn't recognized by Linux after it has
+/// been loaded.  That isn't the same as one that is missing.
+#[test]
+fn a_needed_library_without_a_name_is_told_from_a_missing_one() {
+    let place = Place::new("a_needed_library_without_a_name_is_told_from_a_missing_one");
+    let file = place.install_without_library("cpp", "").join(library("cpp"));
+    let beside = file.parent().unwrap().to_owned();
+    // Another test in this process loads the other helper, name and all.
+    if !compile("helper.cpp", &beside.join("libovx_nameless.so"), &[]) {
+        return;
+    }
+    assert!(compile("driver.cpp", &file, &["-DNEEDS_HELPER", &format!("-L{}", beside.display()), "-lovx_nameless"]));
+    let started = place.start();
+    started.add("cpp");
+    started.wait_for("cpp", DriverState::Failed);
+    let message = started.status("cpp").message;
+    let words = ["libovx_nameless.so", "LD_LIBRARY_PATH", beside.to_str().unwrap()];
+    assert!(words.iter().all(|word| message.contains(word)), "{message}");
 }

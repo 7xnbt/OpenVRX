@@ -13,6 +13,7 @@ use openvrx_ipc::shared::{Placement, RoomOrigins, DEVICE_POSE_VALID};
 use super::screens::Away;
 use super::{typing, App, APPEARING};
 use crate::aim::Eye;
+use crate::cues::Click;
 use crate::easel::Panel;
 use crate::geometry::{Ray, Surface};
 use crate::hands::HandState;
@@ -22,7 +23,7 @@ use crate::pointer::{Change, Part, Pointing, Touch};
 use crate::screen::{STRIP, STRIP_USED};
 use crate::remote::surface_of;
 use crate::stage::{hang_on, lay_on, order, Stage, Trouble};
-use crate::state::{Action, Page, Popover};
+use crate::state::{Page, Popover};
 use crate::ui::{has_controls, BAR_PLACE, CONTROLS_PLACE, HANDLE, KEYBOARD_PLACE, PAGE_AREA, POPOVER_PLACE, RAIL_PLACE, STRIP_HANDLE, STRIP_PLACE};
 
 /// The whole of a picture.
@@ -148,8 +149,7 @@ impl App {
         self.follow_room(if self.view.open { &states } else { &[] }, &pointing, now);
 
         self.draw_desktop(stage)?;
-        let mut wanted = Vec::new();
-        self.draw(stage, &scene, &room, now, &mut events, &mut wanted)?;
+        let clicks = self.draw(stage, &scene, &room, now, &mut events)?;
         self.feel(stage, &pointing);
         self.place_page(stage, &scene, &room)?;
         self.show_hands(stage, &scene, &pointing, &room)?;
@@ -160,9 +160,18 @@ impl App {
             self.publish_probe(Some(parts.chain(others.into_iter().flatten()).collect()), stage);
         }
         self.click_away(&pointing);
-        for action in wanted {
-            self.act(action);
+        for click in clicks {
+            let cue = click.cue();
+            for action in click.actions {
+                self.cues.changed_by(&action);
+                self.act(action);
+            }
+            // What came of it counts more, and so do the settings as they
+            // are now.
+            self.hear_problem();
+            self.cues.play(cue, &self.state.config.audio, now);
         }
+        self.cues.let_go(pointing.held, &self.state.config.audio, now);
         Ok(())
     }
 
@@ -429,7 +438,8 @@ impl App {
         }
     }
 
-    /// Draw the panels that need it, and show all that are there.
+    /// Draw the panels that need it, and show all that are there.  Returns
+    /// what the user clicked.
     fn draw(
         &mut self,
         stage: &mut Stage,
@@ -437,8 +447,8 @@ impl App {
         room: &RoomOrigins,
         now: Instant,
         events: &mut [Vec<Event>; Panel::ALL.len()],
-        act: &mut Vec<Action>,
-    ) -> Result<(), Trouble> {
+    ) -> Result<Vec<Click>, Trouble> {
+        let mut clicks = Vec::new();
         let Stage { tools, easel, panels, .. } = stage;
         let opacity = |panel: Panel| match panel {
             _ if self.view.open => self.state.config.dashboard.opacity * self.view.appearing,
@@ -460,7 +470,11 @@ impl App {
             let events = std::mem::take(&mut events[index]);
             let due = self.view.shown[index].is_none_or(|due| due <= now);
             if dirty || due || !events.is_empty() {
-                let drawn = easel.draw(&tools.gpu, canvas, panel, time, events, &self.state, act)?;
+                let mut actions = Vec::new();
+                let drawn = easel.draw(&tools.gpu, canvas, panel, time, events, &self.state, &mut actions)?;
+                if !actions.is_empty() {
+                    clicks.push(Click { panel, switched: drawn.switched, actions });
+                }
                 self.view.shown[index] = now.checked_add(drawn.good_for).or_else(|| now.checked_add(Duration::from_secs(3600)));
                 if drawn.changed || !sheet.is_filled() {
                     sheet.publish(tools, canvas)?;
@@ -477,7 +491,7 @@ impl App {
                 None => lay_on(surface, room, sheet.size(), WHOLE, opacity, order),
             })?;
         }
-        Ok(())
+        Ok(clicks)
     }
 
     /// Let the hand feel buttons.

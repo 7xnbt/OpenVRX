@@ -10,6 +10,7 @@
 //! openvrx ctl ...        the command line
 //! openvrx setup ...      the installer, also /S, /uninstall and --update
 //! openvrx compat ...     a change that needs administrator rights
+//! openvrx headset-picture ...  a test picture for the headset, on Linux
 //! ```
 //!
 //! A copy with "setup" in its file name is the installer.
@@ -48,22 +49,13 @@ fn run(mode: Mode, arguments: &[String]) -> i32 {
             openvrx_ui::end_process(code)
         }
         Mode::Daemon => openvrxd::end_process(openvrxd::main(arguments, runtime_programs())),
-        Mode::Dashboard => dashboard(),
+        Mode::Dashboard => openvrx_dashboard::run(openvrx_dashboard::DashboardOptions::default()),
         Mode::Ctl => openvrxctl::main(arguments),
         Mode::Setup => openvrx_setup::main(arguments),
         Mode::Compat => openvrx_compat::command(arguments),
+        #[cfg(target_os = "linux")]
+        Mode::HeadsetPicture => openvrxd::end_process(openvrxd::headset_picture::main(arguments)),
     }
-}
-
-#[cfg(windows)]
-fn dashboard() -> i32 {
-    openvrx_dashboard::run(openvrx_dashboard::DashboardOptions::default())
-}
-
-#[cfg(not(windows))]
-fn dashboard() -> i32 {
-    eprintln!("The dashboard in the headset isn't available on Linux yet.");
-    1
 }
 
 fn app_programs() -> openvrx_ui::Programs {

@@ -9,6 +9,7 @@ pub mod brake;
 mod camera;
 mod camera_room;
 mod dome;
+mod grade;
 mod layers;
 mod looks;
 mod motion;

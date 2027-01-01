@@ -36,9 +36,9 @@ fn every_state_has_a_line_and_a_button_that_fits() {
     let known = newer("0.9.0");
     let checked = Some(now - Duration::from_secs(300));
     for (state, title, detail, offer) in [
-        (line(None, None, Activity::Nothing), format!("OpenVRX {OWN}"), "GitHub wasn't asked for a newer version yet.".to_owned(), Offer::Check),
-        (line(None, checked, Activity::Nothing), "OpenVRX is up to date".into(), "Checked 5 minutes ago.".into(), Offer::Check),
-        (line(None, checked, Activity::Checking), "Looking for a newer version".into(), format!("You have {OWN}."), Offer::Nothing),
+        (line(None, None, Activity::Nothing), format!("OpenVRX {OWN}"), "Not checked for a newer version yet".to_owned(), Offer::Check),
+        (line(None, checked, Activity::Nothing), "OpenVRX is up to date".into(), "Checked 5 minutes ago".into(), Offer::Check),
+        (line(None, checked, Activity::Checking), "Looking for a newer version".into(), format!("You have {OWN}"), Offer::Nothing),
         (
             line(None, checked, Activity::CheckFailed(Problem::Unreachable)),
             "Couldn't look for a newer version".into(),
@@ -48,13 +48,13 @@ fn every_state_has_a_line_and_a_button_that_fits() {
         (
             line(known, checked, Activity::Nothing),
             "OpenVRX 0.9.0 is available".into(),
-            format!("You have {OWN}. OpenVRX closes and starts again."),
+            format!("You have {OWN}. OpenVRX closes and starts again"),
             Offer::Update,
         ),
         (
             line(known, checked, Activity::CheckFailed(Problem::Unreachable)),
             "OpenVRX 0.9.0 is available".into(),
-            format!("You have {OWN}. OpenVRX closes and starts again."),
+            format!("You have {OWN}. OpenVRX closes and starts again"),
             Offer::Update,
         ),
         (
@@ -64,7 +64,7 @@ fn every_state_has_a_line_and_a_button_that_fits() {
             Offer::Cancel,
         ),
         (line(None, None, Activity::Downloading { done: 0, total: 0 }), "Downloading the update".into(), "Asking GitHub for it.".into(), Offer::Cancel),
-        (line(known, checked, Activity::Starting), "Installing OpenVRX 0.9.0".into(), "OpenVRX closes and starts again.".into(), Offer::Nothing),
+        (line(known, checked, Activity::Starting), "Installing OpenVRX 0.9.0".into(), "OpenVRX closes and starts again".into(), Offer::Nothing),
         (
             line(known, checked, Activity::UpdateFailed(Problem::CutOff)),
             "The update didn't work".into(),
@@ -100,9 +100,9 @@ fn says(shown: &mut Shown, text: &str) -> bool {
 fn about_has_a_card_only_when_there_is_something_to_do() {
     let mut shown = shown("updates-card", Page::About);
     let says_all = |shown: &mut Shown, texts: &[&str]| texts.iter().for_each(|text| assert!(says(shown, text), "{text}"));
-    says_all(&mut shown, &["Check for updates", "GitHub wasn't asked for a newer version yet.", "Check now"]);
+    says_all(&mut shown, &["Check for updates", "Not checked for a newer version yet", "Check now"]);
     shown.state.updates.view.checked = Some(SystemTime::now());
-    says_all(&mut shown, &["Check for updates", "OpenVRX is up to date", "Checked just now."]);
+    says_all(&mut shown, &["Check for updates", "OpenVRX is up to date", "Checked just now"]);
     assert!(!says(&mut shown, "Update"));
 
     shown.state.updates.view.newer = newer("9.9.9");
@@ -115,7 +115,7 @@ fn about_has_a_card_only_when_there_is_something_to_do() {
     shown.state.updates.view.activity = Activity::Downloading { done: 13 << 20, total: 56_901_632 };
     says_all(&mut shown, &["Downloading OpenVRX 9.9.9", "13.0 of 54.3 MB", "Cancel"]);
     shown.state.updates.view.activity = Activity::Starting;
-    says_all(&mut shown, &["Installing OpenVRX 9.9.9", "OpenVRX closes and starts again."]);
+    says_all(&mut shown, &["Installing OpenVRX 9.9.9", "OpenVRX closes and starts again"]);
     assert!(!says(&mut shown, "Update") && !says(&mut shown, "Cancel"), "it is too late for either");
     shown.state.updates.view.activity = Activity::UpdateFailed(Problem::CutOff);
     says_all(&mut shown, &["The update to 9.9.9 didn't work", &format!("You still have {OWN}"), "The download was cut off.", "Try again", "Get it from the release's page"]);
@@ -210,13 +210,15 @@ fn the_switch_is_saved() {
     for page in [Page::About, Page::General] {
         let mut shown = shown("updates-switch", page);
         if !HERE {
-            assert!(says(&mut shown, "Updates come with the package that OpenVRX was installed with."));
+            assert!(says(&mut shown, "Updates come with the package that OpenVRX was installed with"));
             continue;
         }
         for (choice, on) in [("Off", false), ("On", true)] {
             let line = places(&mut shown, "Check for updates")[0];
             let choices = places(&mut shown, choice);
-            let button = choices.iter().find(|place| (place.center().y - line.center().y).abs() < 6.0 && place.left() > line.right()).unwrap();
+            let off = |place: &egui::Rect| (place.center().y - line.center().y).abs();
+            let beside = choices.iter().filter(|place| off(place) < 24.0 && place.left() > line.right());
+            let button = beside.min_by(|a, b| off(a).total_cmp(&off(b))).unwrap();
             shown.actions.clear();
             shown.click(button.center());
             assert_eq!(shown.prefs.check_for_updates, on);

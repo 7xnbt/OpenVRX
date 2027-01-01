@@ -18,25 +18,7 @@ macro_rules! call {
     ($interface:expr, $method:ident($($argument:expr),* $(,)?) -> struct $result:ty) => {{
         let interface: &$crate::common::Interface = &$interface;
         let method = interface.method(stringify!($method));
-        let mut result = ::std::mem::MaybeUninit::<$result>::uninit();
-        // SAFETY: the test passes what the header says.  Structures are
-        // returned through an address that comes before the arguments.
-        // (The arguments have to be in the block: it is the call.)
-        #[allow(clippy::missing_transmute_annotations, clippy::macro_metavars_in_unsafe)]
-        unsafe {
-            let returned = match interface.form {
-                $crate::common::Form::Object => ::std::mem::transmute::<
-                    _,
-                    unsafe extern "system" fn(*const ::std::ffi::c_void, *mut $result $(, $crate::any_type!($argument))*) -> *mut $result,
-                >(method)(interface.address, result.as_mut_ptr() $(, $argument)*),
-                $crate::common::Form::Table => ::std::mem::transmute::<
-                    _,
-                    unsafe extern "system" fn(*mut $result $(, $crate::any_type!($argument))*) -> *mut $result,
-                >(method)(result.as_mut_ptr() $(, $argument)*),
-            };
-            assert_eq!(returned, result.as_mut_ptr(), "callers may use the returned address");
-            result.assume_init()
-        }
+        $crate::call_for_struct!(interface, method, ($($argument),*) -> $result)
     }};
     ($interface:expr, $method:ident($($argument:expr),* $(,)?) $(-> $result:ty)?) => {{
         let interface: &$crate::common::Interface = &$interface;
@@ -59,6 +41,58 @@ macro_rules! call {
     }};
 }
 
+/// The call of a method that returns a structure, once its address is known.
+/// Structures are returned through an address that comes before the arguments.
+#[cfg(windows)]
+#[macro_export]
+macro_rules! call_for_struct {
+    ($interface:expr, $method:expr, ($($argument:expr),*) -> $result:ty) => {{
+        let (interface, method) = ($interface, $method);
+        let mut result = ::std::mem::MaybeUninit::<$result>::uninit();
+        // SAFETY: the test passes what the header says.  Structures are
+        // returned through an address that comes before the arguments.
+        // (The arguments have to be in the block: it is the call.)
+        #[allow(clippy::missing_transmute_annotations, clippy::macro_metavars_in_unsafe)]
+        unsafe {
+            let returned = match interface.form {
+                $crate::common::Form::Object => ::std::mem::transmute::<
+                    _,
+                    unsafe extern "system" fn(*const ::std::ffi::c_void, *mut $result $(, $crate::any_type!($argument))*) -> *mut $result,
+                >(method)(interface.address, result.as_mut_ptr() $(, $argument)*),
+                $crate::common::Form::Table => ::std::mem::transmute::<
+                    _,
+                    unsafe extern "system" fn(*mut $result $(, $crate::any_type!($argument))*) -> *mut $result,
+                >(method)(result.as_mut_ptr() $(, $argument)*),
+            };
+            assert_eq!(returned, result.as_mut_ptr(), "callers may use the returned address");
+            result.assume_init()
+        }
+    }};
+}
+
+/// The same on Linux, where it depends on the structure how it is returned.
+#[cfg(not(windows))]
+#[macro_export]
+macro_rules! call_for_struct {
+    ($interface:expr, $method:expr, ($($argument:expr),*) -> $result:ty) => {{
+        let (interface, method) = ($interface, $method);
+        // SAFETY: as in `call`.
+        #[allow(clippy::missing_transmute_annotations, clippy::macro_metavars_in_unsafe)]
+        unsafe {
+            match interface.form {
+                $crate::common::Form::Object => ::std::mem::transmute::<
+                    _,
+                    unsafe extern "C" fn(*const ::std::ffi::c_void $(, $crate::any_type!($argument))*) -> $result,
+                >(method)(interface.address $(, $argument)*),
+                $crate::common::Form::Table => ::std::mem::transmute::<
+                    _,
+                    unsafe extern "C" fn($($crate::any_type!($argument)),*) -> $result,
+                >(method)($($argument),*),
+            }
+        }
+    }};
+}
+
 /// The type is that of the argument.
 #[macro_export]
 macro_rules! any_type {
@@ -67,6 +101,11 @@ macro_rules! any_type {
     };
 }
 
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+pub mod vulkan;
+
+use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
 use std::ffi::{c_char, c_void, CStr, CString};
 
 use openvrx_openvr::abi::slots;
@@ -90,11 +129,15 @@ impl Library {
         stay_out_of_the_users_folder();
         let here = std::env::current_exe().expect("the test is a file");
         let folders = here.ancestors().skip(1).take(2);
-        let file = folders.map(|folder| folder.join("openvrx_openvr.dll")).find(|file| file.is_file());
-        let file = file.expect("cargo builds the library next to the test");
+        let file = folders.map(|folder| folder.join(format!("{DLL_PREFIX}openvrx_openvr{DLL_SUFFIX}"))).find(|file| file.is_file());
+        Self::of(&file.expect("cargo builds the library next to the test"))
+    }
+
+    /// The library in this file.
+    pub fn of(file: &std::path::Path) -> Self {
         // SAFETY: it is the library under test.  The function has this type.
         unsafe {
-            let library = libloading::Library::new(&file).expect("a library that can be loaded");
+            let library = libloading::Library::new(file).expect("a library that can be loaded");
             let factory: Factory = *library.get(b"VRClientCoreFactory\0").expect("the function that programs look for");
             let mut code = -1;
             let core = factory(c"IVRClientCore_003".as_ptr(), &mut code);
@@ -202,6 +245,12 @@ pub struct Interface {
 }
 
 impl Interface {
+    /// One that the test knows the methods of.
+    pub fn of(address: *const c_void, form: Form, methods: &[&'static str]) -> Self {
+        assert!(!address.is_null());
+        Self { name: "an interface".into(), address, form, methods: methods.to_vec() }
+    }
+
     /// Whether this version has the method.
     pub fn has(&self, method: &str) -> bool {
         self.methods.iter().any(|name| name.trim_start_matches('?') == method)

@@ -13,19 +13,18 @@ use openvrx_config::dome::{DOME_CAMERA_RANGE, DOME_SIZE_RANGE};
 
 use super::{configure, metres, span, Rows};
 use crate::state::{Action, State};
-use crate::ui::widgets::{line, touch, Span, Weight, BODY, SMALL};
+use crate::ui::rows::{HELP, PAD};
+use crate::ui::widgets::{line, touch, Span, Weight};
 
-/// Space around what fills a row.
-const PAD: f32 = 18.0;
 /// Space between two pictures.
 const GAP: f32 = 12.0;
 /// Pictures next to each other.
 const BESIDE: usize = 4;
 /// A picture's height in parts of its width.
 const SHAPE: f32 = 9.0 / 16.0;
-/// Room for a name below its picture, and for the title of the row.
-const NAME: f32 = 26.0;
-const TITLE: f32 = 44.0;
+/// Room for a name below its picture, and above and below all of them.
+const NAME: f32 = 28.0;
+const AROUND: f32 = 16.0;
 /// How large the place in the picture can be, and how high its camera was.
 const SIZE: Span = Span { min: *DOME_SIZE_RANGE.start(), max: *DOME_SIZE_RANGE.end(), step: 1.0, logarithmic: true };
 const CAMERA_HEIGHT: Span = span(DOME_CAMERA_RANGE, 0.05);
@@ -68,13 +67,12 @@ pub(super) fn choice(ui: &mut Ui, rows: &mut Rows, now: Option<&str>) -> Option<
     let width = (ui.available_width() - 2.0 * PAD - GAP * (BESIDE - 1) as f32) / BESIDE as f32;
     let size = vec2(width, width * SHAPE);
     let lines = count.div_ceil(BESIDE) as f32;
-    let row = rows.next(ui, TITLE + lines * (size.y + NAME) + (lines - 1.0) * GAP + 14.0).shrink2(vec2(PAD, 0.0));
-    line(ui, pos2(row.left(), row.top() + TITLE / 2.0), Align2::LEFT_CENTER, "Background", font::regular(BODY), p.text_strong, row.width());
+    let row = rows.next(ui, lines * (size.y + NAME) + (lines - 1.0) * GAP + 2.0 * AROUND).shrink2(vec2(PAD, 0.0));
     let mut clicked = None;
     for (index, background) in BACKGROUNDS.iter().map(Some).chain([None]).enumerate() {
         let (name, title) = background.map_or(("", "Plain colors"), |b| (b.name, b.title));
         let (column, down) = ((index % BESIDE) as f32, (index / BESIDE) as f32);
-        let min = pos2(row.left() + column * (width + GAP), row.top() + TITLE + down * (size.y + NAME + GAP));
+        let min = pos2(row.left() + column * (width + GAP), row.top() + AROUND + down * (size.y + NAME + GAP));
         let place = Rect::from_min_size(min, size + vec2(0.0, NAME));
         let on = now == Some(name);
         let touch = touch(ui, place, &format!("background:{index}"), true);
@@ -96,7 +94,7 @@ pub(super) fn choice(ui: &mut Ui, rows: &mut Rows, now: Option<&str>) -> Option<
         let ring = if on { Stroke::new(2.5, p.accent) } else { Stroke::new(1.5, with_alpha(p.text_strong, 0.15 + 0.4 * touch.hover)) };
         ui.painter().rect_stroke(picture, corner, ring, StrokeKind::Outside);
         let ink = if on { p.text_strong } else { p.text };
-        line(ui, pos2(place.center().x, place.bottom()), Align2::CENTER_BOTTOM, title, font::regular(SMALL), ink, width);
+        line(ui, pos2(place.center().x, place.bottom()), Align2::CENTER_BOTTOM, title, font::regular(HELP), ink, width);
         if touch.clicked && !on {
             clicked = Some(name);
         }
@@ -107,19 +105,17 @@ pub(super) fn choice(ui: &mut Ui, rows: &mut Rows, now: Option<&str>) -> Option<
 /// Whether the picture has a size, and once it has one, which.
 pub(super) fn size(ui: &mut Ui, rows: &mut Rows, state: &State, act: &mut Vec<Action>) {
     let dome = state.config.environment.dome;
-    let detail = if dome.enabled { "Its ground lies on your floor and stays there as you walk" } else { "Off: it is endlessly far away" };
-    switch!(ui, rows, state, act, "scaled", "Scale the place around you", detail, environment.dome.enabled);
+    switch!(ui, rows, state, act, "scaled", "Scale the place around you", "Its ground lies on your floor as you walk", environment.dome.enabled);
     if !dome.enabled {
         return;
     }
     if state.room.setup.as_ref().is_some_and(|room| room.floor_height.is_none()) {
-        rows.read(ui, "", "This can't be shown yet: OpenVRX has to know where your floor is. Set up your play area first.", None);
+        rows.read(ui, "", "This can't be shown yet. Set up your play area first, so that OpenVRX knows where your floor is.", None);
     }
-    let detail = "From the middle to the edge of the place";
-    number!(ui, rows, state, act, "scaled-size", "Size", detail, environment.dome.size, SIZE, |value| format!("{value:.0} m"));
+    number!(ui, rows, state, act, "scaled-size", "Size", "From the middle to the edge", environment.dome.size, SIZE, |value| format!("{value:.0} m"));
     let detail = "How high up the picture was taken";
     number!(ui, rows, state, act, "scaled-camera", "Camera height", detail, environment.dome.camera_height, CAMERA_HEIGHT, metres);
-    if rows.button(ui, "scaled-reset", "Back to defaults", "Size and camera height", Weight::Plain, "Reset", dome.is_changed()) {
+    if rows.button(ui, "scaled-reset", "Reset size and height", "", Weight::Plain, "Reset", dome.is_changed()) {
         act.push(configure("scaled-reset", (), |c, ()| c.environment.dome.reset()));
     }
 }

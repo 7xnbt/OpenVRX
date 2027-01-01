@@ -115,7 +115,7 @@ fn loudness(ui: &mut Ui, endpoint: Option<&Endpoint>, direction: Direction, act:
     };
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), if endpoint.is_some() { 84.0 } else { 46.0 }));
     let Some(endpoint) = endpoint else {
-        let missing = if direction == Direction::Output { "Windows has no sound output" } else { "Windows has no microphone" };
+        let missing = if direction == Direction::Output { crate::sound::NO_OUTPUT } else { crate::sound::NO_INPUT };
         line(ui, pos2(rect.left() + 14.0, rect.center().y), Align2::LEFT_CENTER, missing, font::regular(14.0), p.text_dim, rect.width() - 28.0);
         return;
     };

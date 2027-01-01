@@ -226,11 +226,12 @@ fn a_rescan_without_a_change_says_nothing() {
 
 #[test]
 fn new_drivers_are_used_at_once() {
+    use crate::drivers::LIBRARY;
     use openvrx_core::hardware::DriverMatch;
     let folder = std::env::temp_dir().join(format!("openvrx-hardware-{}-new-driver", std::process::id()));
-    let library = folder.join("bin").join("win64");
+    let library = folder.join("bin").join(LIBRARY.0);
     std::fs::create_dir_all(&library).unwrap();
-    std::fs::write(library.join("driver_lighthouse.dll"), b"").unwrap();
+    std::fs::write(library.join(format!("driver_lighthouse.{}", LIBRARY.1)), b"").unwrap();
 
     let scene = Scene::new(ONLY_REPORTS, |pc| pc.devices = vive(&port(6), "LHR-00000001"));
     assert!(matches!(scene.next().report.items[0].driver, DriverMatch::Missing { .. }));

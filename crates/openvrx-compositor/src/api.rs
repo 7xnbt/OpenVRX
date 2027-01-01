@@ -18,8 +18,9 @@ use openvrx_ipc::session::{AppErrorCode, AppKind, AppLimits, OverlayState, Sky, 
 use openvrx_ipc::shared::{MirrorBlock, NamedEvent, RuntimeBlock, SessionBlock, SharedBlock};
 use openvrx_ipc::status::{CompositorStatus, RefreshTiming};
 
-/// Where a handle belongs, that there is none.  On Linux programs don't get a
-/// fence yet; the handles there will be numbers of file descriptors.
+/// Where a handle belongs, that there is none.  On Windows handles are NT
+/// handles of this process, and on Linux numbers of parcels
+/// (`openvrx_ipc::descriptors`).
 pub const NO_HANDLE: u64 = 0;
 
 /// Why the compositor couldn't do something, with the code an application
@@ -216,8 +217,9 @@ pub struct SessionActivity {
 
 /// A compositor.
 pub trait CompositorApi: Send + Sync {
-    /// LUID of the graphics adapter the textures are on, `None` while there
-    /// is no working graphics device, and on Linux.
+    /// LUID of the graphics adapter the textures are on, or what takes its place
+    /// on Linux (`openvrx_vulkan::Card::number`).  `None` while there is no
+    /// working graphics device.
     fn adapter_luid(&self) -> Option<u64>;
 
     /// The formats of [`openvrx_ipc::formats::FORMATS`] that the adapter

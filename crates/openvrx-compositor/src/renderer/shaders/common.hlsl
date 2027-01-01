@@ -33,6 +33,19 @@ float3 view_ray(float2 pixel) {
     return float3(lerp(fov.x, fov.y, uv.x), lerp(fov.z, fov.w, uv.y), -1.0);
 }
 
+// How the user wants the finished picture to look; only programs whose names end
+// with `_graded_ps` have it.  `paint/grade.rs` fills it in.
+cbuffer Grade : register(b2) {
+    // What red, green and blue are multiplied with.  w: how much of that is
+    // taken back where it is bright.
+    float4 grade_light;
+    // The gamma curve: its power, what is added before it, and what is taken
+    // away and multiplied with after it.
+    float4 grade_curve;
+    // Contrast, the middle it turns around, and the saturation.
+    float4 grade_shape;
+};
+
 float3 to_linear(float3 c) {
     c = max(c, 0.0);
     return lerp(pow((c + 0.055) / 1.055, 2.4), c / 12.92, step(c, 0.04045));
@@ -54,4 +67,28 @@ float3 dithered(float3 c, float2 pixel) {
 // A soft shoulder, so that the sun doesn't clip to a hard spot.
 float3 toned(float3 c) {
     return c / (1.0 + 0.18 * max(max(c.r, c.g), c.b));
+}
+
+// The very last thing that happens to a picture: the user's colours.  In and out
+// is linear light from 0 to 1; the image it comes from and the target have eight
+// bits each, gamma-encoded.  Black stays black.
+float3 graded(float3 c, float2 pixel) {
+    c = saturate(c) * grade_light.rgb;
+    c /= 1.0 + grade_light.w * max(max(c.r, c.g), c.b);
+    // As the eye sees it, more or less.
+    float3 seen = sqrt(c);
+    // Not every card's `pow` leaves a colour as it is for a power of 1.
+    if (grade_curve.x != 1.0) {
+        seen = (pow(max(seen + grade_curve.y, 1e-3), grade_curve.x) - grade_curve.z) * grade_curve.w;
+    }
+    // Steepest in the middle, and both ends stay where they are.
+    seen += grade_shape.x * seen * (1.0 - seen) * (seen - grade_shape.y);
+    c = seen * seen;
+    c = saturate(lerp(dot(c, float3(0.2126, 0.7152, 0.0722)), c, grade_shape.z));
+    // What falls between two steps of the target becomes one or the other by
+    // chance, or steep parts of the curve would show as bands.  Less than half a
+    // step, unlike `dithered`, so that what is a step already stays plain, and
+    // nothing at all in black.
+    float3 steps = max(2.275 * pow(max(c, 1e-5), 0.5833), 1.0 / 12.92) / 255.0;
+    return saturate(c + (hash(pixel + 0.5) - 0.5) * 0.9 * min(steps, 2.0 * c));
 }

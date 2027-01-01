@@ -137,27 +137,103 @@ fn titles(query: &str) -> Vec<(&'static str, &'static str)> {
 #[test]
 fn settings_are_found_by_what_people_call_them() {
     for (query, title, page) in [
-        ("IPD", "IPD adjustment", "Video"),
-        ("eye distance", "IPD adjustment", "Video"),
+        ("IPD", "Eye distance (IPD)", "Video"),
+        ("eye distance", "Eye distance (IPD)", "Video"),
+        ("ipd adjustment", "Eye distance (IPD)", "Video"),
+        ("fade to the surroundings when a game hangs", "Fade out when a game hangs", "Video"),
+        ("available to apps", "Use in games", "Devices"),
+        ("launch at login", "Open at sign-in", "Startup"),
         ("supersampling", "Render resolution", "Video"),
         ("haptics", "Vibration", "Devices"),
         ("mic", "Microphone", "Audio"),
-        ("boundary height", "Height", "Play Area"),
+        ("boundary height", "Height", "Play area"),
         ("turn off controllers", "Turn unused devices off", "Devices"),
         ("tracker foot", "Worn on", "Devices"),
-        ("chaperone", "Show the boundary", "Play Area"),
-        ("jitter", "Filter tracking", "Tracking"),
+        ("chaperone", "Show the boundary", "Play area"),
+        ("jitter", "Strength", "Tracking"),
         ("vive controllers calibration", "Tracker on your headset", "Tracking"),
-        ("bluetooth", "Bluetooth", "Bluetooth"),
+        ("bluetooth", "Base stations", "Base stations"),
         ("accent", "Accent color", "Personalize"),
         ("replace picture", "Each device icon", "Personalize"),
         ("scale the surroundings", "Scene", "Personalize"),
-        ("act as steamvr", "Act as SteamVR while OpenVRX runs", "Startup / Shutdown"),
+        ("act as steamvr", "Act as SteamVR", "Startup"),
     ] {
         assert!(titles(query).contains(&(title, page)), "{query}: {:?}", titles(query));
     }
     assert!(found("toaster").is_empty() && found("  ").is_empty());
     assert!(found("ipd toaster").is_empty(), "every word has to occur");
+}
+
+/// Who learned the titles of before 0.1.4 still finds everything by them.
+#[test]
+fn settings_are_found_by_what_they_were_called() {
+    for (old, title, page) in [
+        ("IPD adjustment", "Eye distance (IPD)", "Video"),
+        ("IPD override", "Eye distance (IPD)", "Video"),
+        ("Frame rate cap", "Frame rate limit", "Video"),
+        ("Fade to the surroundings when a game hangs", "Fade out when a game hangs", "Video"),
+        ("Available to apps", "Use in games", "Devices"),
+        ("Headset lying still counts as taken off", "Pause when the headset lies still", "Devices"),
+        ("Pause VR when the computer is locked", "Pause when the PC is locked", "Devices"),
+        ("Exit OpenVRX", "Close OpenVRX when unused", "Devices"),
+        ("Turn devices off when OpenVRX ends", "Turn devices off on exit", "Devices"),
+        ("Base station power management", "Power", "Base stations"),
+        ("When OpenVRX ends", "When not in use", "Base stations"),
+        ("Follow the headset", "Switch to the headset", "Audio"),
+        ("Give Windows its devices back", "Switch back afterwards", "Audio"),
+        ("Mirror to desktop", "Also play on the PC", "Audio"),
+        ("Enable the camera", "Use the camera", "Camera"),
+        ("Double-click the system button", "Show with a double-click", "Camera"),
+        ("Show it", "View", "Camera"),
+        ("Distance of the room", "Room distance", "Camera"),
+        ("System button opens it", "Open with the system button", "Dashboard"),
+        ("Dashboard opens on", "Opens on", "Dashboard"),
+        ("Dim the application", "Dim the game", "Dashboard"),
+        ("Pointer steadiness", "Steadiness", "Dashboard"),
+        ("Pointer length", "Length", "Dashboard"),
+        ("Recent ones on top", "Recent games on top", "Dashboard"),
+        ("Detached width", "Width", "Dashboard"),
+        ("Detached curvature", "Curvature", "Dashboard"),
+        ("Come along when I turn away", "Follow me", "Dashboard"),
+        ("Desktop opacity", "Opacity", "Dashboard"),
+        ("Use it while the dashboard is closed", "Use it in games", "Dashboard"),
+        ("Lean on a hand", "Tilt on a hand", "Dashboard"),
+        ("Buttons beside the panel", "Side buttons", "Dashboard"),
+        ("On the bar", "Layout", "Dashboard"),
+        ("Bottom bar", "Batteries", "Dashboard"),
+        ("Detached desktop", "Desktop outside the dashboard", "Dashboard"),
+        ("Theater and hand", "Desktop outside the dashboard", "Dashboard"),
+        ("Asynchronous reprojection", "Smooth late frames", "Video"),
+        ("Filtering", "Smooth tracking", "Tracking"),
+        ("Filter tracking", "Strength", "Tracking"),
+        ("Boundary in the headset", "Boundary", "Play area"),
+        ("Ready-made looks", "Preset", "Play area"),
+        ("Starts to appear at", "Appears at", "Play area"),
+        ("Fully there at", "Fully visible at", "Play area"),
+        ("Own distance for the hands", "Own distance for controllers", "Play area"),
+        ("Reach along the edge", "Visible width", "Play area"),
+        ("Always show it", "Always show the line", "Play area"),
+        ("Whole boundary outside", "Color everything when outside", "Play area"),
+        ("Close the game that is running when another starts", "Close the running game when another starts", "Apps"),
+        ("Applications with their own settings", "Apps with their own settings", "Apps"),
+        ("For single applications", "For single apps", "Import from SteamVR"),
+        ("Launch at login", "Open at sign-in", "Startup"),
+        ("Start the runtime with OpenVRX", "Start VR when OpenVRX opens", "Startup"),
+        ("Stop the runtime on exit", "Stop VR when OpenVRX closes", "Startup"),
+        ("Start-up animation", "Startup animation", "Startup"),
+        ("Show Getting Started", "Show the guide next time", "Startup"),
+        ("Act as SteamVR while OpenVRX runs", "Act as SteamVR", "Startup"),
+        ("Games start the runtime", "Games start VR", "Startup"),
+        ("Warn when SteamVR runs too", "Warn when SteamVR is running", "Startup"),
+        ("Look for drivers nothing registered", "Look for unregistered drivers", "Drivers"),
+        ("Tell me when a headset's driver is off", "Warn when a headset's driver is off", "Drivers"),
+        ("Drivers you added", "Your own drivers", "Drivers"),
+        ("Where devices come from", "Device sources", "Drivers"),
+        ("Startup / Shutdown", "Startup", "Startup"),
+        ("Bluetooth", "Base stations", "Base stations"),
+    ] {
+        assert!(titles(old).contains(&(title, page)), "{old}: {:?}", titles(old));
+    }
 }
 
 #[test]
@@ -166,7 +242,7 @@ fn what_is_called_so_comes_before_what_is_only_about_it() {
     assert_eq!(titles("audio")[0], ("Audio", "Audio"));
     let sound = titles("sound");
     let place = |title| sound.iter().position(|(found, _)| *found == title).expect("it is found");
-    assert!(place("Sound") < place("Follow the headset"), "{sound:?}");
+    assert!(place("Sound") < place("Switch to the headset"), "{sound:?}");
 }
 
 #[test]
@@ -174,6 +250,18 @@ fn every_group_of_personalize_is_found() {
     for (section, title, _) in personalize::groups() {
         assert!(found(title).iter().any(|hit| hit.section == Some(section) && hit.title() == title), "{title}");
     }
+}
+
+#[test]
+fn a_hit_inside_a_fold_opens_it() {
+    let mut shown = Shown::new("fold");
+    let hit = found("asynchronous reprojection")[0];
+    shown.frame(Vec::new(), |window, page| window.go(Page::Video, page.now));
+    let output = (0..5).map(|_| shown.frame(Vec::new(), |_, _| {})).last().unwrap();
+    assert!(place_of(&output, "Smooth late frames").is_empty(), "it is folded away");
+    shown.frame(Vec::new(), |window, page| window.open(hit, page));
+    let output = (0..14).map(|_| shown.frame(Vec::new(), |_, _| {})).last().unwrap();
+    assert!(!place_of(&output, "Smooth late frames").is_empty(), "it can be seen");
 }
 
 /// Fails when a page calls something differently than [`CARDS`] does.

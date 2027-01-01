@@ -27,10 +27,10 @@ pub fn show_mode(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
         }
     });
     let auto = &mut ctx.prefs.auto_mode;
-    widgets::setting_row(ui, "Change by itself", "Choosing light or dark above turns this off", |ui| {
+    widgets::setting_row(ui, "Change by itself", "", |ui| {
         ui.add_enabled_ui(platform::AUTO_MODE_SUPPORTED, |ui| {
             let options = Follow::ALL.map(|follow| (follow, follow.label()));
-            widgets::segmented(ui, "follow", &mut auto.follow, &options);
+            widgets::dropdown(ui, "follow", &mut auto.follow, &options);
         });
     });
     match auto.follow {
@@ -105,7 +105,7 @@ pub fn show_accent(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
         Mode::Light => look.swatches.slate,
         Mode::Dark => look.swatches.sky,
     };
-    let detail = "Automatic: the palette's slate, or its sky in dark mode. It is changed a little where it couldn't be seen.";
+    let detail = "For buttons, links and what is selected";
     editors::optional_color(ui, "Accent", detail, &mut look.accent, automatic);
     // What it looks like in use; neither can be clicked.
     let p = Palette::of(look);
@@ -124,6 +124,22 @@ fn example_button(ui: &mut Ui, p: &Palette, text: &str) {
     ui.painter().galley(rect.center() - galley.size() * 0.5, galley, p.accent_ink);
 }
 
+/// A color at the right end of a line and its words before it.  The color has
+/// the room it needs, whatever the size of the text.
+fn color_line<R>(ui: &mut Ui, field: impl FnOnce(&mut Ui) -> R, words: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+            field(ui);
+            ui.with_layout(Layout::left_to_right(egui::Align::Center), words);
+        });
+    });
+}
+
+/// What a color is for, cut short where there is no room.
+fn meaning(ui: &mut Ui, text: &str) {
+    ui.add(egui::Label::new(RichText::new(text).font(font::regular(12.5)).color(palette().text_dim)).truncate());
+}
+
 // ---------------------------------------------------------------------------
 // Palette
 
@@ -136,10 +152,9 @@ pub fn show_palette(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     let p = palette();
     let mut swatches = ctx.prefs.look.swatches;
     for ((name, color), role) in swatches.named_mut().into_iter().zip(ROLES) {
-        ui.horizontal(|ui| {
+        color_line(ui, |ui| editors::color_field(ui, name, color), |ui| {
             ui.label(RichText::new(name).font(font::semibold(13.0)).color(p.text_strong));
-            ui.label(RichText::new(role).font(font::regular(12.5)).color(p.text_dim));
-            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| editors::color_field(ui, name, color));
+            meaning(ui, role);
         });
     }
     if swatches != ctx.prefs.look.swatches {
@@ -175,18 +190,17 @@ pub fn show_status(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
         }
     });
     ui.add_space(4.0);
-    for (name, meaning, color, shown) in [
+    for (name, what, color, shown) in [
         ("Good", "connected, tracking", &mut colors.ok, p.ok),
         ("Attention", "low battery, tracking lost", &mut colors.warn, p.warn),
         ("Wrong", "errors", &mut colors.bad, p.bad),
-        ("Information", "everything else worth knowing", &mut colors.info, p.info),
+        ("Information", "anything else to know", &mut colors.info, p.info),
     ] {
-        ui.horizontal(|ui| {
+        color_line(ui, |ui| editors::color_field(ui, name, color), |ui| {
             // As it is used, which can be a little darker or lighter.
             ui.label(RichText::new(icons::CIRCLE).font(font::icon(12.0)).color(shown));
             ui.label(RichText::new(name).font(font::semibold(13.0)).color(shown));
-            ui.label(RichText::new(meaning).font(font::regular(12.5)).color(p.text_dim));
-            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| editors::color_field(ui, name, color));
+            meaning(ui, what);
         });
     }
 }
@@ -216,4 +230,38 @@ pub fn show_devices(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
             .font(font::regular(12.5))
             .color(palette().text_dim),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::{pos2, vec2, CentralPanel, Pos2, RawInput, Rect, Sense};
+
+    use super::*;
+
+    #[test]
+    fn long_words_leave_the_color_its_room() {
+        const FIELD: f32 = 90.0;
+        let ctx = egui::Context::default();
+        openvrx_brand::theme::install_fonts(&ctx);
+        let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(260.0, 200.0)));
+        let (mut field, mut words) = (Rect::NOTHING, Rect::NOTHING);
+        for _ in 0..2 {
+            let input = RawInput { screen_rect, ..Default::default() };
+            let _ = ctx.run(input, |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    color_line(
+                        ui,
+                        |ui| field = ui.allocate_exact_size(vec2(FIELD, 20.0), Sense::hover()).0,
+                        |ui| {
+                            meaning(ui, "far more words than there is room for beside this color");
+                            words = ui.min_rect();
+                        },
+                    );
+                });
+            });
+        }
+        assert_eq!(field.width(), FIELD);
+        assert!(words.width() > 50.0 && words.right() <= field.left(), "{words} beside {field}");
+        assert!(Rect::from_min_max(pos2(0.0, 0.0), pos2(260.0, 200.0)).contains_rect(field), "{field}");
+    }
 }

@@ -3,6 +3,7 @@
 use std::ffi::CStr;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::Instant;
 
 use openvrx_core::device::DeviceClass;
 use openvrx_core::display::{
@@ -19,6 +20,7 @@ use crate::openvr::driver_side::{call, DIRECT_MODE, DISPLAY, VIRTUAL_DISPLAY};
 use crate::openvr::types::Matrix34;
 use crate::openvr::{returned, DirectModeVtable, DisplayVtable, Pointer, ServerDeviceVtable, VirtualDisplayVtable};
 use crate::output::{DirectMode, VirtualScreen};
+use crate::status::HostEvent;
 use crate::sync::{lock, read, write};
 
 /// Cells across and down in which a lens is sampled, unless the driver asks
@@ -142,6 +144,11 @@ impl Screen {
             let mut overrides = lock(&self.overrides);
             let before = *overrides;
             change(&mut overrides);
+            // The places come from the same measurement as the IPD, with the
+            // same noise.
+            if before.eye_to_head.zip(overrides.eye_to_head).is_some_and(|(before, now)| crate::ipd::eyes_rest(&before, &now)) {
+                overrides.eye_to_head = before.eye_to_head;
+            }
             if *overrides == before {
                 return;
             }
@@ -237,6 +244,9 @@ pub(crate) fn refresh(shared: &Shared, driver: &Driver, run: &Run, device: &Driv
     if device.class != DeviceClass::HeadMountedDisplay || !device.active() {
         return;
     }
+    if let Some(metres) = shared.ipd.look_after(Instant::now()) {
+        shared.report(HostEvent::HeadsetIpd { metres });
+    }
     let changed = screen.changed.swap(0, Ordering::AcqRel);
     let Some(parts) = screen.parts.get().filter(|_| changed != 0) else {
         return;
@@ -280,21 +290,19 @@ pub(crate) fn refresh(shared: &Shared, driver: &Driver, run: &Run, device: &Driv
         }
         return;
     }
+    #[cfg(windows)]
+    let problem = None;
+    // The compositor hands no pictures to drivers on Linux yet.  The display is
+    // there all the same: programs run with it, and the VR View shows them.
     #[cfg(not(windows))]
-    if !matches!(output(shared, run, parts).0, HeadsetOutput::Display) {
-        // The pictures would go to the driver as textures that two programs
-        // share, and there are none of those on Linux yet.
-        driver.set_problem(shared, "display", Some(NO_PICTURES_FOR_DRIVERS.into()));
-        if lock(&screen.published).take().is_some() {
-            device.entry.publish_display(None, bus);
-        }
-        return;
-    }
-    driver.set_problem(shared, "display", None);
+    let problem = (!matches!(output(shared, run, parts).0, HeadsetOutput::Display)).then(|| NO_PICTURES_FOR_DRIVERS.into());
+    driver.set_problem(shared, "display", problem);
     let size = [geometry.eyes[0].viewport.width, geometry.eyes[0].viewport.height];
     device.entry.publish_display_modes(display_modes(&properties, size));
 
-    let is_new = published.as_ref().is_none_or(|published| *published.geometry() != geometry);
+    // Eyes that only move are nothing to tell each time: a knob that is
+    // turned moves them ten times a second, and the log says where it rests.
+    let is_new = published.as_ref().is_none_or(|published| !geometry.is_same_but_for_places(&published.geometry()));
     if is_new {
         tell_geometry(properties.string(prop::SERIAL_NUMBER).unwrap_or_default(), &geometry, &overrides);
     }
@@ -631,6 +639,25 @@ mod tests {
         assert_eq!(eye_positions(&properties, &overrides, offset(0.5)), [TURNED; 2], "the panels stay turned whatever programs draw with");
         let nonsense = Overrides { eye_to_head: Some([[[f32::NAN; 4]; 3]; 2]), ..Overrides::default() };
         assert_eq!(eye_positions(&properties, &nonsense, offset(0.0))[1][0][3], 0.032, "it can't be used");
+    }
+
+    #[test]
+    fn noise_in_the_places_of_the_eyes_is_no_change() {
+        let screen = Screen::default();
+        let changes = |ipd: f32| {
+            let mut eyes = [TURNED; 2];
+            (eyes[0][0][3], eyes[1][0][3]) = (-ipd / 2.0, ipd / 2.0);
+            screen.change_overrides(|display| display.eye_to_head = Some(eyes));
+            screen.changed.swap(0, Ordering::AcqRel) != 0
+        };
+        assert!(changes(0.06142), "the first ones");
+        // What an Index reports while nobody touches it.
+        for ipd in [0.06141, 0.06143, 0.06144, 0.06142, 0.06141] {
+            assert!(!changes(ipd), "{ipd}");
+        }
+        assert!(changes(0.06152) && !changes(0.06150), "a step counts, and noise around it doesn't");
+        screen.change_overrides(|display| display.render_size = Some([1, 2]));
+        assert_eq!(screen.changed.swap(0, Ordering::AcqRel), dirty::GEOMETRY);
     }
 
     #[test]

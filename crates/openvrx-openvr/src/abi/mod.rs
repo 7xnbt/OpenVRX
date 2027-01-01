@@ -3,8 +3,13 @@
 //! Programs get an interface in one of two forms.  C++ programs get an
 //! object whose first field points to a table of functions, and every call
 //! passes the object first.  Programs in C# or C get the table of functions
-//! itself, and calls pass nothing in addition.  A method that returns a
-//! structure gets the address for it as the first argument, after the object.
+//! itself, and calls pass nothing in addition.
+//!
+//! Methods that return a structure are where the systems differ.  Visual C++
+//! always wants the address for the result, after the object, and gets it
+//! back.  On Linux the address comes before the object, and a structure of up
+//! to 16 bytes needs none because it is returned in registers; that is what
+//! Rust's own `extern "C"` does with a `repr(C)` structure.
 //!
 //! An interface here is a list of [`Method`]s, made of ordinary Rust
 //! functions:
@@ -157,6 +162,7 @@ macro_rules! handlers {
             R: StructAnswer,
             $($argument: Argument,)*
         {
+            #[cfg(windows)]
             const OBJECT: *const c_void = {
                 unsafe extern "system" fn call<F, R, $($argument),*>(_object: *mut c_void, result: *mut R, $($value: $argument::Raw),*) -> *mut R
                 where
@@ -171,6 +177,7 @@ macro_rules! handlers {
                 }
                 call::<F, R, $($argument),*> as *const c_void
             };
+            #[cfg(windows)]
             const TABLE: *const c_void = {
                 unsafe extern "system" fn call<F, R, $($argument),*>(result: *mut R, $($value: $argument::Raw),*) -> *mut R
                 where
@@ -182,6 +189,32 @@ macro_rules! handlers {
                     let answer = guard::serve_struct::<F, R>(|program| function::<F>()(program, $(unsafe { $argument::from_raw($value) }),*));
                     // SAFETY: the caller made room for the structure.
                     unsafe { arguments::store(result, answer) }
+                }
+                call::<F, R, $($argument),*> as *const c_void
+            };
+            #[cfg(not(windows))]
+            const OBJECT: *const c_void = {
+                unsafe extern "C" fn call<F, R, $($argument),*>(_object: *mut c_void, $($value: $argument::Raw),*) -> R
+                where
+                    F: Fn(&Program, $($argument),*) -> R + Copy + 'static,
+                    R: StructAnswer,
+                    $($argument: Argument,)*
+                {
+                    // SAFETY: as above.
+                    guard::serve_struct::<F, R>(|program| function::<F>()(program, $(unsafe { $argument::from_raw($value) }),*))
+                }
+                call::<F, R, $($argument),*> as *const c_void
+            };
+            #[cfg(not(windows))]
+            const TABLE: *const c_void = {
+                unsafe extern "C" fn call<F, R, $($argument),*>($($value: $argument::Raw),*) -> R
+                where
+                    F: Fn(&Program, $($argument),*) -> R + Copy + 'static,
+                    R: StructAnswer,
+                    $($argument: Argument,)*
+                {
+                    // SAFETY: as above.
+                    guard::serve_struct::<F, R>(|program| function::<F>()(program, $(unsafe { $argument::from_raw($value) }),*))
                 }
                 call::<F, R, $($argument),*> as *const c_void
             };

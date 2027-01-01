@@ -12,9 +12,10 @@ use openvrx_config::headset::{
 };
 use openvrx_config::{BoundaryConfig, HexColor, RuntimeConfig};
 
-use super::{configure, group, metres, note, percent, span, wall_colors, Rows, Span, WALLS};
+use super::{configure, group, metres, percent, ready_made, span, wall_colors, Rows, Span, WALLS};
 use crate::state::{Action, State};
-use crate::ui::widgets::{self, line, touch, Weight, SMALL};
+use crate::ui::rows::{HELP, PAD};
+use crate::ui::widgets::{line, touch, Weight};
 
 /// SteamVR's dense, medium and sparse grids, as cell sizes in metres.
 const GRIDS: [(&str, f32); 3] = [("Dense", 0.2), ("Medium", 0.34), ("Sparse", 0.6)];
@@ -26,13 +27,10 @@ fn centimetres(value: f32) -> String {
     format!("{:.1} cm", value * 100.0)
 }
 
-/// The same length for those who think in feet, and what it is about.
-fn feet(value: f32, what: &str) -> String {
-    format!("{:.1} ft {what}", value * 3.280_84)
+/// The same length for those who think in feet.
+fn feet(value: f32) -> String {
+    format!("{:.1} ft", value * 3.280_84)
 }
-
-/// From where something is measured.
-const FROM: &str = "from the edge";
 
 /// The names of the styles, short enough for their pictures.
 fn short_label(style: BoundaryStyle) -> &'static str {
@@ -50,16 +48,14 @@ const OPACITY: Span = span(OPACITY_RANGE, 0.05);
 /// Where a moving pattern goes.
 pub(super) fn movement_words(style: BoundaryStyle, reduced: bool) -> &'static str {
     if reduced {
-        "Still while the app reduces motion"
+        "Still while motion is reduced"
     } else if style.moves_up() {
-        "Slowly upwards, each second"
+        "Moves upwards"
     } else {
-        "Slowly along the walls, each second"
+        "Moves along the walls"
     }
 }
 
-/// Space around what fills a row.
-const PAD: f32 = 18.0;
 /// Space between two pictures.
 const GAP_X: f32 = 8.0;
 /// Pixels of a style's picture, more than its points: the panel is close.
@@ -85,13 +81,13 @@ fn pictures(ui: &Ui, color: HexColor) -> Vec<TextureHandle> {
 fn styles(ui: &mut Ui, rows: &mut Rows, boundary: &BoundaryConfig) -> Option<BoundaryStyle> {
     let p = palette();
     let count = BoundaryStyle::ALL.len() as f32;
-    let row = rows.next(ui, 104.0).shrink2(vec2(PAD, 0.0));
+    let row = rows.next(ui, 100.0).shrink2(vec2(PAD, 0.0));
     let width = (row.width() - GAP_X * (count - 1.0)) / count;
     let size = Vec2::new(width, width * PICTURE[1] as f32 / PICTURE[0] as f32);
     let mut clicked = None;
     for (index, (style, texture)) in BoundaryStyle::ALL.into_iter().zip(pictures(ui, boundary.color)).enumerate() {
-        let min = pos2(row.left() + index as f32 * (width + GAP_X), row.top() + 16.0);
-        let place = Rect::from_min_size(min, size + vec2(0.0, 24.0));
+        let min = pos2(row.left() + index as f32 * (width + GAP_X), row.top() + 8.0);
+        let place = Rect::from_min_size(min, size + vec2(0.0, 28.0));
         let on = style == boundary.style;
         let touch = touch(ui, place, &format!("style:{index}"), true);
         let picture = Rect::from_min_size(touch.rect.min, size * (touch.rect.width() / place.width()));
@@ -100,7 +96,7 @@ fn styles(ui: &mut Ui, rows: &mut Rows, boundary: &BoundaryConfig) -> Option<Bou
         let ring = if on { Stroke::new(2.5, p.accent) } else { Stroke::new(1.5, with_alpha(p.text_strong, 0.15 + 0.4 * touch.hover)) };
         ui.painter().rect_stroke(picture, metrics::corner(4), ring, StrokeKind::Outside);
         let ink = if on { p.text_strong } else { p.text };
-        line(ui, pos2(place.center().x, place.bottom()), Align2::CENTER_BOTTOM, short_label(style), font::regular(SMALL), ink, width + GAP_X);
+        line(ui, pos2(place.center().x, place.bottom()), Align2::CENTER_BOTTOM, short_label(style), font::regular(HELP), ink, width + GAP_X);
         if touch.clicked && !on {
             clicked = Some(style);
         }
@@ -108,13 +104,11 @@ fn styles(ui: &mut Ui, rows: &mut Rows, boundary: &BoundaryConfig) -> Option<Bou
     clicked
 }
 
-/// The ready-made looks, over the whole width of a row.
+/// The ready-made looks.
 fn looks(ui: &mut Ui, rows: &mut Rows, boundary: &BoundaryConfig) -> Option<BoundaryPreset> {
-    let row = rows.next(ui, 62.0);
-    let place = Rect::from_center_size(row.center(), vec2(row.width() - 2.0 * PAD, 42.0));
     let now = BoundaryPreset::of(boundary);
     let selected = BoundaryPreset::ALL.iter().position(|preset| Some(*preset) == now);
-    let clicked = widgets::segments(ui, place, "look", &BoundaryPreset::ALL.map(BoundaryPreset::label), selected)?;
+    let clicked = ready_made(ui, rows, "look", &BoundaryPreset::ALL.map(BoundaryPreset::label), selected)?;
     Some(BoundaryPreset::ALL[clicked])
 }
 
@@ -154,16 +148,15 @@ fn own_color(
 /// The color and opacity of the line on the floor, which are the walls'
 /// unless it has its own.
 fn own_line(ui: &mut Ui, rows: &mut Rows, boundary: &BoundaryConfig, act: &mut Vec<Action>) {
-    let title = ("Line in its own color", "Otherwise the walls' color");
+    let title = ("Own color for the line", "");
     own_color(ui, rows, "floor-color", title, boundary.floor_color, boundary.color, |c, v| c.boundary.floor_color = v, act);
     let opacity = boundary.floor_opacity;
-    if let Some(on) = rows.toggle(ui, "floor-opacity-own", "Line with its own opacity", "Otherwise the walls'", opacity.is_some()) {
+    if let Some(on) = rows.toggle(ui, "floor-opacity-own", "Own opacity for the line", "", opacity.is_some()) {
         act.push(configure("floor-opacity", on.then_some(boundary.wall_opacity()), |c, v| c.boundary.floor_opacity = v));
     }
     if opacity.is_some() {
         let drawn = boundary.floor_line_opacity();
-        let detail = "Also of the glow and the filled floor";
-        if let Some(value) = rows.slider(ui, "floor-opacity", "Its opacity", detail, drawn, OPACITY, &percent(drawn)) {
+        if let Some(value) = rows.slider(ui, "floor-opacity", "Its opacity", "", drawn, OPACITY, &percent(drawn)) {
             act.push(configure("floor-opacity", Some(value), |c, v| c.boundary.floor_opacity = v));
         }
     }
@@ -171,200 +164,195 @@ fn own_line(ui: &mut Ui, rows: &mut Rows, boundary: &BoundaryConfig, act: &mut V
 
 pub(super) fn boundary(ui: &mut Ui, state: &State, act: &mut Vec<Action>) {
     let boundary = &state.config.boundary;
-    group(ui, "Edge of the play area", |ui, rows| {
-        let detail = boundary.stays_away().unwrap_or("When you come close to it");
-        switch!(ui, rows, state, act, "boundary.enabled", "Show it", detail, boundary.enabled);
-        if !boundary.enabled {
-            return;
-        }
-        if let Some(look) = looks(ui, rows, boundary) {
-            act.push(configure("look", look, |c, v| c.boundary = v.applied_to(&c.boundary)));
-        }
-        if let Some(style) = styles(ui, rows, boundary) {
-            act.push(configure("style", style, |c, v| c.boundary.style = v));
-        }
-        // Without walls these are the line's.
-        let (colors, selected) = wall_colors(boundary.main_color());
-        let detail = if boundary.style.has_walls() { "Of the walls" } else { "" };
-        if let Some(index) = rows.colors(ui, "wall-color", "Color", detail, &colors, selected) {
-            act.push(configure("wall-color", WALLS[index], |c, v| c.boundary.set_main_color(HexColor(v))));
-        }
-        let opacity = boundary.main_opacity();
-        if let Some(value) = rows.slider(ui, "wall-opacity", "Opacity", "Right in front of it", opacity, OPACITY, &percent(opacity)) {
-            act.push(configure("wall-opacity", value, |c, v| c.boundary.set_main_opacity(v)));
-        }
-        if !boundary.style.has_walls() {
-            return;
-        }
-        switch!(ui, rows, state, act, "ceiling", "Up to the ceiling", "Walls as high as you can look", boundary.to_ceiling);
-        if !boundary.to_ceiling {
-            number!(
-                ui,
-                rows,
-                state,
-                act,
-                "wall-height",
-                "Height",
-                &feet(boundary.height, "above the floor"),
-                boundary.height,
-                span(BOUNDARY_HEIGHT_RANGE, 0.1),
-                metres
-            );
-            let detail = "How much of the walls fades away";
-            number!(ui, rows, state, act, "top-fade", "Fade at the top", detail, boundary.top_fade, span(TOP_FADE_RANGE, 0.05), percent);
-        }
-        if boundary.style.has_cells() {
-            let selected = GRIDS.iter().position(|(_, size)| (boundary.grid_size - size).abs() < 0.005);
-            let detail = "As dense as SteamVR's grids";
-            if let Some(index) = rows.choice(ui, "boundary-grid", "Pattern", detail, &GRIDS.map(|(name, _)| name), selected) {
-                act.push(configure("grid-size", GRIDS[index].1, |c, v| c.boundary.grid_size = v));
-            }
-            if let Some(value) =
-                rows.slider(ui, "grid-size", "Cell size", "", boundary.grid_size, span(GRID_SIZE_RANGE, 0.01), &centimetres(boundary.grid_size))
-            {
-                act.push(configure("grid-size", value, |c, v| c.boundary.grid_size = v));
-            }
-        }
-        if boundary.style == BoundaryStyle::Posts {
-            let spacing = span(POST_SPACING_RANGE, 0.05);
-            number!(ui, rows, state, act, "post-spacing", "Distance between posts", "", boundary.post_spacing, spacing, metres);
-            let title = ("Posts in their own color", "Otherwise the walls' color");
-            own_color(ui, rows, "post-color", title, boundary.post_color, boundary.color, |c, v| c.boundary.post_color = v, act);
-        }
-        let has_top_line = boundary.top_line && !boundary.to_ceiling;
-        let words = match boundary.style {
-            BoundaryStyle::Dots => Some(("Size of the dots", "")),
-            BoundaryStyle::Squares => Some(("Space between the squares", "")),
-            BoundaryStyle::Wall => has_top_line.then_some(("Line width", "Of the line along the top")),
-            _ => Some(("Line width", "Of the lines on the walls")),
-        };
-        if let Some((title, detail)) = words {
-            let size = boundary.part_size();
-            let sizes = span(boundary.part_range(), if boundary.style == BoundaryStyle::Squares { 0.005 } else { 0.001 });
-            if let Some(value) = rows.slider(ui, "line-width", title, detail, size, sizes, &centimetres(size)) {
-                act.push(configure("line-width", value, |c, v| c.boundary.set_part_size(v)));
-            }
-        }
-        if state.advanced {
-            fine_points(ui, rows, state, act);
+    group(ui, "", |ui, rows| {
+        let detail = boundary.stays_away().unwrap_or("When you come close to the edge");
+        switch!(ui, rows, state, act, "boundary.enabled", "Show the boundary", detail, boundary.enabled);
+        if boundary.enabled {
+            look(ui, rows, state, act);
         }
     });
     if !boundary.enabled {
         return;
     }
-    group(ui, "When it appears", |ui, rows| {
-        switch!(ui, rows, state, act, "boundary-head", "Your head", "Coming close with the headset shows it", boundary.headset);
-        let fade = boundary.fade_distance;
-        if let Some(value) = rows.slider(ui, "fade", "Appears from", &feet(fade, FROM), fade, span(FADE_DISTANCE_RANGE, 0.1), &metres(fade)) {
-            act.push(configure("fade", value, |c, v| {
-                c.boundary.fade_distance = v;
-                c.boundary.full_distance = c.boundary.full_distance.min(v - GAP).max(0.0);
-            }));
+    group(ui, "When it appears", |ui, rows| appears(ui, rows, state, act));
+    group(ui, "Floor", |ui, rows| floor(ui, rows, state, act));
+    group(ui, "Warning", |ui, rows| warning(ui, rows, state, act));
+    group(ui, "", |ui, rows| {
+        let changed = *boundary != BoundaryConfig::default();
+        if rows.button(ui, "boundary-reset", "Reset boundary", "Everything on this page", Weight::Plain, "Reset", changed) {
+            act.push(configure("boundary-reset", (), |c, ()| c.boundary = BoundaryConfig::default()));
         }
+    });
+}
+
+/// What it looks like.
+fn look(ui: &mut Ui, rows: &mut Rows, state: &State, act: &mut Vec<Action>) {
+    let boundary = &state.config.boundary;
+    if let Some(look) = looks(ui, rows, boundary) {
+        act.push(configure("look", look, |c, v| c.boundary = v.applied_to(&c.boundary)));
+    }
+    if let Some(style) = styles(ui, rows, boundary) {
+        act.push(configure("style", style, |c, v| c.boundary.style = v));
+    }
+    // Without walls these are the line's.
+    let (colors, selected) = wall_colors(boundary.main_color());
+    if let Some(index) = rows.colors(ui, "wall-color", "Color", "", &colors, selected) {
+        act.push(configure("wall-color", WALLS[index], |c, v| c.boundary.set_main_color(HexColor(v))));
+    }
+    let opacity = boundary.main_opacity();
+    if let Some(value) = rows.slider(ui, "wall-opacity", "Opacity", "", opacity, OPACITY, &percent(opacity)) {
+        act.push(configure("wall-opacity", value, |c, v| c.boundary.set_main_opacity(v)));
+    }
+    if boundary.style.has_walls() {
+        rows.fold(ui, "walls", "Walls", "", false, |ui, rows| walls(ui, rows, state, act));
+    }
+}
+
+/// How high the walls are, and what their pattern is made of.
+fn walls(ui: &mut Ui, rows: &mut Rows, state: &State, act: &mut Vec<Action>) {
+    let boundary = &state.config.boundary;
+    switch!(ui, rows, state, act, "ceiling", "Up to the ceiling", "", boundary.to_ceiling);
+    if !boundary.to_ceiling {
+        let height = span(BOUNDARY_HEIGHT_RANGE, 0.1);
+        number!(ui, rows, state, act, "wall-height", "Height", &feet(boundary.height), boundary.height, height, metres);
+        number!(ui, rows, state, act, "top-fade", "Fade at the top", "", boundary.top_fade, span(TOP_FADE_RANGE, 0.05), percent);
+    }
+    if boundary.style.has_cells() {
+        let selected = GRIDS.iter().position(|(_, size)| (boundary.grid_size - size).abs() < 0.005);
+        if let Some(index) = rows.choice(ui, "boundary-grid", "Pattern", "", &GRIDS.map(|(name, _)| name), selected) {
+            act.push(configure("grid-size", GRIDS[index].1, |c, v| c.boundary.grid_size = v));
+        }
+        let cells = span(GRID_SIZE_RANGE, 0.01);
+        if let Some(value) = rows.slider(ui, "grid-size", "Cell size", "", boundary.grid_size, cells, &centimetres(boundary.grid_size)) {
+            act.push(configure("grid-size", value, |c, v| c.boundary.grid_size = v));
+        }
+    }
+    if boundary.style == BoundaryStyle::Posts {
+        let spacing = span(POST_SPACING_RANGE, 0.05);
+        number!(ui, rows, state, act, "post-spacing", "Distance between posts", "", boundary.post_spacing, spacing, metres);
+        let title = ("Own color for the posts", "");
+        own_color(ui, rows, "post-color", title, boundary.post_color, boundary.color, |c, v| c.boundary.post_color = v, act);
+    }
+    let has_top_line = boundary.top_line && !boundary.to_ceiling;
+    let title = match boundary.style {
+        BoundaryStyle::Dots => Some("Size of the dots"),
+        BoundaryStyle::Squares => Some("Space between the squares"),
+        BoundaryStyle::Wall => has_top_line.then_some("Width of the top line"),
+        _ => Some("Line width"),
+    };
+    if let Some(title) = title {
+        let size = boundary.part_size();
+        let sizes = span(boundary.part_range(), if boundary.style == BoundaryStyle::Squares { 0.005 } else { 0.001 });
+        if let Some(value) = rows.slider(ui, "line-width", title, "", size, sizes, &centimetres(size)) {
+            act.push(configure("line-width", value, |c, v| c.boundary.set_part_size(v)));
+        }
+    }
+    if state.advanced {
+        fine_points(ui, rows, state, act);
+    }
+}
+
+/// What brings it into view, and from how far away.
+fn appears(ui: &mut Ui, rows: &mut Rows, state: &State, act: &mut Vec<Action>) {
+    let boundary = &state.config.boundary;
+    let fade = boundary.fade_distance;
+    if let Some(value) = rows.slider(ui, "fade", "Appears at", &feet(fade), fade, span(FADE_DISTANCE_RANGE, 0.1), &metres(fade)) {
+        act.push(configure("fade", value, |c, v| {
+            c.boundary.fade_distance = v;
+            c.boundary.full_distance = c.boundary.full_distance.min(v - GAP).max(0.0);
+        }));
+    }
+    switch!(ui, rows, state, act, "boundary-head", "Headset", "When your head comes close", boundary.headset);
+    // Said here too, where it can be changed.
+    let detail = boundary.stays_away().unwrap_or("When your hands come close");
+    switch!(ui, rows, state, act, "hands", "Controllers", detail, boundary.controllers);
+    rows.fold(ui, "boundary-appears", "More", "", false, |ui, rows| {
         let full = boundary.full_distance;
         let most = (fade - GAP).max(0.05);
-        if let Some(value) = rows.slider(ui, "full", "Fully there at", &feet(full, FROM), full, Span::new(0.0, most, 0.05), &metres(full)) {
+        if let Some(value) = rows.slider(ui, "full", "Fully visible at", &feet(full), full, Span::new(0.0, most, 0.05), &metres(full)) {
             act.push(configure("full", value, |c, v| c.boundary.full_distance = v.min(c.boundary.fade_distance - GAP).max(0.0)));
         }
-        // Said here too, where it can be changed.
-        let detail = boundary.stays_away().unwrap_or_default();
-        switch!(ui, rows, state, act, "hands", "Your hands show it too", detail, boundary.controllers);
         if boundary.controllers {
             let own = boundary.controller_fade_distance;
-            if let Some(on) = rows.toggle(ui, "hands-own", "Own distance for the hands", "Otherwise the head's", own.is_some()) {
+            if let Some(on) = rows.toggle(ui, "hands-own", "Own distance for controllers", "", own.is_some()) {
                 act.push(configure("hands-fade", on.then_some(fade), |c, v| c.boundary.controller_fade_distance = v));
             }
             if let Some(distance) = own {
                 let range = span(FADE_DISTANCE_RANGE, 0.1);
-                if let Some(value) = rows.slider(ui, "hands-fade", "Hands: appears from", &feet(distance, FROM), distance, range, &metres(distance)) {
+                if let Some(value) = rows.slider(ui, "hands-fade", "Controllers appear at", &feet(distance), distance, range, &metres(distance)) {
                     act.push(configure("hands-fade", Some(value), |c, v| c.boundary.controller_fade_distance = v));
                 }
             }
         }
-        let detail = feet(boundary.reach, "more than your own distance");
+        let detail = "How much of the edge you see";
         let reach = span(REACH_RANGE, 0.1);
-        number!(ui, rows, state, act, "reach", "Reach along the edge", &detail, boundary.reach, reach, |v| format!("{v:.1} m"));
+        number!(ui, rows, state, act, "reach", "Visible width", detail, boundary.reach, reach, |v| format!("{v:.1} m"));
         if state.advanced {
             let soft = Span::new(0.0, 1.0, 0.05);
-            number!(ui, rows, state, act, "softness", "Soft ends", "How gently it fades away along the edge", boundary.softness, soft, percent);
+            number!(ui, rows, state, act, "softness", "Soft ends", "", boundary.softness, soft, percent);
         }
-        switch!(ui, rows, state, act, "with-dashboard", "Show all of it with the dashboard", "", boundary.in_dashboard);
+        switch!(ui, rows, state, act, "with-dashboard", "Show with the dashboard", "", boundary.in_dashboard);
     });
-    group(ui, "Floor", |ui, rows| {
-        switch!(ui, rows, state, act, "outline", "Always show the line on the floor", "", boundary.floor_outline);
+}
+
+/// The line on the floor, and what else is drawn there.
+fn floor(ui: &mut Ui, rows: &mut Rows, state: &State, act: &mut Vec<Action>) {
+    let boundary = &state.config.boundary;
+    switch!(ui, rows, state, act, "outline", "Always show the line", "", boundary.floor_outline);
+    rows.fold(ui, "boundary-floor", "Line", "", false, |ui, rows| {
         let names = FloorLine::ALL.map(FloorLine::label);
         let selected = FloorLine::ALL.iter().position(|k| *k == boundary.floor_line);
-        if let Some(index) = rows.choice(ui, "floor-line", "Line", "", &names, selected) {
+        if let Some(index) = rows.choice(ui, "floor-line", "Style", "", &names, selected) {
             act.push(configure("floor-line", FloorLine::ALL[index], |c, v| c.boundary.floor_line = v));
         }
         let width = span(FLOOR_LINE_WIDTH_RANGE, 0.0025);
-        number!(ui, rows, state, act, "floor-width", "Width of the line", "", boundary.floor_line_width, width, centimetres);
+        number!(ui, rows, state, act, "floor-width", "Width", "", boundary.floor_line_width, width, centimetres);
         // Where the line is all there is, its color and opacity are the ones
         // at the top.
         if boundary.style.has_walls() {
             own_line(ui, rows, boundary, act);
         }
         let part = Span::new(0.0, 1.0, 0.05);
-        number!(ui, rows, state, act, "floor-glow", "Glow", "Soft light inside the line", boundary.floor_glow, part, percent);
-        number!(ui, rows, state, act, "outside-fill", "Fill the floor outside", "Where you shouldn't step", boundary.outside_fill, part, percent);
+        number!(ui, rows, state, act, "floor-glow", "Glow", "", boundary.floor_glow, part, percent);
+        number!(ui, rows, state, act, "outside-fill", "Fill the floor outside", "", boundary.outside_fill, part, percent);
     });
-    group(ui, "Warning", |ui, rows| {
-        let detail = "Colors the spot you are about to touch";
-        let near = span(boundary.warning_range(), 0.05);
-        // No farther than where it appears.
-        let from = boundary.warning_distance.min(near.max);
-        if let Some(value) = rows.slider(ui, "warn-near", "Warn from", detail, from, near, &centimetres_or_off(from)) {
-            act.push(configure("warn-near", value, |c, v| c.boundary.warning_distance = v));
-        }
-        switch!(
-            ui,
-            rows,
-            state,
-            act,
-            "warn-color",
-            "Whole boundary outside",
-            "Warns all around while your head is outside",
-            boundary.outside.recolor
-        );
-        if boundary.outside.recolor || boundary.warning_distance > 0.0 {
-            let (colors, selected) = wall_colors(boundary.outside.color);
-            if let Some(index) = rows.colors(ui, "warning-color", "Warning color", "", &colors, selected) {
-                act.push(configure("warning-color", WALLS[index], |c, v| c.boundary.outside.color = HexColor(v)));
-            }
-        }
-        switch!(ui, rows, state, act, "warn-sound", "Play a sound", "As your head leaves", boundary.outside.sound);
-    });
-    group(ui, "Markers on the floor", |ui, rows| {
+    rows.fold(ui, "boundary-markers", "Markers", "", false, |ui, rows| {
         switch!(ui, rows, state, act, "center-marker", "Cross in the middle", "", boundary.center_marker);
         switch!(ui, rows, state, act, "forward-marker", "Arrow to the front", "", boundary.forward_marker);
-        switch!(ui, rows, state, act, "play-area", "Play area", "Its rectangle, dashed", boundary.play_area);
+        switch!(ui, rows, state, act, "play-area", "Outline of the play area", "", boundary.play_area);
         if boundary.center_marker || boundary.forward_marker || boundary.play_area {
-            let title = ("Markers in their own color", "Otherwise the line's");
+            let title = ("Own color for markers", "");
             let line = boundary.floor_line_color();
             own_color(ui, rows, "marker-color", title, boundary.marker_color, line, |c, v| c.boundary.marker_color = v, act);
         }
     });
-    group(ui, "", |ui, rows| {
-        let changed = *boundary != BoundaryConfig::default();
-        if rows.button(ui, "boundary-reset", "Back to defaults", "Everything on this page", Weight::Plain, "Reset", changed) {
-            act.push(configure("boundary-reset", (), |c, ()| c.boundary = BoundaryConfig::default()));
-        }
-    });
-    if !state.advanced {
-        let more = if boundary.style.has_walls() {
-            "The fill, the ends of the walls and a moving pattern show with the app's advanced settings."
-        } else {
-            "How softly the line ends shows with the app's advanced settings."
-        };
-        note(ui, more);
+}
+
+/// What happens where the user is about to leave, or has left.
+fn warning(ui: &mut Ui, rows: &mut Rows, state: &State, act: &mut Vec<Action>) {
+    let boundary = &state.config.boundary;
+    let near = span(boundary.warning_range(), 0.05);
+    // No farther than where it appears.
+    let from = boundary.warning_distance.min(near.max);
+    let detail = "Colors the spot you come close to";
+    if let Some(value) = rows.slider(ui, "warn-near", "Warn from", detail, from, near, &centimetres_or_off(from)) {
+        act.push(configure("warn-near", value, |c, v| c.boundary.warning_distance = v));
     }
+    switch!(ui, rows, state, act, "warn-color", "Color everything when outside", "", boundary.outside.recolor);
+    if boundary.outside.recolor || boundary.warning_distance > 0.0 {
+        let (colors, selected) = wall_colors(boundary.outside.color);
+        if let Some(index) = rows.colors(ui, "warning-color", "Warning color", "", &colors, selected) {
+            act.push(configure("warning-color", WALLS[index], |c, v| c.boundary.outside.color = HexColor(v)));
+        }
+    }
+    switch!(ui, rows, state, act, "warn-sound", "Play a sound when outside", "", boundary.outside.sound);
 }
 
 /// What few people change about the walls.
 fn fine_points(ui: &mut Ui, rows: &mut Rows, state: &State, act: &mut Vec<Action>) {
     let boundary = &state.config.boundary;
     if boundary.style.has_pattern() {
-        number!(ui, rows, state, act, "fill", "Fill", "Between the lines of the pattern", boundary.fill, span(FILL_RANGE, 0.01), percent);
+        number!(ui, rows, state, act, "fill", "Fill", "", boundary.fill, span(FILL_RANGE, 0.01), percent);
     }
     if !boundary.to_ceiling {
         switch!(ui, rows, state, act, "top-line", "Line along the top", "", boundary.top_line);

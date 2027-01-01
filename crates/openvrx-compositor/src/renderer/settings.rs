@@ -11,6 +11,7 @@ use openvrx_config::{
     BoundaryStyle, CameraConfig, CompositorConfig, DeviceModelsConfig, Dome, HexColor, OutputChoice, RuntimeConfig, SMOOTHING_STRENGTH_RANGE,
 };
 
+use super::paint::grade::Grade;
 use super::picture::{FloorLineKind, ModelLook, PlaceColors, Walls};
 
 /// How the boundary looks.
@@ -219,6 +220,8 @@ pub struct Settings {
     pub output: OutputChoice,
     /// How the headset's camera is shown.
     pub camera: CameraConfig,
+    /// The colours of the whole picture, unless they stay as they are.
+    pub grade: Option<Grade>,
     /// Settings this version can't follow, in words for the log.
     pub unsupported: Vec<&'static str>,
 }
@@ -256,6 +259,7 @@ impl From<&RuntimeConfig> for Settings {
             smoothing: within(config.compositor.motion_smoothing_strength, SMOOTHING_STRENGTH_RANGE, 1.0),
             output: config.output.clone(),
             camera: camera(&config.camera),
+            grade: Grade::of(&config.compositor.color),
             unsupported,
         }
     }

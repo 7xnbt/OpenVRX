@@ -28,8 +28,7 @@ fn play_area_card(ui: &mut Ui, ctx: &mut PageCtx<'_>, room: &mut RoomSetup) {
     let stationary = room.stationary_radius();
     let drawn = room.chaperone.len() >= 3 && stationary.is_none();
     widgets::card(ui, |ui| {
-        widgets::card_header(ui, icons::BOUNDING_BOX, "Play area", Some("The rectangle apps treat as your space"), |_| {});
-        ui.add_space(10.0);
+        widgets::card_header(ui, icons::BOUNDING_BOX, "Play area", None, |_| {});
         let kind = if is_roomy(room.play_area_size) { "enough to walk around" } else { "for standing or sitting" };
         ui.label(RichText::new(format!("{}, {kind}", size_text(room.play_area_size))).color(p.text));
         if !room.play_area_fits() {
@@ -125,7 +124,7 @@ fn floor_card(ui: &mut Ui, ctx: &mut PageCtx<'_>, room: &mut RoomSetup) {
         .map(|d| (d.descriptor.id.0, display_name(d)))
         .collect();
     widgets::card(ui, |ui| {
-        widgets::card_header(ui, icons::RULER, "Floor", Some("How high the ground is for apps"), |ui| {
+        widgets::card_header(ui, icons::RULER, "Floor", None, |ui| {
             let (label, tone) = match room.calibration_quality {
                 CalibrationQuality::Uncalibrated => ("Not measured", Tone::Warn),
                 CalibrationQuality::Rough => ("Rough", Tone::Info),
@@ -134,9 +133,8 @@ fn floor_card(ui: &mut Ui, ctx: &mut PageCtx<'_>, room: &mut RoomSetup) {
             };
             widgets::pill(ui, label, tone);
         });
-        ui.add_space(10.0);
         if !room.has_play_area() {
-            ui.label(RichText::new("Measure the floor first. You get a small circle around you, and can change everything about it then.").color(p.text));
+            ui.label(RichText::new("Measure the floor first. You get a small circle around you, which you can change then.").color(p.text));
             ui.add_space(6.0);
         }
         // Without a play area there is nothing it could be the floor of.
@@ -181,8 +179,7 @@ fn floor_card(ui: &mut Ui, ctx: &mut PageCtx<'_>, room: &mut RoomSetup) {
                 });
             });
         });
-        let changes = if room.has_play_area() { "Only the height of the floor changes, and it is saved at once." } else { "It is saved at once." };
-        small_note(ui, format!("Put the device on the floor first. {changes}"));
+        small_note(ui, "Put the device on the floor first. The height is saved at once");
         ui.add_space(6.0);
         quick_calibrate(ui, ctx, room);
     });
@@ -208,18 +205,6 @@ fn quick_calibrate(ui: &mut Ui, ctx: &mut PageCtx<'_>, room: &mut RoomSetup) {
             r.on_disabled_hover_text("Needs a tracked headset.");
         }
     });
-    let below = openvrx_room_setup::HEADSET_ON_FLOOR_M * 100.0;
-    // Without a play area there is nothing that could be kept.
-    let kept = if room.has_play_area() {
-        ", the play area keeps its size around it and a drawn boundary is replaced by it. A stationary circle moves along with it."
-    } else {
-        "."
-    };
-    small_note(
-        ui,
-        format!(
-            "Without a controller: lay the headset on the floor in the middle of your space, facing the front. \
-             The floor is taken {below:.0} cm below it{kept}"
-        ),
-    );
+    let replaces = if room.chaperone.len() >= 3 { ". This replaces the boundary you drew" } else { "" };
+    small_note(ui, format!("Without a controller: lay the headset on the floor, in the middle and facing the front{replaces}"));
 }

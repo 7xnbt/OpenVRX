@@ -11,7 +11,7 @@ use openvrx_ipc::protocol::{NativeDriverSummary, ProviderSummary, RuntimeInfo};
 use super::*;
 use crate::state::{DesktopView, Endpoint, Sound};
 
-/// The main panel in an egui of its own.
+/// The main panel in an egui of its own, with every fold open.
 struct Panel {
     ctx: egui::Context,
     time: f64,
@@ -19,9 +19,42 @@ struct Panel {
 
 impl Panel {
     fn new() -> Self {
+        let panel = Self::folded();
+        rows::unfold_all(&panel.ctx);
+        panel
+    }
+
+    /// The same as the user finds it, with the folds closed.
+    fn folded() -> Self {
         let ctx = egui::Context::default();
         crate::ui::prepare(&ctx, &Appearance::default(), true);
         Self { ctx, time: 1.0 }
+    }
+
+    /// What there is on the whole page, by name, without what is written
+    /// down of the list beside it.
+    fn all(&mut self, state: &State) -> std::collections::BTreeSet<String> {
+        self.to_top(state);
+        let mut names = std::collections::BTreeSet::new();
+        for _ in 0..40 {
+            for _ in 0..4 {
+                self.frame(state, Vec::new());
+            }
+            names.extend(crate::ui::marks(&self.ctx, ViewportId::ROOT).places.into_keys().filter(|name| !name.starts_with("section:")));
+            let wheel = Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(0.0, -200.0), modifiers: Modifiers::NONE };
+            self.frame(state, vec![Event::PointerMoved(pos2(PANEL.x - 200.0, PANEL.y / 2.0)), wheel]);
+        }
+        names
+    }
+
+    /// Scroll back to where the page begins.
+    fn to_top(&mut self, state: &State) {
+        let wheel = Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(0.0, 20_000.0), modifiers: Modifiers::NONE };
+        self.frame(state, vec![Event::PointerMoved(pos2(PANEL.x - 200.0, PANEL.y / 2.0)), wheel]);
+        // The scrolling is spread over a few pictures.
+        for _ in 0..20 {
+            self.frame(state, Vec::new());
+        }
     }
 
     /// Draw it once; returns what was asked for.
@@ -38,8 +71,17 @@ impl Panel {
         act
     }
 
-    /// Where something is, after scrolling down to it if it isn't in view.
+    /// Where something is, after scrolling to it if it isn't in view.
     fn find(&mut self, state: &State, name: &str) -> Pos2 {
+        // Further down, or else from the top.
+        if let Some(place) = self.find_below(state, name) {
+            return place;
+        }
+        self.to_top(state);
+        self.find_below(state, name).unwrap_or_else(|| panic!("there is no {name}"))
+    }
+
+    fn find_below(&mut self, state: &State, name: &str) -> Option<Pos2> {
         for _ in 0..40 {
             for _ in 0..4 {
                 self.frame(state, Vec::new());
@@ -47,14 +89,14 @@ impl Panel {
             if let Some(place) = crate::ui::marks(&self.ctx, ViewportId::ROOT).places.get(name) {
                 // Wholly in view, or as far down as it goes.
                 if place.height() >= 30.0 || place.bottom() < PANEL.y - 10.0 {
-                    return place.center();
+                    return Some(place.center());
                 }
             }
             let over = pos2(PANEL.x - 200.0, PANEL.y / 2.0);
             let wheel = Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(0.0, -120.0), modifiers: Modifiers::NONE };
             self.frame(state, vec![Event::PointerMoved(over), wheel]);
         }
-        panic!("there is no {name}");
+        None
     }
 
     /// Click something by name; returns what that asked for.
@@ -138,10 +180,7 @@ fn every_background_can_be_chosen_in_the_headset() {
 fn the_picture_around_gets_a_size_in_the_headset() {
     let mut panel = Panel::new();
     let mut state = at(Section::Surroundings);
-    let shown = |panel: &mut Panel, state: &State, name: &str| {
-        panel.find(state, "brightness");
-        crate::ui::marks(&panel.ctx, ViewportId::ROOT).places.contains_key(name)
-    };
+    let shown = |panel: &mut Panel, state: &State, name: &str| panel.all(state).contains(name);
     assert!(!shown(&mut panel, &state, "scaled-size"), "it is endlessly far away until somebody wants a size");
     state.config = changed(&state, panel.click(&state, "scaled"));
     assert!(state.config.environment.dome.enabled);
@@ -163,15 +202,114 @@ fn the_picture_around_gets_a_size_in_the_headset() {
 #[test]
 fn every_section_can_be_reached_with_room_to_hit() {
     let mut panel = Panel::new();
-    let state = State { advanced: true, ..at(Section::Video) };
-    for index in 0..Section::ALL.len() {
-        let name = format!("section:{index}");
-        let at = panel.find(&state, &name);
-        let place = crate::ui::marks(&panel.ctx, ViewportId::ROOT).places[&name];
-        assert!(place.height() >= 36.0, "{name} is {} high at {at:?}", place.height());
+    let mut places = |shown: Section, advanced: bool| {
+        (0..3).for_each(|_| _ = panel.frame(&State { advanced, ..at(shown) }, Vec::new()));
+        crate::ui::marks(&panel.ctx, ViewportId::ROOT).places
+    };
+    for section in Section::ALL {
+        // A second page of a section is beside the first one.
+        for from in [section.listed_as(), section] {
+            let places = places(from, true);
+            for name in [section, section.listed_as()].map(|there| format!("section:{}", there as usize)) {
+                let place = places.get(&name).unwrap_or_else(|| panic!("there is no {name} at {from:?}"));
+                assert!(place.height() >= 44.0 && place.bottom() < PANEL.y, "{name} is at {place:?}");
+            }
+        }
     }
-    let actions = panel.click(&state, "section:8");
-    assert!(actions.iter().any(|a| matches!(a, Action::Show(Page::Settings(Section::SteamVr)))));
+    let listed = places(Section::Video, true).into_keys().filter(|name| name.starts_with("section:")).count();
+    assert_eq!(listed, 9);
+
+    let mut panel = Panel::new();
+    let shows = |actions: Vec<Action>, wanted| actions.iter().any(|a| matches!(a, Action::Show(Page::Settings(section)) if *section == wanted));
+    assert!(shows(panel.click(&at(Section::Video), "section:8"), Section::SteamVr));
+    assert!(shows(panel.click(&at(Section::Dashboard), "section:10"), Section::Customize));
+    assert!(shows(panel.click(&at(Section::Customize), "section:1"), Section::Dashboard), "back, from the list");
+    assert!(shows(panel.click(&at(Section::Customize), "tab:1"), Section::Dashboard), "and from beside it");
+}
+
+/// The configuration with everything on that has settings of its own.
+fn everything_on(state: &mut State) {
+    let config = &mut state.config;
+    config.compositor.set_smoothing(MotionSmoothing::WhenLate);
+    config.compositor.frame_rate_cap = 45.0;
+    config.compositor.color.brightness = 1.1;
+    config.applications.entry("sample".into()).or_default().frame_rate_cap = Some(30.0);
+    config.ipd.manual = true;
+    // The longest words such a time has.
+    (config.power.idle_off_minutes, config.power.headset_idle_seconds) = (5.0, 2730.0);
+    config.audio.mirror_to_desktop = true;
+    config.camera.room_distance = 3.0;
+    config.environment.dome.enabled = true;
+    let boundary = &mut config.boundary;
+    (boundary.floor_opacity, boundary.controller_fade_distance) = (Some(0.5), Some(0.5));
+    boundary.floor_color = Some(boundary.color);
+    (boundary.center_marker, boundary.marker_color) = (true, Some(boundary.color));
+    boundary.outside.recolor = true;
+}
+
+#[test]
+fn what_few_people_change_is_folded_away_and_one_click_from_there() {
+    for section in Section::ALL {
+        let mut state = State { advanced: true, refresh_rates: vec![80, 90], devices: crate::sample::devices(), ..at(section) };
+        state.headset_tracker = Some(Ok(headset_tracker("working")));
+        everything_on(&mut state);
+        let open = Panel::new().all(&state);
+        let mut panel = Panel::folded();
+        let closed = panel.all(&state);
+        assert!(closed.is_subset(&open), "{section:?}");
+        // Opening every fold brings all of it, and nothing changes by that.
+        let mut found = closed.clone();
+        for fold in open.iter().filter(|name| name.starts_with("fold:")) {
+            let mut panel = Panel::folded();
+            assert!(panel.click(&state, fold).iter().all(|a| !matches!(a, Action::Configure(_))), "{fold}");
+            found.extend(panel.all(&state));
+        }
+        assert_eq!(found, open, "{section:?}");
+    }
+}
+
+#[test]
+fn something_unusual_in_a_fold_is_seen_without_opening_it() {
+    // The picture doesn't go to the headset.
+    let mut state = at(Section::Video);
+    assert!(!Panel::folded().all(&state).contains("output:0"));
+    state.config.output = OutputChoice::Window;
+    assert!(Panel::folded().all(&state).contains("output:0"));
+    // The chosen device is gone, and a driver doesn't work.
+    let mut state = at(Section::Sound);
+    assert!(!Panel::folded().all(&state).contains("audio-output:none"));
+    state.config.audio.output_device = "Output:Gone".into();
+    assert!(Panel::folded().all(&state).contains("audio-output:none"));
+    let mut state = at(Section::SteamVr);
+    let driver = |name: &str, error: Option<&str>| NativeDriverSummary { name: name.into(), selected: true, error: error.map(Into::into), ..NativeDriverSummary::default() };
+    let native_drivers = vec![driver("one", None), driver("two", Some("it crashed"))];
+    state.runtime = Some(RuntimeInfo { native_drivers, ..RuntimeInfo::default() });
+    let seen = Panel::folded().all(&state);
+    assert!(seen.contains("driver:two:1") && !seen.contains("driver:one:1"), "{seen:?}");
+}
+
+/// The sections with something of everything in them.
+fn full_sections() -> impl Iterator<Item = State> {
+    Section::ALL.into_iter().flat_map(|section| {
+        [false, true].map(|on| {
+            let mut state = State { advanced: true, refresh_rates: vec![72, 80, 90, 120, 144], ..at(section) };
+            state.compositor.render_size = [2016, 2240];
+            if on {
+                everything_on(&mut state);
+            }
+            state
+        })
+    })
+}
+
+#[test]
+fn all_that_is_written_fits() {
+    for state in full_sections() {
+        for down in 0..10 {
+            let cut: Vec<String> = written(&state, down as f32 * 400.0).into_iter().filter(|(_, is_cut)| *is_cut).map(|(text, _)| text).collect();
+            assert!(cut.is_empty(), "{:?}: {cut:?}", state.page);
+        }
+    }
 }
 
 #[test]
@@ -207,6 +345,31 @@ fn motion_smoothing_and_its_strength_are_chosen() {
 }
 
 #[test]
+fn the_pictures_colors_are_chosen_and_brought_back() {
+    use openvrx_config::{ColorConfig, ColorLook};
+    let mut panel = Panel::new();
+    let mut state = at(Section::Video);
+    assert!(!crate::ui::marks(&panel.ctx, ViewportId::ROOT).places.contains_key("color-reset"));
+    assert!(!panel.all(&state).contains("color-reset"), "there is nothing to bring back");
+    state.config = changed(&state, panel.click(&state, "color-look:2"));
+    assert_eq!(state.config.compositor.color, ColorLook::Warm.config());
+    for (name, expected) in [
+        ("color-brightness+", ColorConfig { brightness: 1.05, ..ColorLook::Warm.config() }),
+        ("color-contrast-", ColorConfig { contrast: 0.95, ..ColorLook::Warm.config() }),
+        ("color-saturation-", ColorConfig { saturation: 0.95, ..ColorLook::Warm.config() }),
+        ("color-warmth-", ColorConfig { warmth: 0.35, ..ColorLook::Warm.config() }),
+        ("color-gamma+", ColorConfig { gamma: 1.05, ..ColorLook::Warm.config() }),
+        ("color-tint+", ColorConfig { tint: 0.05, ..ColorLook::Warm.config() }),
+    ] {
+        let found = changed(&state, panel.click(&state, name)).compositor.color;
+        let parts = |c: ColorConfig| [c.brightness, c.contrast, c.saturation, c.warmth, c.gamma, c.tint];
+        assert!(parts(found).iter().zip(parts(expected)).all(|(a, b)| (a - b).abs() < 1e-4), "{name}: {found:?}");
+    }
+    let config = changed(&state, panel.click(&state, "color-reset"));
+    assert!(config.compositor.color.is_neutral(), "{:?}", config.compositor.color);
+}
+
+#[test]
 fn the_picture_goes_elsewhere_only_when_asked_twice() {
     let mut panel = Panel::new();
     let state = at(Section::Video);
@@ -239,17 +402,33 @@ fn sound_devices_are_chosen_by_windows_names() {
 }
 
 #[test]
+fn the_dashboards_sounds_are_switched_off_and_made_quieter() {
+    let mut panel = Panel::new();
+    let mut state = at(Section::Sound);
+    let config = changed(&state, panel.click(&state, "dashboard-sounds"));
+    assert!(!config.audio.dashboard_sounds);
+    state.config.audio.dashboard_volume = 0.9;
+    let quieter = panel.click(&state, crate::cues::VOLUME);
+    assert!(quieter.iter().all(|a| matches!(a, Action::Configure(edit) if edit.name == crate::cues::VOLUME)), "{quieter:?}");
+    assert!((changed(&state, quieter).audio.dashboard_volume - 0.5).abs() < 0.11, "clicked in the middle");
+    state.config = config;
+    assert!(!panel.all(&state).contains(crate::cues::VOLUME), "silent ones have no volume");
+}
+
+#[test]
 fn tracking_is_there_only_with_the_advanced_settings() {
     let mut panel = Panel::new();
     let hidden = at(Section::Video);
     panel.frame(&hidden, Vec::new());
     let places = &crate::ui::marks(&panel.ctx, ViewportId::ROOT).places;
-    assert!(!places.contains_key("section:7"), "the tracking section is listed");
-    assert!(places.contains_key("section:8"), "the section after it is gone too");
+    assert!(!places.contains_key("section:7"), "it is a page of the devices");
+    panel.frame(&at(Section::Devices), Vec::new());
+    let places = &crate::ui::marks(&panel.ctx, ViewportId::ROOT).places;
+    assert!(!places.contains_key("section:7"), "the tracking page is offered");
     // Asked for anyway, another section is shown.
     panel.frame(&at(Section::Tracking), Vec::new());
     assert!(!crate::ui::marks(&panel.ctx, ViewportId::ROOT).places.contains_key("tracking-filter:0"));
-    let shown = State { advanced: true, ..at(Section::Video) };
+    let shown = State { advanced: true, ..at(Section::Devices) };
     panel.frame(&shown, Vec::new());
     assert!(crate::ui::marks(&panel.ctx, ViewportId::ROOT).places.contains_key("section:7"));
 }
@@ -470,17 +649,7 @@ fn drivers_and_the_boundary_change() {
 
 /// What can be changed at the boundary now, by name.
 fn boundary_rows(state: &State) -> std::collections::BTreeSet<String> {
-    let mut panel = Panel::new();
-    let mut names = std::collections::BTreeSet::new();
-    for _ in 0..30 {
-        for _ in 0..4 {
-            panel.frame(state, Vec::new());
-        }
-        names.extend(crate::ui::marks(&panel.ctx, ViewportId::ROOT).places.keys().cloned());
-        let wheel = Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(0.0, -200.0), modifiers: Modifiers::NONE };
-        panel.frame(state, vec![Event::PointerMoved(pos2(PANEL.x - 200.0, PANEL.y / 2.0)), wheel]);
-    }
-    names
+    Panel::new().all(state)
 }
 
 #[test]

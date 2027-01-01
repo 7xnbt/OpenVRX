@@ -16,6 +16,8 @@ pub enum Fix {
     AllowDrivers,
     /// Turn this driver on.
     TurnOn(String),
+    /// Start this driver again, which was left out after its last starts.
+    TryAgain(String),
 }
 
 /// What keeps a headset from being used.
@@ -117,7 +119,13 @@ fn trouble(item: &HardwareItem, model: &Model, config: Option<&RuntimeConfig>) -
             return Some((Tone::Warn, format!("Its driver, {driver}, is turned off."), Some(Fix::TurnOn(driver.clone()))));
         }
     }
+    if let Some(blocked) = &item.blocked {
+        return say(Tone::Bad, blocked.clone());
+    }
     let info = model.info.as_ref();
+    if let Some(left_out) = info.and_then(|info| info.left_out.iter().find(|left_out| left_out.name == *driver)) {
+        return Some((Tone::Warn, left_out.text.clone(), Some(Fix::TryAgain(driver.clone()))));
+    }
     let summary = info.and_then(|info| info.native_drivers.iter().find(|d| d.name == *driver));
     if let Some(error) = summary.and_then(|d| d.error.as_deref()).filter(|text| !text.starts_with(NOT_RUNNING)) {
         return say(Tone::Bad, format!("Its driver, {driver}, doesn't work: {error}"));
@@ -156,7 +164,7 @@ pub fn panel_text(panel: &PanelState) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use openvrx_core::hardware::{HardwareKind, HardwareReport};
-    use openvrx_ipc::{NativeDriverSummary, RuntimeInfo};
+    use openvrx_ipc::{LeftOutDriver, NativeDriverSummary, RuntimeInfo};
 
     use super::*;
     use crate::model::test_device;
@@ -172,6 +180,7 @@ mod tests {
             panel,
             display: None,
             driver,
+            blocked: None,
         };
         let mut model = Model::default();
         model.info = Some(RuntimeInfo::default());
@@ -198,6 +207,15 @@ mod tests {
     }
 
     #[test]
+    fn a_headset_that_linux_keeps_from_the_user_says_so() {
+        let mut model = headset(lighthouse(), PanelState::Reserved { target: 1 });
+        let Some(Ok(report)) = &mut model.live.hardware else { unreachable!() };
+        report.items[0].blocked = Some("Linux doesn't let you use it.".into());
+        let trouble = only(&model, &RuntimeConfig::default());
+        assert_eq!((trouble.text.as_str(), trouble.tone), ("Linux doesn't let you use it.", Tone::Bad));
+    }
+
+    #[test]
     fn what_the_user_turned_off_can_be_turned_on_again() {
         let model = headset(lighthouse(), PanelState::Reserved { target: 1 });
         let mut config = RuntimeConfig::default();
@@ -205,6 +223,20 @@ mod tests {
         assert_eq!(only(&model, &config).fix, Some(Fix::TurnOn("lighthouse".into())));
         config.drivers.allow_native_drivers = false;
         assert_eq!(only(&model, &config).fix, Some(Fix::AllowDrivers));
+    }
+
+    #[test]
+    fn a_driver_that_was_left_out_can_be_tried_again() {
+        let mut model = headset(lighthouse(), PanelState::Reserved { target: 1 });
+        let text = "lighthouse crashed twice while starting.";
+        let other = LeftOutDriver { name: "other".into(), text: "other crashed twice while starting.".into() };
+        let summary = NativeDriverSummary { name: "lighthouse".into(), error: Some("it isn't running: why".into()), ..Default::default() };
+        let info = |left_out| RuntimeInfo { left_out, native_drivers: vec![summary.clone()], ..RuntimeInfo::default() };
+        model.info = Some(info(vec![other.clone(), LeftOutDriver { name: "lighthouse".into(), text: text.into() }]));
+        let trouble = only(&model, &RuntimeConfig::default());
+        assert_eq!((trouble.text.as_str(), trouble.fix), (text, Some(Fix::TryAgain("lighthouse".into()))));
+        model.info = Some(info(vec![other]));
+        assert_eq!(only(&model, &RuntimeConfig::default()).fix, None, "that is another one's");
     }
 
     #[test]

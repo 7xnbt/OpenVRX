@@ -11,6 +11,7 @@
 
 pub mod boundary;
 pub mod camera;
+pub mod color;
 pub mod ipd;
 pub mod compat;
 pub mod dashboard;
@@ -32,6 +33,7 @@ use serde::{Deserialize, Serialize};
 use openvrx_core::logging;
 
 pub use camera::{CameraConfig, CameraEyes, CameraView};
+pub use color::{ColorConfig, ColorLook};
 pub use desktop::{DesktopConfig, Steadiness};
 pub use dome::{Dome, DomeConfig};
 pub use dashboard::{Covers, DashboardLayout, OpensOn, RailButton, RailSide, TileSize};
@@ -125,6 +127,8 @@ pub struct CompositorConfig {
     /// surroundings, as SteamVR's "Fade to grid on app hang".  Off, its last
     /// picture stays, turned with the head.
     pub fade_on_hang: bool,
+    /// The colours of the whole picture.
+    pub color: ColorConfig,
 }
 
 /// Audio routing preferences.
@@ -145,6 +149,10 @@ pub struct AudioConfig {
     /// Give Windows its default devices back when OpenVRX ends or the
     /// headset goes away, unless the user changed them in the meantime.
     pub restore_on_exit: bool,
+    /// Short sounds answer what the user does with the dashboard.
+    pub dashboard_sounds: bool,
+    /// How loud they are, from 0 to 1.
+    pub dashboard_volume: f32,
 }
 
 /// Driver enable/disable state.
@@ -335,6 +343,7 @@ impl Default for CompositorConfig {
             field_of_view: 1.0,
             frame_rate_cap: 0.0,
             fade_on_hang: true,
+            color: ColorConfig::NEUTRAL,
         }
     }
 }
@@ -348,6 +357,8 @@ impl Default for AudioConfig {
             mirror_to_desktop: false,
             mirror_device: String::new(),
             restore_on_exit: true,
+            dashboard_sounds: true,
+            dashboard_volume: 0.5,
         }
     }
 }
@@ -406,6 +417,8 @@ pub fn parse(text: &str) -> Result<RuntimeConfig, ConfigError> {
     }
     headset::carry_over_old_mode(text, &mut config.dashboard);
     config.boundary.update();
+    // Colours are no reason to lose all the other settings.
+    config.compositor.color = config.compositor.color.checked();
     config.validate()?;
     Ok(config)
 }
@@ -451,6 +464,11 @@ impl RuntimeConfig {
         if !SMOOTHING_STRENGTH_RANGE.contains(&strength) {
             let (least, most) = (SMOOTHING_STRENGTH_RANGE.start(), SMOOTHING_STRENGTH_RANGE.end());
             return Err(ConfigError::Invalid(format!("motion smoothing strength {strength} is outside {least}..={most}")));
+        }
+        self.compositor.color.validate().map_err(ConfigError::Invalid)?;
+        let volume = self.audio.dashboard_volume;
+        if !(0.0..=1.0).contains(&volume) {
+            return Err(ConfigError::Invalid(format!("volume {volume} of the dashboard's sounds is outside 0..1")));
         }
         self.tracking.validate().map_err(ConfigError::Invalid)?;
         self.environment.validate().map_err(ConfigError::Invalid)?;
@@ -917,6 +935,21 @@ mod tests {
         let import = import_steamvr_settings(text).unwrap();
         assert_eq!((import.mapped, import.unsupported.len()), (vec![SteamVrSetting::MotionSmoothing], 0));
         assert_eq!(import.config.ipd, IpdConfig::default());
+    }
+
+    #[test]
+    fn a_file_without_the_dashboards_sounds_has_them_at_half_volume() {
+        // As version 0.1.3 wrote it.
+        let text = toml::to_string_pretty(&RuntimeConfig::default()).unwrap();
+        let old: String = text.lines().filter(|line| !line.starts_with("dashboard_")).map(|line| format!("{line}\n")).collect();
+        assert_eq!(text.lines().count() - old.lines().count(), 2);
+        assert_eq!(parse(&old).unwrap(), RuntimeConfig::default());
+        let config = parse("[audio]\ndashboard_sounds = false\ndashboard_volume = 0.25\n").unwrap();
+        assert_eq!((config.audio.dashboard_sounds, config.audio.dashboard_volume), (false, 0.25));
+        assert_eq!(parse(&toml::to_string_pretty(&config).unwrap()).unwrap(), config);
+        for wrong in ["-0.1", "1.5", "nan"] {
+            assert!(parse(&format!("[audio]\ndashboard_volume = {wrong}\n")).is_err(), "{wrong}");
+        }
     }
 
     #[test]

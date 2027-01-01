@@ -22,6 +22,7 @@ use openvrx_ipc::shared::Placement;
 use super::bench::{byte, facing, light, Bench, Pixels};
 use super::camera::{save, screen, AS_IT_IS};
 use crate::gpu::AdapterChoice;
+use crate::renderer::backend::hand_over;
 use crate::renderer::camera::{CameraLayer, Showing};
 use crate::renderer::picture::{CameraPicture, CameraPlace, Drawn, EyeView, RoomShape, Shape};
 use crate::renderer::progress::Progress;
@@ -582,8 +583,7 @@ fn how_long_the_camera_takes_on_the_card() {
             progress.begin();
             bench.painter.draw(&bench.canvas, &bench.picture).expect("drawing works");
             let work = progress.end().expect("signalling works");
-            // SAFETY: plain COM call on this thread's context.
-            unsafe { bench.gpu.context.Flush() };
+            hand_over(&bench.gpu).expect("it goes to the card");
             while progress.done() < work {
                 std::hint::spin_loop();
             }

@@ -1,5 +1,4 @@
 //! The whole dashboard against a runtime with made-up devices.
-#![cfg(windows)]
 
 mod bench;
 
@@ -7,13 +6,14 @@ use std::time::{Duration, Instant};
 
 use bench::{is_refused, on_overlay, wait_until, Bench, Program, TestOptions, TestRuntime, HEADSET, LEFT, MONITOR, RIGHT};
 use glam::{Quat, Vec2, Vec3};
+use openvrx_audio::cues::Cue;
 use openvrx_config::{OpensOn, RailSide, Steadiness};
-use openvrx_core::pose::Pose;
+use openvrx_core::pose::{Pose, TrackingResult};
 use openvrx_dashboard::desktop::{InputEvent, MouseButton};
 use openvrx_dashboard::easel::Panel;
 use openvrx_dashboard::placement::{BAR, PANEL};
 use openvrx_dashboard::pointer::Part;
-use openvrx_dashboard::state::{Page, Popover, Section};
+use openvrx_dashboard::state::{Endpoint, Page, Popover, Section};
 use openvrx_ipc::events;
 use openvrx_ipc::session::{
     AppKind, AppRequest, AppResponse, KeyboardRequest, OverlayAnchor, OverlayInput, OverlayPurpose, OverlayScroll, OverlayState, PageOptions,
@@ -147,6 +147,7 @@ fn the_rail_changes_sides_while_it_is_open() {
     };
     assert!(x(&bench) < 0.0);
     bench.click("settings");
+    bench.click("section:1");
     bench.click("section:10");
     assert_eq!(bench.seen().page, Page::Settings(Section::Customize));
     bench.click("rail-side:1");
@@ -204,6 +205,53 @@ fn the_other_hand_takes_over_without_clicking() {
     assert_eq!(bench.seen().page, Page::Settings(Section::Video), "this only says which hand leads");
     bench.pull(LEFT);
     assert_eq!(bench.seen().page, Page::Library);
+}
+
+#[test]
+fn every_click_that_is_heard_has_one_sound() {
+    let bench = Bench::start();
+    let heard = || std::mem::take(&mut *bench.pc.cues.lock().unwrap());
+    bench.open();
+    assert_eq!(heard(), [Cue::Open]);
+    let clicks = [
+        ("settings", vec![Cue::Page]),
+        // The list of sections, and a slider.
+        ("section:5", vec![]),
+        ("sound-output", vec![]),
+        ("sound-output-mute", vec![Cue::On]),
+        ("sound-output-mute", vec![Cue::Off]),
+        ("back", vec![Cue::Page]),
+        ("quick", vec![Cue::Press]),
+        ("quick-boundary", vec![Cue::Off]),
+        ("recenter", vec![Cue::Press]),
+        ("settings", vec![Cue::Page]),
+        ("section:5", vec![]),
+        ("dashboard-volume-", vec![Cue::Press]),
+        ("dashboard-sounds", vec![]),
+        ("library", vec![]),
+        ("settings", vec![]),
+        ("section:5", vec![]),
+        ("dashboard-sounds", vec![Cue::On]),
+    ];
+    for (index, (name, expected)) in clicks.into_iter().enumerate() {
+        bench.click(name);
+        assert_eq!(heard(), expected, "click {index}, on {name}");
+    }
+    bench.close();
+    wait_until("it is heard closing", || *bench.pc.cues.lock().unwrap() == [Cue::Close]);
+}
+
+#[test]
+fn what_does_not_work_is_heard() {
+    let bench = Bench::start();
+    let microphone = Endpoint { name: "Gone".into(), level: 0.5, muted: false };
+    bench.pc.sound.lock().unwrap().input = Some(microphone);
+    bench.open();
+    bench.click("quick");
+    bench.click("input-mute");
+    wait_until("the user is told", || bench.seen().problem.is_some());
+    bench.frames(10);
+    assert_eq!(*bench.pc.cues.lock().unwrap(), [Cue::Open, Cue::Press, Cue::Off, Cue::Trouble]);
 }
 
 #[test]
@@ -1039,6 +1087,7 @@ fn an_application_is_started_and_the_dashboard_makes_way_for_it() {
     let _game = Program::start("one", AppKind::Scene);
     wait_until("the dashboard closes", || !bench.seen().open);
     assert_eq!(bench.seen().notice, None, "a game that starts is no news");
+    assert_eq!(*bench.pc.cues.lock().unwrap(), [Cue::Open, Cue::Start], "and it closes for that, unheard");
 }
 
 /// Whether the first thing is left of the second one.
@@ -1149,7 +1198,7 @@ fn settings_count_at_once_and_stay() {
     let before = bench.overlay("main").state.width_m;
     bench.click("settings");
     bench.click("section:1");
-    assert_eq!(bench.seen().page, Page::Settings(Section::Dashboard));
+    wait_until("its settings are shown", || bench.seen().page == Page::Settings(Section::Dashboard));
     bench.click("size+");
     wait_until("the panel has another size", || (bench.overlay("main").state.width_m - before).abs() > 0.01);
     wait_until("it is saved", || bench.test().config().dashboard.scale != 1.0);
@@ -1164,6 +1213,7 @@ fn the_headset_tracker_is_calibrated_with_the_headset_on() {
     std::fs::write(bench.folder.join("ui.toml"), "advanced = true").unwrap();
     bench.open();
     bench.click("settings");
+    bench.click("section:4");
     bench.click("section:7");
     assert_eq!(bench.seen().page, Page::Settings(Section::Tracking));
     bench.click("headset-tracker-device:1");
@@ -1284,6 +1334,11 @@ fn a_controller_on_the_floor_tells_its_height() {
     bench.open();
     bench.click("room");
     bench.click("floor");
+    // The one that pressed it is hidden, and seems to be lower.
+    let guessed = Pose { position: Vec3::new(-0.3, -0.9, 0.2), result: TrackingResult::Limited, ..Pose::identity_valid() };
+    bench.test().set_pose(RIGHT, guessed);
+    // This one is seen in a hand first.
+    std::thread::sleep(Duration::from_secs(1));
     let on_the_floor = Vec3::new(0.3, -0.4, 0.2);
     bench.test().set_pose(LEFT, Pose { position: on_the_floor, orientation: Quat::IDENTITY, ..Pose::identity_valid() });
     wait_until("the floor is measured", || bench.test().room().floor_height != Some(0.0));
@@ -1471,6 +1526,11 @@ fn the_headset_itself_finds_the_floor() {
     bench.click("setup-next");
     bench.click("headset-floor");
     wait_until("it waits for the headset", || has(&bench, "stop-floor"));
+    // While nothing sees it, where it seems to lie doesn't count.
+    let guessed = Pose { position: Vec3::new(0.4, -0.9, 0.2), result: TrackingResult::Limited, ..Pose::identity_valid() };
+    bench.test().set_pose(HEADSET, guessed);
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(!has(&bench, "floor-lower"));
     wear(0.4, -0.2);
     wait_until("the floor is found", || has(&bench, "floor-lower"));
     wear(0.4, 1.7);
@@ -1704,9 +1764,10 @@ fn a_controller_on_a_desk_is_asked_about() {
     assert_eq!(bench.test().room(), room, "nothing has changed yet");
     bench.click("again-floor");
     wait_until("it measures again", || !asks());
-    // Taken up and put on the same desk again.
+    // Taken up and put on the same desk again, no faster than anybody can:
+    // what is over in a moment is taken for a fault of the tracking.
     on(1.1);
-    bench.frames(10);
+    std::thread::sleep(Duration::from_millis(700));
     on(0.74);
     wait_until("it asks again", asks);
     bench.click("use-floor");
@@ -1722,8 +1783,11 @@ fn centering_outside_the_boundary_is_refused() {
     bench.test().set_pose(HEADSET, Pose { position: Vec3::new(1.9, 1.7, 0.0), ..Pose::identity_valid() });
     bench.open();
     bench.click("room");
+    bench.pc.cues.lock().unwrap().clear();
     bench.click("center");
     wait_until("the user is told", || bench.seen().problem.is_some_and(|p| p.contains("Step inside")));
+    bench.frames(10);
+    assert_eq!(*bench.pc.cues.lock().unwrap(), [Cue::Trouble], "a click that fails at once has one sound");
     assert_eq!(bench.test().room(), room);
 }
 

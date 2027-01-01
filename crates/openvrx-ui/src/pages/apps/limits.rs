@@ -1,7 +1,6 @@
 //! The settings an application has for itself.
 
-use egui::{RichText, Ui};
-use openvrx_brand::theme::{font, palette};
+use egui::Ui;
 use openvrx_brand::widgets;
 use openvrx_config::{frame_limit, ApplicationProfile};
 
@@ -21,102 +20,56 @@ pub fn overrides(p: &ApplicationProfile) -> usize {
 
 /// The limits of one application.
 pub fn editor(ui: &mut Ui, profile: &mut ApplicationProfile, global: &openvrx_config::CompositorConfig, hz: f32) {
-    let p = palette();
-    ui.vertical(|ui| {
-        // Render scale.
-        ui.horizontal(|ui| {
-            let mut on = profile.render_scale.is_some();
-            if widgets::toggle(ui, &mut on).changed() {
-                profile.render_scale = on.then_some(global.render_scale);
-            }
-            ui.label(RichText::new("Render resolution").color(p.text));
-            if let Some(scale) = profile.render_scale.as_mut() {
-                let mut pct = *scale * 100.0;
-                if ui.add(widgets::slider(&mut pct, 50.0..=200.0).suffix("%").decimals(0).fill()).changed() {
-                    *scale = pct / 100.0;
-                }
-            } else {
-                ui.label(RichText::new(format!("global ({:.0}%)", global.render_scale * 100.0)).color(p.text_faint));
-            }
-        });
-        tri_state(ui, "Asynchronous reprojection", &mut profile.asynchronous_reprojection, global.asynchronous_reprojection);
-        // Motion smoothing.
-        ui.horizontal(|ui| {
-            let mut own = profile.smoothing(global);
-            let mut on = own.is_some();
-            if widgets::toggle(ui, &mut on).changed() {
-                own = on.then(|| global.smoothing());
-                profile.set_smoothing(own);
-            }
-            ui.label(RichText::new("Motion smoothing").color(p.text)).on_hover_text(display::SMOOTHING_HELP);
-            if let Some(smoothing) = own.as_mut() {
-                if display::smoothing_control(ui, "own-smoothing", smoothing) {
-                    profile.set_smoothing(own);
-                }
-            } else {
-                ui.label(RichText::new(format!("global ({})", global.smoothing().name().to_lowercase())).color(p.text_faint));
-            }
-        });
-        // Frame rate cap (throttling).
-        ui.horizontal(|ui| {
-            let mut on = profile.frame_rate_cap.is_some();
-            if widgets::toggle(ui, &mut on).changed() {
-                profile.frame_rate_cap = on.then_some(global.frame_rate_cap);
-            }
-            ui.label(RichText::new("Frame rate cap").color(p.text)).on_hover_text(display::FRAME_CAP_HELP);
-            if let Some(cap) = profile.frame_rate_cap.as_mut() {
-                display::frame_cap_control(ui, "own-frame-cap", cap, hz);
-            } else {
-                ui.label(RichText::new(format!("global: {}", frame_limit::name(frame_limit::refreshes_per_frame(global.frame_rate_cap, hz), hz))).color(p.text_faint));
-            }
-        });
-        // Field of view.
-        ui.horizontal(|ui| {
-            let mut on = profile.field_of_view.is_some();
-            if widgets::toggle(ui, &mut on).changed() {
-                profile.field_of_view = on.then_some(global.field_of_view);
-            }
-            ui.label(RichText::new("Field of view").color(p.text)).on_hover_text(display::FIELD_OF_VIEW_HELP);
-            if let Some(fov) = profile.field_of_view.as_mut() {
-                ui.add(display::field_of_view_slider(fov).fill());
-            } else {
-                ui.label(RichText::new(format!("global ({:.0}%)", global.field_of_view * 100.0)).color(p.text_faint));
-            }
-        });
-        // World scale.
-        ui.horizontal(|ui| {
-            let mut on = profile.world_scale.is_some();
-            if widgets::toggle(ui, &mut on).changed() {
-                profile.world_scale = on.then_some(global.world_scale);
-            }
-            ui.label(RichText::new("World scale").color(p.text)).on_hover_text(display::WORLD_SCALE_HELP);
-            if let Some(scale) = profile.world_scale.as_mut() {
-                ui.add(display::world_scale_slider(scale).fill());
-            } else {
-                ui.label(RichText::new(format!("global ({:.0}%)", global.world_scale * 100.0)).color(p.text_faint));
-            }
-        });
-        if let Some(path) = &profile.action_manifest {
-            ui.label(RichText::new(format!("Action manifest: {}", path.display())).font(font::regular(12.5)).color(p.text_dim));
-        }
+    let percent = |value: &f32| format!("{:.0}%", value * 100.0);
+    let steps = |cap: &f32| frame_limit::name(frame_limit::refreshes_per_frame(*cap, hz), hz);
+    own(ui, "Render resolution", "", &mut profile.render_scale, global.render_scale, percent, |ui, scale| display::render_scale(ui, scale));
+    let mut smoothing = profile.smoothing(global);
+    let before = smoothing;
+    own(ui, "Motion smoothing", display::SMOOTHING_HINT, &mut smoothing, global.smoothing(), |s| s.name().to_lowercase(), |ui, smoothing| {
+        display::smoothing_control(ui, "own-smoothing", smoothing);
     });
+    if smoothing != before {
+        profile.set_smoothing(smoothing);
+    }
+    own(ui, "Frame rate limit", display::FRAME_LIMIT_HINT, &mut profile.frame_rate_cap, global.frame_rate_cap, steps, |ui, cap| {
+        display::frame_cap_control(ui, "own-frame-cap", cap, hz);
+    });
+    own(ui, "Field of view", display::FIELD_OF_VIEW_HELP, &mut profile.field_of_view, global.field_of_view, percent, |ui, fov| {
+        ui.add(display::field_of_view_slider(fov));
+    });
+    own(ui, "World scale", display::WORLD_SCALE_HELP, &mut profile.world_scale, global.world_scale, percent, |ui, scale| {
+        ui.add(display::world_scale_slider(scale));
+    });
+    let on_off = |on: &bool| if *on { "on".to_owned() } else { "off".to_owned() };
+    let global = global.asynchronous_reprojection;
+    own(ui, "Smooth late frames", display::REPROJECTION_HELP, &mut profile.asynchronous_reprojection, global, on_off, |ui, on| {
+        widgets::toggle(ui, on);
+    });
+    if let Some(path) = &profile.action_manifest {
+        widgets::note(ui, format!("Action manifest: {}", path.display()));
+    }
 }
 
-fn tri_state(ui: &mut Ui, label: &str, value: &mut Option<bool>, global: bool) {
-    let p = palette();
-    ui.horizontal(|ui| {
+/// A setting that is the one for everything until the application gets its
+/// own, which starts with the same value.
+fn own<T: Copy>(
+    ui: &mut Ui,
+    title: &str,
+    hint: &str,
+    value: &mut Option<T>,
+    global: T,
+    name: impl Fn(&T) -> String,
+    control: impl FnOnce(&mut Ui, &mut T),
+) {
+    let same = if value.is_none() { format!("Same as everywhere: {}", name(&global)) } else { String::new() };
+    widgets::setting_row_hint(ui, title, &same, hint, |ui| {
+        ui.spacing_mut().item_spacing.y = 8.0;
         let mut on = value.is_some();
-        if widgets::toggle(ui, &mut on).changed() {
+        if widgets::segmented(ui, ("own", title), &mut on, &[(false, "Same"), (true, "Own")]).changed() {
             *value = on.then_some(global);
         }
-        ui.label(RichText::new(label).color(p.text));
-        match value {
-            Some(v) => {
-                widgets::segmented(ui, ("tri", label), v, &[(true, "On"), (false, "Off")]);
-            }
-            None => {
-                ui.label(RichText::new(format!("global ({})", if global { "on" } else { "off" })).color(p.text_faint));
-            }
+        if let Some(value) = value {
+            control(ui, value);
         }
     });
 }

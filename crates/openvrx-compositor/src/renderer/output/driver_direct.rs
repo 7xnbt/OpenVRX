@@ -3,8 +3,9 @@
 //! them to a headset of their own.
 //!
 //! The driver allocates three textures for each eye and says which one comes
-//! next.  The finished eye images are copied there as they are: the headset at
-//! the other end corrects them for its lenses.  The driver hears of them when
+//! next.  The finished eye images are copied there as they are, or in the
+//! user's colours if there are any: the headset at the other end corrects them
+//! for its lenses.  The driver hears of them when
 //! the graphics card has finished the copies, and a texture with a keyed
 //! mutex, which is taken while the compositor draws and while the driver
 //! reads, keeps the next ones off.
@@ -24,6 +25,7 @@ use super::queue::Stopwatch;
 use super::shared::{Finish, Guarded, Work};
 use super::{Feedback, Moment, Output, Refused, Shown, Wanted};
 use crate::gpu::{self, handle, AdapterChoice, Card, Gpu};
+use crate::renderer::paint::targets::Image;
 use crate::renderer::paint::{Canvas, Painter, FAR, NEAR};
 
 /// Time a driver gets to make its textures.
@@ -99,6 +101,10 @@ pub struct DriverDirect {
     errands: Errands,
     /// The driver's textures, as this device sees them.
     textures: [Vec<ID3D11Texture2D>; 2],
+    /// An eye image in the user's colours, while there are any.  Not every driver
+    /// makes textures that can be drawn to, so this is copied like the others;
+    /// it costs one more pass over the image for each eye.
+    graded: Option<Image>,
     // After the textures, so that nobody has one open when it goes.
     loan: Loan,
     guard: Guarded,
@@ -269,6 +275,7 @@ impl DriverDirect {
         let finish = Finish::new(gpu)?;
         Ok(Self {
             textures,
+            graded: None,
             guard: Guarded::new(gpu, [8, 8])?,
             stopwatch: Stopwatch::new(finish.fence().clone()).map_err(no_thread)?,
             finish,
@@ -317,7 +324,7 @@ impl Output for DriverDirect {
         true
     }
 
-    fn draw(&mut self, _: &Painter, canvas: &Canvas, moment: &Moment) -> Result<(), Refused> {
+    fn draw(&mut self, painter: &Painter, canvas: &Canvas, moment: &Moment) -> Result<(), Refused> {
         self.listen();
         self.drawn = None;
         let Some(next) = self.next else { return Ok(()) };
@@ -330,16 +337,30 @@ impl Output for DriverDirect {
         let (Some(left), Some(right)) = (targets[0].take(), targets[1].take()) else {
             return Err(Refused::for_good(format!("The driver of the {} asks for a texture it doesn't have.", self.headset)));
         };
+        if !painter.is_graded() {
+            self.graded = None;
+        } else if self.graded.is_none() {
+            self.graded = Some(Image::new(&self.gpu, self.size)?);
+        }
         if !self.guard.take()? {
             // It still reads the last picture.
             return Ok(());
         }
-        for (image, texture) in eyes.iter().zip([left, right]) {
+        let copied = eyes.iter().zip([left, right]).try_for_each(|(image, texture)| {
+            let image = match &self.graded {
+                Some(graded) => {
+                    painter.copy_as_shown(image, [0.0, 0.0, 1.0, 1.0], &graded.target, graded.area())?;
+                    graded
+                }
+                None => *image,
+            };
             // SAFETY: plain COM call on the context of this thread, between
             // two textures of the same size and kind.
             unsafe { self.gpu.context.CopyResource(texture, &image.texture) };
-        }
+            Ok::<_, windows::core::Error>(())
+        });
         self.guard.give()?;
+        copied?;
         let layers = [0, 1].map(|eye| DriverLayerEye {
             texture: self.loan.sets[eye].handles[next[eye] as usize],
             depth: 0,

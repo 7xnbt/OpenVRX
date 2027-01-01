@@ -11,9 +11,10 @@ use openvrx_config::Dome;
 use openvrx_core::camera::Lens;
 use openvrx_core::display::Fov;
 use openvrx_ipc::shared::Placement;
-use windows::Win32::Graphics::Direct3D11::ID3D11ShaderResourceView;
 
+use super::backend::ImageView;
 use super::paint::boundary::BoundaryMesh;
+use super::paint::grade::Grade;
 use super::paint::models::GpuModel;
 
 /// One eye and what it sees.
@@ -32,7 +33,7 @@ pub struct EyeView {
 #[derive(Clone)]
 pub struct Sampled {
     /// A view of one slice, as an array of one.
-    pub view: ID3D11ShaderResourceView,
+    pub view: ImageView,
     /// Width and height in pixels.
     pub size: [u32; 2],
     /// Smaller versions of the image that the view has, counting itself.
@@ -473,6 +474,8 @@ pub struct Picture {
     pub models: Vec<ModelInstance>,
     /// How they look.
     pub model_look: ModelLook,
+    /// The colours all of it is shown in, if they aren't its own.
+    pub grade: Option<Grade>,
 }
 
 impl Picture {
@@ -513,5 +516,6 @@ impl Picture {
         self.new_line = None;
         self.dashboard.clear();
         self.models.clear();
+        self.grade = None;
     }
 }

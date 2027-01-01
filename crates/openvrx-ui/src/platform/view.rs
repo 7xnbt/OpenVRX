@@ -31,12 +31,6 @@ pub fn refresh_rate(title: &str) -> Option<f32> {
     (rate > 1).then_some(rate as f32)
 }
 
-/// Nobody is asked here yet.
-#[cfg(not(windows))]
-pub fn refresh_rate(_title: &str) -> Option<f32> {
-    None
-}
-
 /// The user's folder for pictures.
 #[cfg(windows)]
 pub fn pictures_folder() -> Option<PathBuf> {

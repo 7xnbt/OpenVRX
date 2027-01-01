@@ -20,7 +20,7 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
 use super::errands::{Errands, Runners, STUCK_NS};
 use super::queue::Stopwatch;
 use super::shared::{Finish, Guarded};
-use super::surface::Way;
+use super::way::Way;
 use super::{Feedback, Moment, Output, Refused, Shown, Wanted};
 use crate::gpu::Gpu;
 use crate::renderer::paint::tools::target_view;

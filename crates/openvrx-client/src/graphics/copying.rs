@@ -80,6 +80,7 @@ pub(super) fn is_depth(format: u32) -> bool {
 }
 
 /// The format to average samples in: a typeless texture needs to be told.
+#[cfg(windows)]
 pub(super) fn typed(format: u32) -> u32 {
     match format {
         27 => formats::RGBA8_SRGB,

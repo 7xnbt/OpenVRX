@@ -197,7 +197,7 @@ fn status_title(ui: &mut Ui) {
         let galley = ui.painter().layout_no_wrap(text.text().to_owned(), start.font(Weight::Semibold, 12.0), start.text(p.accent_ink));
         ui.painter().galley(rect.center() - galley.size() * 0.5, galley, start.text(p.accent_ink));
     });
-    ui.label(RichText::new("The start-up animation plays when OpenVRX opens.").font(font::regular(12.0)).color(p.text_dim));
+    ui.label(RichText::new("The startup animation plays when OpenVRX opens.").font(font::regular(12.0)).color(p.text_dim));
 }
 
 /// A menu with a greyed-out entry and its note.

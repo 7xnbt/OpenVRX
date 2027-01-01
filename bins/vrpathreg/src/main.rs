@@ -32,8 +32,7 @@ OpenVRX's vrpathreg: registers SteamVR drivers, for SteamVR and OpenVRX alike.
   vrpathreg removedriver <folder>          unregister the driver in this folder
   vrpathreg removedriverswithname <name>   unregister every driver of this name
 
-Which runtime programs use is set in OpenVRX: Settings, Startup / Shutdown,
-\"Act as SteamVR while OpenVRX runs\".";
+Which runtime programs use is set in OpenVRX: Settings, Startup, \"Act as SteamVR\".";
 
 fn path_file() -> Result<PathBuf, String> {
     if let Some(file) = std::env::var_os(OVERRIDE).filter(|file| !file.is_empty()) {
@@ -167,7 +166,7 @@ fn run(arguments: &[OsString]) -> Result<(), String> {
             let name = name.to_string_lossy().into_owned();
             change(&file, |list| list.retain(|known| !name_of(Path::new(known)).eq_ignore_ascii_case(&name)))
         }
-        ("setruntime", _) => Err("OpenVRX sets which runtime programs use: Settings, Startup / Shutdown, \"Act as SteamVR while OpenVRX runs\". \
+        ("setruntime", _) => Err("OpenVRX sets which runtime programs use: Settings, Startup, \"Act as SteamVR\". \
              Nothing was changed."
             .into()),
         ("" | "help" | "-h" | "--help" | "/?", _) => {

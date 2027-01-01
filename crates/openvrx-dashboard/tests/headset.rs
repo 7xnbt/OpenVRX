@@ -2,7 +2,6 @@
 //! real headsets, into nothing but memory.
 //!
 //! With `OPENVRX_TEST_PICTURES` set to a folder, the pictures are kept there.
-#![cfg(windows)]
 
 mod bench;
 
@@ -10,10 +9,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use bench::{wait_until, Bench, TestOptions, TestRuntime, HEADSET, LEFT, RIGHT};
+use bench::{wait_until, Bench, TestOptions, TestRuntime, CARD, HEADSET, LEFT, LONGEST, RIGHT};
 use glam::{Quat, Vec2, Vec3};
 use openvrx_compositor::api::CompositorApi;
-use openvrx_compositor::gpu::AdapterChoice;
 use openvrx_compositor::renderer::{Renderer, RendererOptions};
 use openvrx_config::OutputChoice;
 use openvrx_core::pose::Pose;
@@ -54,7 +52,7 @@ impl Headset {
         mirror.publish();
         let view = SharedBlock::open(&name, true).expect("the same memory");
         let services = test.manager.compositor_services(Some(Arc::new(mirror)));
-        let options = RendererOptions { adapter: AdapterChoice::First, assets: None, debug: false };
+        let options = RendererOptions { adapter: CARD, assets: None, debug: false };
         let renderer = Renderer::start(services, options).expect("the compositor starts");
         test.manager.set_compositor(Some(Arc::clone(&renderer) as _));
         wait_until("the compositor knows the headset", || renderer.status().refresh_hz > 0.0);
@@ -72,7 +70,7 @@ impl Headset {
         let request = MirrorRequest { view: MIRROR_LEFT, width: SIZE[0], height: SIZE[1], fps: 120, ..MirrorRequest::default() };
         let (mut rgba, mut seen) = (Vec::new(), 0);
         let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(8) {
+        while start.elapsed() < LONGEST.max(Duration::from_secs(8)) {
             let now_ns = shared_now_ns();
             let block: &MirrorBlock = &self.view;
             block.watch(request, now_ns);

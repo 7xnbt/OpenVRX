@@ -127,7 +127,7 @@ fn states(device: &DeviceSnapshot) -> [(&'static str, DeviceSnapshot); 5] {
     let off = DeviceSnapshot { connected: false, ..on.clone() };
     let mut error = on.clone();
     error.pose.result = TrackingResult::Error;
-    [("Tracked", on), ("Low battery", low), ("Hidden from apps", hidden), ("Off", off), ("Error", error)]
+    [("Tracked", on), ("Low battery", low), ("Not in games", hidden), ("Off", off), ("Error", error)]
 }
 
 pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
@@ -246,7 +246,7 @@ fn editor(ui: &mut Ui, ctx: &mut PageCtx<'_>, target: &Target) {
             }
         });
         let mut recolor = icon.recolor.unwrap_or(false);
-        widgets::setting_row(ui, "Recolor it", "Like the drivers' icons. Good for pictures of one color.", |ui| {
+        widgets::setting_row(ui, "Recolor it", "For pictures of a single color", |ui| {
             if widgets::toggle(ui, &mut recolor).changed() {
                 icon.recolor = Some(true).filter(|_| recolor);
             }
@@ -265,7 +265,7 @@ fn editor(ui: &mut Ui, ctx: &mut PageCtx<'_>, target: &Target) {
         ui.label(RichText::new(text).font(font::regular(12.5)).color(p.text_dim));
     }
     let mut scale = icon.scale();
-    widgets::setting_row(ui, "Size", "In the status window, next to the others", |ui| {
+    widgets::setting_row(ui, "Size", "In the status window", |ui| {
         let slider = widgets::slider(&mut scale, DeviceIcon::SCALE).percent().step_by(0.05);
         if ui.add(slider).changed() {
             icon.scale = Some(scale).filter(|scale| (*scale - 1.0).abs() > 0.001);

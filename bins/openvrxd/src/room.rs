@@ -40,7 +40,7 @@ fn backup_of(path: &Path) -> PathBuf {
 }
 
 /// Where the user finds the play area.
-const WHERE: &str = "in Settings, Play Area on the PC, or on the Room page in the headset";
+const WHERE: &str = "in Settings, Play area on the PC, or on the Room page in the headset";
 
 fn read(path: &Path) -> Result<Rooms, String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;

@@ -70,7 +70,7 @@ pub(super) fn card(ui: &mut Ui, ctx: &mut PageCtx<'_>, list: &[Entry<'_>]) {
         .collect();
     let single = matches!(target, FilterTarget::Device(_));
     widgets::card(ui, |ui| {
-        widgets::card_header(ui, icons::GAUGE, "Live quality", Some("Measured on every pose, before and after the filter"), |_| {});
+        widgets::card_header(ui, icons::GAUGE, "Live quality", None, |_| {});
         ui.add_space(8.0);
         if shown.is_empty() {
             let why = if single { "It is switched off. Its settings are used as soon as it is there." } else { "No tracked devices." };
@@ -92,22 +92,27 @@ pub(super) fn card(ui: &mut Ui, ctx: &mut PageCtx<'_>, list: &[Entry<'_>]) {
                         counts(ui, effect);
                     }
                 }
-                _ => note(ui, why_not(entry, device)),
+                _ => {
+                    if let Some(why) = why_not(entry, device) {
+                        note(ui, why);
+                    }
+                }
             }
         }
     });
 }
 
-/// Why there are no measurements.
-fn why_not(entry: &Entry<'_>, device: &DeviceSnapshot) -> &'static str {
+/// Why there are no measurements, unless its filter is off, which its title
+/// says.
+fn why_not(entry: &Entry<'_>, device: &DeviceSnapshot) -> Option<&'static str> {
     if entry.simulated {
-        "Simulated devices aren't filtered."
+        Some("Simulated devices aren't filtered")
     } else if !entry.filtered() {
-        "Not filtered, exactly as its driver reports it."
+        None
     } else if !device.connected {
-        "Switched off."
+        Some("Switched off")
     } else {
-        "Waiting for measurements."
+        Some("Waiting for measurements")
     }
 }
 

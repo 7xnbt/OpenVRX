@@ -3,7 +3,7 @@
 
 use std::hash::Hash;
 
-use egui::{vec2, Align2, Color32, CursorIcon, Response, Sense, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType};
+use egui::{vec2, Align, Align2, Color32, CursorIcon, Layout, Response, Sense, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType};
 
 use crate::elements::{Element, Weight};
 use crate::inputs::{paint_focus, readable_on};
@@ -15,24 +15,40 @@ use crate::theme::{font, mix, palette, with_alpha};
 pub fn chips<T: PartialEq + Copy>(ui: &mut Ui, id_salt: impl Hash, value: &mut T, options: &[(T, &str)]) -> Response {
     let id = ui.make_persistent_id(id_salt);
     let mut chosen = None;
-    let mut row = ui
-        // A layout of its own would put the first line in the middle of all the
-        // room there is.
-        .horizontal_wrapped(|ui| {
-            let gap = styled::of(Element::Chips).spacing(6.0);
-            ui.spacing_mut().item_spacing = vec2(gap, gap);
-            for (i, (option, label)) in options.iter().enumerate() {
-                if chip(ui, id.with(i), label, *option == *value).clicked() {
-                    chosen = Some(*option);
-                }
+    let mut row = lines(ui, |ui| {
+        let gap = styled::of(Element::Chips).spacing(8.0);
+        ui.spacing_mut().item_spacing = vec2(gap, gap);
+        for (i, (option, label)) in options.iter().enumerate() {
+            if chip(ui, id.with(i), label, *option == *value).clicked() {
+                chosen = Some(*option);
             }
-        })
-        .response;
+        }
+    });
     if let Some(chosen) = chosen.filter(|chosen| chosen != value) {
         *value = chosen;
         row.mark_changed();
     }
     row
+}
+
+/// Lines filled from the left, also in the column of a settings line, whose
+/// other controls start at its left end too.
+fn lines(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> Response {
+    let size = vec2(ui.available_size_before_wrap().x, ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center).with_main_wrap(true), add).response
+}
+
+/// A choice of one of `options` from a list that opens, for more of them than
+/// should be seen at once.  Returns whether another one was chosen.
+pub fn dropdown<T: PartialEq + Copy>(ui: &mut Ui, id_salt: impl Hash, value: &mut T, options: &[(T, &str)]) -> bool {
+    let shown = options.iter().find(|(option, _)| *option == *value).map_or("", |(_, label)| *label);
+    let mut changed = false;
+    egui::ComboBox::from_id_salt(id_salt).selected_text(shown).width(ui.available_width()).truncate().show_ui(ui, |ui| {
+        for (option, label) in options {
+            changed |= ui.selectable_value(value, *option, *label).changed();
+        }
+    });
+    changed
 }
 
 fn chip(ui: &mut Ui, id: egui::Id, label: &str, selected: bool) -> Response {
@@ -78,8 +94,7 @@ fn chip(ui: &mut Ui, id: egui::Id, label: &str, selected: bool) -> Response {
 pub fn circles<T: PartialEq + Copy>(ui: &mut Ui, id_salt: impl Hash, options: &[(T, &str)], selected: Option<T>) -> Option<T> {
     let id = ui.make_persistent_id(id_salt);
     let mut clicked = None;
-    // As for chips.
-    ui.horizontal_wrapped(|ui| {
+    lines(ui, |ui| {
         let gap = styled::of(Element::Chips).spacing(6.0);
         ui.spacing_mut().item_spacing = vec2(gap + 10.0, gap);
         for (i, (option, label)) in options.iter().enumerate() {

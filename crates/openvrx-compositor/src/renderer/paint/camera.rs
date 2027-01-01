@@ -3,10 +3,10 @@
 use glam::{Mat4, Vec3};
 use openvrx_core::camera::{Bend, Lens};
 use openvrx_ipc::shared::Placement;
-use windows::core::Result;
 
 use super::shaders::Program;
 use super::tools::{Depth, Mix, Tools};
+use crate::renderer::backend::Result;
 use crate::renderer::picture::{CameraPicture, CameraPlace, EyeView};
 
 /// `LENS_*` of `camera.hlsl`.

@@ -131,7 +131,7 @@ pub(super) fn device_menu(env: &MenuEnv<'_>, id: u32) -> Vec<Entry> {
         Entry::when(openvrx_ipc::turn_off::possible(dev), why, icons::POWER, label, action)
     };
     let details = Entry::item(icons::INFO, "Details", AppAction::ShowDevice(id));
-    let available = Entry::checked(icons::APP_WINDOW, "Available to apps", dev.activated, AppAction::Send(Command::SetActivated(id, !dev.activated)));
+    let available = Entry::checked(icons::APP_WINDOW, "Use in games", dev.activated, AppAction::Send(Command::SetActivated(id, !dev.activated)));
     let identify = |label| Entry::item(icons::VIBRATE, label, AppAction::Send(Command::Identify { device: id, name: display_name(dev) }));
     match dev.descriptor.class {
         DeviceClass::HeadMountedDisplay => vec![

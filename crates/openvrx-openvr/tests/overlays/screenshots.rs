@@ -1,5 +1,7 @@
 //! Pictures of what the user sees, as files.
 
+use std::time::Instant;
+
 use openvrx_assets::Rgba;
 
 use super::*;
@@ -27,15 +29,18 @@ fn pictures_of_both_eyes_are_taken() {
     let system = game.object("IVRSystem_022");
     let wait_for = |kind: u32| {
         let mut found = None;
-        wait_until("the event comes", || {
+        // Without optimization large files take seconds, and more on a busy PC.
+        let deadline = Instant::now() + Duration::from_secs(40);
+        while found.is_none() {
+            assert!(Instant::now() < deadline, "event {kind} never comes");
+            std::thread::sleep(Duration::from_millis(2));
             let mut event = Event::default();
             while call!(system, PollNextEvent(&mut event, size_of::<Event>() as u32) -> bool) {
                 if event.kind == kind {
                     found = Some(event.data[0]);
                 }
             }
-            found.is_some()
-        });
+        }
         found.unwrap()
     };
     assert_eq!(call!(shots, RequestScreenshot(&mut number, 2i32, preview.as_ptr(), both.as_ptr()) -> i32), 0);
@@ -68,7 +73,7 @@ fn pictures_of_both_eyes_are_taken() {
     assert_eq!(wait_for(521), u64::from(number) | 5 << 32);
 
     // A place where no file can be.
-    let nowhere = name("no such folder\\x.png");
+    let nowhere = name("no such folder/x.png");
     assert_eq!(call!(shots, TakeStereoScreenshot(&mut number, nowhere.as_ptr(), nowhere.as_ptr()) -> i32), 0);
     assert_eq!(wait_for(522), u64::from(number) | 2 << 32);
     std::fs::remove_dir_all(&folder).unwrap();

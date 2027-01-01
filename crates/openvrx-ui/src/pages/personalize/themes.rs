@@ -183,7 +183,7 @@ fn save_row(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     let mut save = false;
     ui.horizontal(|ui| {
         let button = if replaces.is_some() { "Replace" } else { "Save" };
-        let width = ui.available_width() - font::grown(104.0);
+        let width = ui.available_width() - font::grown(108.0) - ui.spacing().item_spacing.x;
         let field = ui.add(widgets::text_field(&mut state.name, suggested.as_str()).char_limit(crate::themes::MAX_NAME).desired_width(width));
         save = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && replaces.is_none();
         save |= ui.add(Btn::primary(button).icon(icons::FLOPPY_DISK)).on_hover_text("Keep the look you have now as a theme").clicked();

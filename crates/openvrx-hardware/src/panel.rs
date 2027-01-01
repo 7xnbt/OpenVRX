@@ -38,6 +38,8 @@ pub(crate) struct Display {
 
 /// How to get pictures onto a display.
 #[derive(Debug, Clone, PartialEq)]
+// Linux only tells of displays that it keeps for headsets.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) enum Reach {
     /// It's a part of the desktop.
     Desktop { monitor: String, bounds: PixelRect, refresh_hz: f32 },

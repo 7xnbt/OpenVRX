@@ -164,6 +164,7 @@ fn hardware() -> HardwareReport {
         panel,
         display: None,
         driver,
+        blocked: None,
     };
     let desktop =
         PanelState::Desktop { monitor: r"\\.\DISPLAY3".into(), bounds: PixelRect { x: 1920, y: 0, width: 2160, height: 1200 }, refresh_hz: 90.0 };

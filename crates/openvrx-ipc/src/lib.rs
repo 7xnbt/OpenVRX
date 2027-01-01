@@ -24,6 +24,8 @@ pub mod client;
 #[cfg(target_os = "linux")]
 pub mod descriptors;
 pub mod events;
+#[cfg(target_os = "linux")]
+pub mod finished;
 pub mod formats;
 pub mod console;
 pub mod headset_tracker;
@@ -46,7 +48,7 @@ pub mod turn_off;
 pub use client::{connect_with_timeout, Client, Subscription};
 pub use protocol::{
     decode, encode, BenchmarkLine, ClientKind, ClientSummary, Endpoint, Hello, HelloAck,
-    IpcMessage, NativeDriverSummary, ProviderSummary, Request, Response, RuntimeInfo,
+    IpcMessage, LeftOutDriver, NativeDriverSummary, ProviderSummary, Request, Response, RuntimeInfo,
     TimingSample, HEADER_BYTES, MAX_FRAME_BYTES, PROTOCOL_VERSION,
 };
 pub use server::{serve, ClientIdentity, Clients, ServerHub, Service, Subscribers};

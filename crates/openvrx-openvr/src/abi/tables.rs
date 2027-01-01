@@ -220,18 +220,34 @@ mod tests {
             let last: extern "system" fn(*mut c_void, u32, f32, u8, *mut f32) -> bool = std::mem::transmute((*methods)[3]);
             assert!(!last(object, 1, 0.5, 1, &mut out));
             assert_eq!(out, 7.0);
-            let mut four = Four::default();
-            let wait: extern "system" fn(*mut c_void, *mut Four, u32, f32, *const u32) -> *mut Four = std::mem::transmute((*methods)[2]);
-            assert_eq!(wait(object, &mut four, 1, 0.5, std::ptr::null()), &mut four as *mut Four);
-            assert_eq!(four, Four::failed());
+            #[cfg(windows)]
+            {
+                let mut four = Four::default();
+                let wait: extern "system" fn(*mut c_void, *mut Four, u32, f32, *const u32) -> *mut Four = std::mem::transmute((*methods)[2]);
+                assert_eq!(wait(object, &mut four, 1, 0.5, std::ptr::null()), &mut four as *mut Four);
+                assert_eq!(four, Four::failed());
+            }
+            #[cfg(not(windows))]
+            {
+                let wait: extern "C" fn(*mut c_void, u32, f32, *const u32) -> Four = std::mem::transmute((*methods)[2]);
+                assert_eq!(wait(object, 1, 0.5, std::ptr::null()), Four::failed());
+            }
             let none: extern "system" fn(*mut c_void) -> usize = std::mem::transmute((*methods)[5]);
             assert_eq!(none(object), 0, "a method that isn't there");
 
             let table = get(INTERFACES, "FnTable:IVRCompositor_019").unwrap().cast::<[*const c_void; SLOTS]>();
-            let wait: extern "system" fn(*mut Four, u32, f32, *const u32) -> *mut Four = std::mem::transmute((*table)[2]);
-            let mut four = Four::default();
-            wait(&mut four, 1, 0.5, std::ptr::null());
-            assert_eq!(four, Four::failed());
+            #[cfg(windows)]
+            {
+                let wait: extern "system" fn(*mut Four, u32, f32, *const u32) -> *mut Four = std::mem::transmute((*table)[2]);
+                let mut four = Four::default();
+                wait(&mut four, 1, 0.5, std::ptr::null());
+                assert_eq!(four, Four::failed());
+            }
+            #[cfg(not(windows))]
+            {
+                let wait: extern "C" fn(u32, f32, *const u32) -> Four = std::mem::transmute((*table)[2]);
+                assert_eq!(wait(1, 0.5, std::ptr::null()), Four::failed());
+            }
         }
     }
 }

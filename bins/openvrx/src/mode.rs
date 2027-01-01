@@ -15,6 +15,9 @@ pub enum Mode {
     Setup,
     /// Changes that need administrator rights (openvrx-compat).
     Compat,
+    /// A test picture for the headset.
+    #[cfg(target_os = "linux")]
+    HeadsetPicture,
 }
 
 /// The part that a program with this file name runs: `openvrx-0.1.2-setup.exe`
@@ -37,6 +40,8 @@ pub fn of(arguments: &[String]) -> (Mode, &[String]) {
         "ctl" => (Mode::Ctl, &arguments[1..]),
         "setup" => (Mode::Setup, &arguments[1..]),
         "compat" => (Mode::Compat, &arguments[1..]),
+        #[cfg(target_os = "linux")]
+        "headset-picture" => (Mode::HeadsetPicture, &arguments[1..]),
         // Installers are called like this; the last by an OpenVRX that updates
         // itself to this version (openvrx-update's `handover.rs`).
         "/s" | "--silent" | "/uninstall" | "--uninstall" | "--update" => (Mode::Setup, arguments),
@@ -97,6 +102,8 @@ mod tests {
         assert_eq!(mode("setup"), (Mode::Setup, vec![]));
         assert_eq!(mode("compat openxr-default on"), (Mode::Compat, vec!["openxr-default".into(), "on".into()]));
         assert_eq!(mode("/uninstall /S"), (Mode::Setup, vec!["/uninstall".into(), "/S".into()]));
+        #[cfg(target_os = "linux")]
+        assert_eq!(mode("headset-picture --list"), (Mode::HeadsetPicture, vec!["--list".into()]));
         assert_eq!(mode("--update --exe x"), (Mode::Setup, vec!["--update".into(), "--exe".into(), "x".into()]), "whatever its file is called");
     }
 }

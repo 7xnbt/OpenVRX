@@ -6,19 +6,19 @@ use std::sync::Arc;
 use glam::{Quat, Vec3};
 use openvrx_core::display::{DisplayGeometry, DistortionGrid, EyeGeometry, Fov, PixelRect};
 use openvrx_ipc::shared::Placement;
-use windows::core::Interface;
-use windows::Win32::Graphics::Direct3D11::{
-    ID3D11InfoQueue, ID3D11Texture2D, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_READ, D3D11_MAPPED_SUBRESOURCE,
-    D3D11_MAP_READ, D3D11_MESSAGE, D3D11_MESSAGE_SEVERITY_WARNING, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC, D3D11_USAGE_IMMUTABLE,
-    D3D11_USAGE_STAGING,
-};
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_SAMPLE_DESC};
 
 use crate::gpu::{AdapterChoice, Gpu};
+use crate::renderer::backend::{Format, Result, Texture, RGBA8_SRGB, TO_DRAW};
 use crate::renderer::paint::shaders::Compiled;
-use crate::renderer::paint::tools::{slice_view, target_view, texture, TextureRequest};
+use crate::renderer::paint::tools::{filled, slice_view, target_view, texture, Level, TextureRequest};
 use crate::renderer::paint::{Canvas, Painter};
 use crate::renderer::picture::{Drawn, EyeView, Look, Picture, Sampled, Shape};
+
+#[cfg_attr(windows, path = "bench/windows.rs")]
+#[cfg_attr(target_os = "linux", path = "bench/linux.rs")]
+mod system;
+
+pub use system::{complaints, read};
 
 /// The environment variable that has the tests draw on the graphics card.
 const ON_CARD: &str = "OPENVRX_TEST_ON_CARD";
@@ -146,34 +146,6 @@ pub fn facing(yaw: f32, pitch: f32) -> Placement {
     Placement::new(Vec3::ZERO, Quat::from_rotation_y(yaw) * Quat::from_rotation_x(pitch))
 }
 
-/// Read a texture of a device with four bytes per texel.
-pub fn read(gpu: &Gpu, texture: &ID3D11Texture2D) -> Pixels {
-    // SAFETY: the copy has the same description as the texture but for its
-    // use; the mapped rows are read within their length.
-    unsafe {
-        let mut desc = D3D11_TEXTURE2D_DESC::default();
-        texture.GetDesc(&mut desc);
-        desc.Usage = D3D11_USAGE_STAGING;
-        desc.BindFlags = 0;
-        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
-        desc.MiscFlags = 0;
-        let mut copy = None;
-        gpu.device.CreateTexture2D(&desc, None, Some(&mut copy)).expect("a staging texture");
-        let copy = copy.expect("a staging texture");
-        gpu.context.CopyResource(&copy, texture);
-        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        gpu.context.Map(&copy, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).expect("mapping works");
-        let data = (0..desc.Height)
-            .flat_map(|y| {
-                let row = mapped.pData.cast::<u8>().add((y * mapped.RowPitch) as usize).cast::<[u8; 4]>();
-                std::slice::from_raw_parts(row, desc.Width as usize).iter().copied()
-            })
-            .collect();
-        gpu.context.Unmap(&copy, 0);
-        Pixels { size: [desc.Width, desc.Height], data }
-    }
-}
-
 /// Everything a pixel test needs.
 pub struct Bench {
     /// The device.
@@ -202,7 +174,7 @@ impl Bench {
     }
 
     /// On a chosen graphics card.
-    pub fn on(choice: AdapterChoice, display: DisplayGeometry) -> windows::core::Result<Self> {
+    pub fn on(choice: AdapterChoice, display: DisplayGeometry) -> Result<Self> {
         let gpu = Gpu::new(choice, true)?;
         let painter = Painter::new(&gpu, &Compiled::get().expect("the shaders compile"))?;
         let canvas = Canvas::new(&gpu, &Arc::new(display))?;
@@ -219,31 +191,16 @@ impl Bench {
     }
 
     /// An image with a colour for every texel.
-    pub fn image(&self, size: [u32; 2], format: DXGI_FORMAT, texel: impl Fn(u32, u32) -> [u8; 4]) -> Sampled {
+    pub fn image(&self, size: [u32; 2], format: Format, texel: impl Fn(u32, u32) -> [u8; 4]) -> Sampled {
         let data: Vec<[u8; 4]> = (0..size[1]).flat_map(|y| (0..size[0]).map(move |x| (x, y))).map(|(x, y)| texel(x, y)).collect();
-        let desc = D3D11_TEXTURE2D_DESC {
-            Width: size[0],
-            Height: size[1],
-            MipLevels: 1,
-            ArraySize: 1,
-            Format: format,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            Usage: D3D11_USAGE_IMMUTABLE,
-            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
-            CPUAccessFlags: 0,
-            MiscFlags: 0,
-        };
-        let initial = D3D11_SUBRESOURCE_DATA { pSysMem: data.as_ptr().cast(), SysMemPitch: size[0] * 4, SysMemSlicePitch: 0 };
-        let mut made = None;
-        // SAFETY: `data` has four bytes for every texel.
-        unsafe { self.gpu.device.CreateTexture2D(&desc, Some(&initial), Some(&mut made)).expect("a texture") };
-        let view = slice_view(&self.gpu, &made.expect("a texture"), format, 0, 1).expect("a view");
+        let texture = filled(&self.gpu, format, &[Level { size, pixels: data.as_flattened() }]).expect("a texture");
+        let view = slice_view(&self.gpu, &texture, format, 0, 1).expect("a view");
         Sampled { view, size, mips: 1, encoded: false }
     }
 
     /// An image with gamma-encoded bytes.
     pub fn encoded(&self, size: [u32; 2], texel: impl Fn(u32, u32) -> [u8; 4]) -> Sampled {
-        self.image(size, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, texel)
+        self.image(size, RGBA8_SRGB, texel)
     }
 
     /// An image of one colour.
@@ -254,7 +211,7 @@ impl Bench {
     /// The same bytes, but the graphics card isn't told that they are
     /// gamma-encoded.
     pub fn untold(&self, size: [u32; 2], texel: impl Fn(u32, u32) -> [u8; 4]) -> Sampled {
-        self.image(size, DXGI_FORMAT_R8G8B8A8_UNORM, texel)
+        self.image(size, system::RGBA8, texel)
     }
 
     /// An image that a program drew for this pose with the whole view.
@@ -281,8 +238,8 @@ impl Bench {
     #[track_caller]
     pub fn show(&self, size: [u32; 2]) -> Pixels {
         self.painter.draw(&self.canvas, &self.picture).expect("drawing works");
-        let format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
-        let panel = texture(&self.gpu, TextureRequest { size, format, samples: 1, bind: D3D11_BIND_RENDER_TARGET.0 }).expect("a texture");
+        let format = RGBA8_SRGB;
+        let panel = texture(&self.gpu, TextureRequest { size, format, samples: 1, bind: TO_DRAW }).expect("a texture");
         let target = target_view(&self.gpu, &panel, format, 1).expect("a view");
         self.painter.show(&self.canvas, &target, size).expect("the lens pass works");
         let pixels = self.read(&panel);
@@ -291,33 +248,15 @@ impl Bench {
     }
 
     /// Read a texture with four bytes per texel.
-    pub fn read(&self, texture: &ID3D11Texture2D) -> Pixels {
+    pub fn read(&self, texture: &Texture) -> Pixels {
         read(&self.gpu, texture)
     }
 
-    /// Fail when the Direct3D debug layer found something wrong.  Without
-    /// the layer nothing is checked.
+    /// Fail when the debug layer of Direct3D or Vulkan found something wrong.
+    /// Without the layer nothing is checked.
     #[track_caller]
     pub fn complaints(&self) {
-        let Ok(queue) = self.gpu.device.cast::<ID3D11InfoQueue>() else { return };
-        let mut found = Vec::new();
-        // SAFETY: every message is asked for its size first, and the buffer
-        // is aligned for the struct at its beginning.
-        unsafe {
-            for i in 0..queue.GetNumStoredMessages() {
-                let mut length = 0usize;
-                if queue.GetMessage(i, None, &mut length).is_err() || length == 0 {
-                    continue;
-                }
-                let mut buffer = vec![0u64; length.div_ceil(8)];
-                let message = buffer.as_mut_ptr().cast::<D3D11_MESSAGE>();
-                if queue.GetMessage(i, Some(message), &mut length).is_ok() && (*message).Severity.0 <= D3D11_MESSAGE_SEVERITY_WARNING.0 {
-                    let text = std::slice::from_raw_parts((*message).pDescription, (*message).DescriptionByteLength);
-                    found.push(String::from_utf8_lossy(text).trim_end_matches('\0').to_owned());
-                }
-            }
-            queue.ClearStoredMessages();
-        }
-        assert!(found.is_empty(), "Direct3D complains: {found:#?}");
+        let found = complaints(&self.gpu);
+        assert!(found.is_empty(), "the driver's debug layer complains: {found:#?}");
     }
 }

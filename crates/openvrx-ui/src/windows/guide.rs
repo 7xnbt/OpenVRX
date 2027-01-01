@@ -165,7 +165,7 @@ mod tests {
     fn the_step_about_games_is_done_once_openvrx_acts_as_steamvr() {
         let mut config = RuntimeConfig::default();
         let (done, text, (_, action)) = games_step(Some(&config));
-        assert!(!done && text.contains("have no VR at the moment"), "{text}");
+        assert!(!done && text.contains("have no VR now"), "{text}");
         assert!(matches!(action, AppAction::ActAsSteamVr(true)));
         config.compat.keep_steamvr_from_starting = false;
         let (done, text, (_, action)) = games_step(Some(&config));

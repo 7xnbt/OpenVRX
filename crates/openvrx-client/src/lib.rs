@@ -5,7 +5,8 @@
 //! for everything in here:
 //!
 //! * no async runtime and no threads of its own; calls block at most as long
-//!   as their documentation says;
+//!   as their documentation says.  (On Linux a program that draws has one
+//!   thread that waits for its graphics card: see [`handles::Fence`]);
 //! * nothing panics on purpose, and what a program or the runtime may get
 //!   wrong comes back as a [`ClientError`];
 //! * what happens every frame goes through shared memory and takes
@@ -35,6 +36,8 @@ pub mod graphics;
 pub mod handles;
 pub mod identity;
 pub mod inputs;
+#[cfg_attr(target_os = "linux", path = "library/linux.rs")]
+pub mod library;
 pub mod log;
 pub mod mask;
 #[cfg_attr(target_os = "linux", path = "pipe/linux.rs")]

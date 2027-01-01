@@ -82,7 +82,7 @@ pub(super) fn tracking(ui: &mut Ui, state: &State, act: &mut Vec<Action>) {
     let wanted = ui.data(|d| d.get_temp::<FilterTarget>(kept)).unwrap_or_default();
     // The device may be gone, and its settings with it.
     let chosen = entries.iter().position(|entry| entry.target == wanted).unwrap_or(0);
-    group(ui, "Filter tracking", |ui, rows| {
+    group(ui, "Smooth tracking", |ui, rows| {
         for (index, entry) in entries.iter().enumerate() {
             let filter = filters.used_by(&entry.target, entry.kind);
             let off = if entry.off { " · switched off" } else { "" };
@@ -113,7 +113,7 @@ fn filter_of(ui: &mut Ui, rows: &mut Rows, filters: &FilterConfig, entry: &Entry
     }
     rows.read(ui, "", preset.explain(), None);
     if preset == FilterPreset::Custom {
-        rows.read(ui, "", "Its numbers are set in the OpenVRX app, under Tracking.", None);
+        rows.read(ui, "", "Its numbers are set in the OpenVRX app, under Tracking", None);
     }
     let has_own = entry.target != FilterTarget::All && filter.from == entry.target;
     let more_than_light = filter.numbers().is_some_and(|numbers| Some(numbers) != FilterPreset::Light.numbers());
@@ -123,7 +123,7 @@ fn filter_of(ui: &mut Ui, rows: &mut Rows, filters: &FilterConfig, entry: &Entry
     if has_own && entry.kind == Some(FilterKind::Headset) && more_than_light {
         rows.read(ui, "", HEADSET_WARNING, None);
     }
-    if has_own && rows.button(ui, "tracking-common", "Its own settings", "Without them it uses the common ones", Weight::Plain, "Remove", true) {
+    if has_own && rows.button(ui, "tracking-common", "Its own settings", "", Weight::Plain, "Remove", true) {
         act.push(set("tracking-common", None));
     }
 }

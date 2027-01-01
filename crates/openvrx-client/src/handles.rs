@@ -9,6 +9,8 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcess
 
 /// What a texture or a fence of the runtime is in this process.
 pub type Handle = OwnedHandle;
+/// What tells the compositor how far the program's graphics card is.
+pub type Fence = OwnedHandle;
 
 /// Why [`crate::Session::take_fence`] has none to give.
 pub(crate) const NO_FENCE: &str = "the session's fence is in use already";
@@ -40,4 +42,9 @@ pub fn take(remote: RemoteHandle) -> io::Result<OwnedHandle> {
         }
         Ok(OwnedHandle::from_raw_handle(ours))
     }
+}
+
+/// The same for the session's fence.
+pub fn take_fence(remote: RemoteHandle) -> io::Result<Fence> {
+    take(remote)
 }

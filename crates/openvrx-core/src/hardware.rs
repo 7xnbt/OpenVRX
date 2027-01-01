@@ -116,6 +116,10 @@ pub struct HardwareItem {
     pub display: Option<EdidId>,
     /// The driver.
     pub driver: DriverMatch,
+    /// On Linux: what keeps the driver from the hardware, and what to do about
+    /// it, in words for the user.  Mostly that this user may not use it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<String>,
 }
 
 /// Everything that is plugged in.
@@ -151,6 +155,7 @@ mod tests {
                 panel: PanelState::DirectMode { vendor: "NVIDIA".into() },
                 display: Some(EdidId { vendor: 0xd222, product: 0xaa01 }),
                 driver: DriverMatch::Installed { name: "lighthouse".into(), path: r"C:\drivers\lighthouse".into() },
+                blocked: None,
             }],
             generation: 3,
         };

@@ -1,9 +1,8 @@
 //! Whether the picture around the user has a size: the same rows for the
 //! surroundings of the VR View and for those of the headset.
 
-use egui::{RichText, Ui};
+use egui::Ui;
 use openvrx_brand::icons;
-use openvrx_brand::theme::{font, palette};
 use openvrx_brand::widgets::{self, Btn};
 use openvrx_config::dome::{DOME_CAMERA_RANGE, DOME_SIZE_RANGE};
 use openvrx_config::DomeConfig;
@@ -19,19 +18,18 @@ pub fn lacks_floor(model: &Model) -> bool {
 /// The switch, and once it is on the size and the way back to the usual one.
 /// `lacks_floor`: the headset would show it, but can't.
 pub fn show(ui: &mut Ui, dome: &mut DomeConfig, lacks_floor: bool) {
-    let detail = if dome.enabled { "Its ground lies on your floor and stays there as you walk" } else { "Off: it is endlessly far away" };
+    let detail = "Its ground lies on your floor as you walk";
     widgets::setting_row(ui, "Scale the place around you", detail, |ui| widgets::toggle(ui, &mut dome.enabled));
     if !dome.enabled {
         return;
     }
     if lacks_floor {
-        let text = "The headset can't show this yet: it has to know where your floor is. Set up the room on the Play Area page first.";
-        ui.label(RichText::new(text).font(font::regular(12.5)).color(palette().text_dim));
+        widgets::note(ui, "The headset can't show this yet. Set up your play area first, on the Play area page.");
     }
-    widgets::setting_row(ui, "Size", "From the middle of your play area to the edge of the place", |ui| {
+    widgets::setting_row(ui, "Size", "", |ui| {
         ui.add(widgets::slider(&mut dome.size, DOME_SIZE_RANGE).logarithmic().suffix(" m").decimals(0));
     });
-    widgets::setting_row(ui, "Camera height", "How high above the ground the picture was taken: 1.6 m for those of OpenVRX", |ui| {
+    widgets::setting_row(ui, "Camera height", "From which the picture was taken", |ui| {
         ui.add(widgets::slider(&mut dome.camera_height, DOME_CAMERA_RANGE).suffix(" m").decimals(2).step_by(0.05));
     });
     let reset = Btn::ghost("Reset size and height").icon(icons::ARROW_COUNTER_CLOCKWISE).small();

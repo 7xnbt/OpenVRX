@@ -1,6 +1,7 @@
 //! `IVRApplications`: the programs that are registered, and which one runs.
 
 use std::ffi::{c_char, c_void};
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
@@ -397,7 +398,14 @@ fn launch_internal_process(program: &Program, binary: Text, arguments: Text, fol
     let Some(binary) = binary.get().filter(|path| !path.is_empty()) else { return ApplicationError::INVALID_PARAMETER };
     let folder = folder.get().filter(|folder| !folder.is_empty()).map(Path::new).or_else(|| Path::new(binary).parent());
     let mut command = Command::new(binary);
-    command.raw_arg(arguments.or_empty()).env(APP_KEY_VARIABLE, own_key(program));
+    #[cfg(windows)]
+    command.raw_arg(arguments.or_empty());
+    #[cfg(not(windows))]
+    match split(arguments.or_empty()) {
+        Some(arguments) => command.args(arguments),
+        None => return ApplicationError::INVALID_PARAMETER,
+    };
+    command.env(APP_KEY_VARIABLE, own_key(program));
     if let Some(folder) = folder.filter(|folder| !folder.as_os_str().is_empty()) {
         command.current_dir(folder);
     }
@@ -411,6 +419,34 @@ fn launch_internal_process(program: &Program, binary: Text, arguments: Text, fol
             ApplicationError::LAUNCH_FAILED
         }
     }
+}
+
+/// The arguments in a line, taken apart at spaces.  Quotes and backslashes
+/// keep them together as in a shell; nothing else has a meaning.  `None` when
+/// a quote doesn't end.
+#[cfg(any(test, not(windows)))]
+fn split(line: &str) -> Option<Vec<String>> {
+    let (mut arguments, mut present) = (Vec::new(), None::<String>);
+    let mut quote = None;
+    let mut letters = line.chars();
+    while let Some(letter) = letters.next() {
+        match (letter, quote) {
+            (letter, Some(open)) if letter == open => quote = None,
+            ('\\', None | Some('"')) => {
+                let next = letters.next();
+                let kept = quote.is_some() && !matches!(next, Some('"' | '\\' | '$' | '`'));
+                present.get_or_insert_default().extend(kept.then_some('\\').into_iter().chain(next));
+            }
+            ('\'' | '"', None) => {
+                present.get_or_insert_default();
+                quote = Some(letter);
+            }
+            (letter, None) if letter.is_ascii_whitespace() => arguments.extend(present.take()),
+            (letter, _) => present.get_or_insert_default().push(letter),
+        }
+    }
+    arguments.extend(present);
+    quote.is_none().then_some(arguments)
 }
 
 /// Arguments for a program that already runs, when somebody starts it again.
@@ -515,5 +551,21 @@ mod tests {
 
         let link = RegisteredApplication { url: "steam://launch/42/VR".into(), ..Default::default() };
         assert_eq!((text_property(&link, 11), text_property(&link, 13)), (Ok("url"), Err(ApplicationError::PROPERTY_NOT_SET)));
+    }
+
+    #[test]
+    fn a_line_is_taken_apart_like_a_shell_does() {
+        let split = |line| super::split(line).map(|arguments| arguments.join("|"));
+        for (line, arguments) in [
+            ("", ""),
+            ("  -vr \t --file  x ", "-vr|--file|x"),
+            (r#"-movie "a b" 'c "d" \e' f\ g"#, r#"-movie|a b|c "d" \e|f g"#),
+            (r#"--name="My tool" "" x"#, "--name=My tool||x"),
+            (r#""C:\folder" "say \"hi\" \\""#, r#"C:\folder|say "hi" \"#),
+            ("$HOME;ls *", "$HOME;ls|*"),
+        ] {
+            assert_eq!(split(line).as_deref(), Some(arguments), "{line}");
+        }
+        assert_eq!((split("'open"), split("\"open")), (None, None));
     }
 }

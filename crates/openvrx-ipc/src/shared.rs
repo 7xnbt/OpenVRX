@@ -231,6 +231,10 @@ pub const DEVICE_CONNECTED: u32 = 1;
 pub const DEVICE_ACTIVE: u32 = 2;
 /// [`DevicePose::flags`]: the pose can be used.
 pub const DEVICE_POSE_VALID: u32 = 4;
+/// [`DevicePose::flags`]: the pose can be used, but its place is only
+/// guessed, as for a device that is out of range or whose rotation alone is
+/// known.
+pub const DEVICE_POSE_GUESSED: u32 = 8;
 
 /// A device's latest pose, in the driver's ("raw") tracking space.
 #[repr(C)]
@@ -274,7 +278,8 @@ impl DevicePose {
             angular_velocity: pose.angular_velocity.to_array(),
             flags: if connected { DEVICE_CONNECTED } else { 0 }
                 | if active { DEVICE_ACTIVE } else { 0 }
-                | if valid { DEVICE_POSE_VALID } else { 0 },
+                | if valid { DEVICE_POSE_VALID } else { 0 }
+                | if valid && pose.result == TrackingResult::Limited { DEVICE_POSE_GUESSED } else { 0 },
             result: openvr_tracking_result(pose.result),
             reserved: 0,
         }
@@ -283,6 +288,13 @@ impl DevicePose {
     /// True when all of `flags` are set.
     pub fn has(&self, flags: u32) -> bool {
         self.flags & flags == flags
+    }
+
+    /// Where the device was measured, unless it isn't tracked or that is only
+    /// guessed.
+    pub fn measured(&self) -> Option<Placement> {
+        let measured = self.has(DEVICE_CONNECTED | DEVICE_POSE_VALID) && !self.has(DEVICE_POSE_GUESSED);
+        Some(self.placement).filter(|placement| measured && placement.is_finite())
     }
 
     /// Where the device will be at `time_ns` if it keeps moving as it does.
@@ -1554,6 +1566,11 @@ mod tests {
         let lost = DevicePose::new(&pose.with_result(TrackingResult::Lost), 0, true, true);
         assert!(!lost.has(DEVICE_POSE_VALID));
         assert_eq!(lost.result, 201);
+        // One that is only guessed can be used, and says so.
+        assert!(!shared.has(DEVICE_POSE_GUESSED) && !lost.has(DEVICE_POSE_GUESSED));
+        let guessed = DevicePose::new(&pose.with_result(TrackingResult::Limited), 0, true, true);
+        assert!(guessed.has(DEVICE_POSE_VALID | DEVICE_POSE_GUESSED) && guessed.result == 200);
+        assert_eq!([shared, lost, guessed].map(|seen| seen.measured()), [Some(shared.placement), None, None]);
     }
 
     #[test]

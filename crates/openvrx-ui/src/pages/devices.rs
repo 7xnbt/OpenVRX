@@ -20,7 +20,7 @@ use openvrx_core::DeviceSnapshot;
 use openvrx_ipc::setting::SettingValue;
 
 use super::personalize::Section;
-use super::{runtime_required, PageCtx};
+use super::{runtime_required, PageCtx, CARDS_APART};
 use crate::app::{AppAction, Page};
 use crate::backend::Command;
 use crate::devicon::{self, DeviceIcons};
@@ -85,14 +85,10 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>, _height: f32) {
         return;
     }
     ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = metrics::gap(14.0);
-        let model = ctx.model;
-        for problem in model.info.iter().flat_map(|info| &info.problems) {
-            widgets::callout(ui, icons::WARNING, Tone::Warn, problem);
-        }
+        super::drivers::problems(ui, ctx);
         super::hardware::card(ui, ctx);
         tracked(ui, ctx);
-        super::power::card(ui, ctx);
+        super::power::cards(ui, ctx);
     });
 }
 
@@ -102,7 +98,7 @@ fn tracked(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     devices.sort_by_key(|d| device_order(d));
     if devices.is_empty() {
         widgets::card(ui, |ui| {
-            let text = "No driver reports a device. Turn on your controllers, or look under Drivers.";
+            let text = "Connect your headset and turn on your controllers";
             widgets::empty_state(ui, icons::VIRTUAL_REALITY, "No devices", text);
         });
         return;
@@ -115,27 +111,28 @@ fn tracked(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     // are a grid above them.
     if ui.available_width() < font::grown(660.0) {
         ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
             device_list(ui, ctx, &devices, selected, 2);
-            ui.add_space(4.0);
-            ui.spacing_mut().item_spacing = vec2(8.0, metrics::gap(14.0));
+            ui.add_space(12.0);
+            ui.spacing_mut().item_spacing = vec2(8.0, metrics::gap(CARDS_APART));
             detail(ui, ctx, devices[slot], slot);
         });
         return;
     }
     let list_w = 290.0;
-    let gap = 18.0;
+    let gap = 20.0;
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         ui.allocate_ui_with_layout(vec2(list_w, 0.0), Layout::top_down(Align::Min), |ui| {
             ui.set_width(list_w);
-            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
             device_list(ui, ctx, &devices, selected, 1);
         });
         ui.add_space(gap);
         let w = ui.available_width();
         ui.allocate_ui_with_layout(vec2(w, 0.0), Layout::top_down(Align::Min), |ui| {
             ui.set_width(w);
-            ui.spacing_mut().item_spacing = vec2(8.0, metrics::gap(14.0));
+            ui.spacing_mut().item_spacing = vec2(8.0, metrics::gap(CARDS_APART));
             detail(ui, ctx, devices[slot], slot);
         });
     });
@@ -253,7 +250,7 @@ fn detail(ui: &mut Ui, ctx: &mut PageCtx<'_>, dev: &DeviceSnapshot, slot: usize)
         });
         ui.separator();
         let mut on = dev.activated;
-        let switched = widgets::setting_row(ui, "Available to apps", "Off: apps don't see this device. The runtime keeps tracking it.", |ui| {
+        let switched = widgets::setting_row(ui, "Use in games", "", |ui| {
             widgets::toggle(ui, &mut on).changed()
         });
         if switched {
@@ -270,8 +267,8 @@ fn detail(ui: &mut Ui, ctx: &mut PageCtx<'_>, dev: &DeviceSnapshot, slot: usize)
         }
         let serial = &dev.descriptor.serial;
         if !serial.is_empty() {
-            let change = widgets::setting_row(ui, "Icon", "A picture, color or size of its own", |ui| {
-                ui.add(widgets::Btn::secondary("Change…").icon(icons::IMAGE).small()).clicked()
+            let change = widgets::setting_row(ui, "Icon", "", |ui| {
+                ui.add(widgets::Btn::secondary("Change…").icon(icons::IMAGE)).clicked()
             });
             if change {
                 ctx.actions.push(AppAction::Personalize(Section::Icons));
@@ -280,7 +277,14 @@ fn detail(ui: &mut Ui, ctx: &mut PageCtx<'_>, dev: &DeviceSnapshot, slot: usize)
         }
     });
 
-    // Live stats.
+    // For who looks for the cause of a problem.
+    widgets::fold(ui, "device-details", ["Details", "Hide details"], |ui| facts(ui, dev, history));
+}
+
+/// What is measured of a device, and what it says about itself.
+fn facts(ui: &mut Ui, dev: &DeviceSnapshot, history: Option<&crate::model::History>) {
+    let p = palette();
+    let id = dev.descriptor.id.0;
     let q = dev.quality;
     widgets::card(ui, |ui| {
         let columns = if ui.available_width() < font::grown(400.0) { 2 } else { 4 };
@@ -309,7 +313,7 @@ fn detail(ui: &mut Ui, ctx: &mut PageCtx<'_>, dev: &DeviceSnapshot, slot: usize)
         (Some(b), false) if ui.available_width() >= font::grown(480.0) => {
             ui.horizontal_top(|ui| {
                 battery_card(ui, b, font::grown(240.0));
-                ui.add_space(14.0);
+                ui.add_space(12.0);
                 display_modes_card(ui, dev);
             });
         }
@@ -356,8 +360,8 @@ fn headset_ipd(ui: &mut Ui, ctx: &mut PageCtx<'_>, dev: &DeviceSnapshot) {
     let p = palette();
     let manual = ctx.config().and_then(|config| config.ipd.override_metres());
     let help = match manual {
-        Some(metres) => format!("The eyes are drawn at {:.1} mm: the IPD override in Video is on", metres * 1000.0),
-        None => "Follows the IPD slider on the headset".to_owned(),
+        Some(metres) => format!("Drawn at {:.1} mm, as chosen on the Video page", metres * 1000.0),
+        None => "Change it on the headset".to_owned(),
     };
     let shown = widgets::setting_row(ui, "IPD", &help, |ui| {
         let text = match dev.ipd {
@@ -381,8 +385,8 @@ fn turn_off(ui: &mut Ui, ctx: &mut PageCtx<'_>, dev: &DeviceSnapshot) {
     let help = match () {
         _ if !dev.connected => "It is off",
         _ if !dev.can_power_off => openvrx_ipc::turn_off::CANT,
-        _ if turning => "Its driver was asked; it is off when it disconnects",
-        _ => "Its driver turns it off, as SteamVR's menu does",
+        _ if turning => "One moment…",
+        _ => "",
     };
     let clicked = widgets::setting_row(ui, "Turn off", help, |ui| {
         if turning {
@@ -390,7 +394,7 @@ fn turn_off(ui: &mut Ui, ctx: &mut PageCtx<'_>, dev: &DeviceSnapshot) {
             return false;
         }
         let ready = openvrx_ipc::turn_off::possible(dev);
-        ui.add_enabled(ready, widgets::Btn::secondary("Turn off").icon(icons::POWER).small()).clicked()
+        ui.add_enabled(ready, widgets::Btn::secondary("Turn off").icon(icons::POWER)).clicked()
     });
     if clicked {
         ctx.send(Command::TurnOff { device: id, name: display_name(dev) });
@@ -424,7 +428,7 @@ fn tracker_role(ui: &mut Ui, ctx: &mut PageCtx<'_>, serial: &str) {
     ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(ROLE_AGAIN_SECS));
 
     let known = ctx.state.devices.roles.get(serial).and_then(|role| role.known.clone());
-    let help = "Games find it there, as with SteamVR's Manage Trackers";
+    let help = "So that games know where it is on you";
     widgets::setting_row(ui, "Worn on", help, |ui| match known {
         None => {
             widgets::spinner(ui, 16.0);
@@ -484,7 +488,7 @@ fn motion_card(ui: &mut Ui, dev: &DeviceSnapshot, history: Option<&crate::model:
         // The position goes under the title where it doesn't fit beside it.
         let position = RichText::new(format!("x {:+.3}  y {:+.3}  z {:+.3} m", pos.x, pos.y, pos.z)).font(font::mono(12.5)).color(p.text_dim);
         let beside = ui.available_width() >= font::grown(420.0);
-        widgets::card_header(ui, icons::CHART_LINE, "Motion", Some("Last 10 seconds"), |ui| {
+        widgets::card_header(ui, icons::CHART_LINE, "Motion", None, |ui| {
             if beside {
                 ui.label(position.clone());
             }
@@ -492,7 +496,6 @@ fn motion_card(ui: &mut Ui, dev: &DeviceSnapshot, history: Option<&crate::model:
         if !beside {
             ui.label(position);
         }
-        ui.add_space(10.0);
         let Some(h) = history else {
             ui.label(RichText::new("Collecting samples…").color(p.text_dim));
             return;
@@ -563,8 +566,7 @@ fn legend(ui: &mut Ui, color: egui::Color32, text: &str) {
 fn input_card(ui: &mut Ui, dev: &DeviceSnapshot) {
     let p = palette();
     widgets::card(ui, |ui| {
-        widgets::card_header(ui, icons::HAND_POINTING, "Input", Some("Live button, axis and finger state"), |_| {});
-        ui.add_space(10.0);
+        widgets::card_header(ui, icons::HAND_POINTING, "Input", None, |_| {});
         if !dev.input.buttons.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 for (name, pressed) in &dev.input.buttons {

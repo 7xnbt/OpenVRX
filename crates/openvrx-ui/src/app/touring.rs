@@ -32,7 +32,7 @@ impl App {
             TourRequest::Console(line) => self.handle(ctx, vec![AppAction::Console(line)], now),
             TourRequest::VrMode(mode) => self.prefs.vr_view.eyes = mode,
             TourRequest::Notify(n) => self.show_notice(n, now),
-            TourRequest::TrackingAdvanced(on) => self.state.tracking.advanced = on,
+            TourRequest::TrackingAdvanced(on) => openvrx_brand::widgets::set_fold(ctx, "filter-numbers", on),
             TourRequest::DeveloperTab(tab) => self.state.diagnostics.tab = tab,
             TourRequest::Personalize(section, search) => {
                 self.state.personalize.go(section);

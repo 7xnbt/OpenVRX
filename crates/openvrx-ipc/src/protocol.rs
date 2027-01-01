@@ -241,6 +241,12 @@ pub enum Request {
         /// Device id.
         device: u32,
     },
+    /// Start a driver again that was left out after its last starts: one of
+    /// [`RuntimeInfo::left_out`].  Answered once it is about to.
+    TryDriverAgain {
+        /// Its name.
+        driver: String,
+    },
     /// Something a VR application asks for.
     App {
         /// What (nested, because it has tags of its own).
@@ -425,6 +431,20 @@ pub struct RuntimeInfo {
     /// that was left out because it crashed, …  In words to show.
     #[serde(default)]
     pub problems: Vec<String>,
+    /// Drivers that aren't started any more, because their last starts went
+    /// wrong.  [`Request::TryDriverAgain`] gives one another try.
+    #[serde(default)]
+    pub left_out: Vec<LeftOutDriver>,
+}
+
+/// A driver that isn't started any more, because its last starts went wrong.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LeftOutDriver {
+    /// Its name.
+    pub name: String,
+    /// What went wrong, in words to show.  [`RuntimeInfo::problems`] has the
+    /// same sentence.
+    pub text: String,
 }
 
 /// One device provider.
@@ -779,6 +799,17 @@ mod tests {
         let one = crate::switching::Closing { pid: 7, key: "a".into(), name: "A".into(), seconds: 9, in_vr: true, can_end: true };
         let some = Response::Sessions { sessions: Vec::new(), waiting: None, closing: vec![one] };
         assert_eq!(serde_json::from_str::<Response>(&serde_json::to_string(&some).unwrap()).unwrap(), some);
+    }
+
+    #[test]
+    fn a_runtime_that_leaves_no_driver_out_need_not_say_so() {
+        // As one from before that writes it.
+        let mut text = serde_json::to_value(RuntimeInfo::default()).unwrap();
+        text.as_object_mut().unwrap().remove("left_out").unwrap();
+        assert_eq!(serde_json::from_value::<RuntimeInfo>(text).unwrap(), RuntimeInfo::default());
+        let left_out = vec![LeftOutDriver { name: "sample".into(), text: "sample crashed twice while starting.".into() }];
+        let info = RuntimeInfo { left_out, ..RuntimeInfo::default() };
+        assert_eq!(serde_json::from_str::<RuntimeInfo>(&serde_json::to_string(&info).unwrap()).unwrap(), info);
     }
 
     #[test]

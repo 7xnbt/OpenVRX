@@ -14,30 +14,52 @@
 //! [`choice`] says in which order the ways to a panel are tried, and on which
 //! graphics card the compositor has to draw for them.
 //!
+//! `open` has the ways of one system.  Those above are Windows'; `linux` has the
+//! others: a window, a monitor of the desktop, and the headset's own display,
+//! which the desktop lends to the compositor.
+//!
 //! Without any of them the compositor still runs: programs get their tickets,
 //! and the VR View shows what the headset would.
 
 mod choice;
+#[cfg(windows)]
 mod desktop;
+#[cfg(windows)]
 mod driver_direct;
+#[cfg(windows)]
 mod errands;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub mod fakes;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub use monitor::tests::first_monitor;
+#[cfg(windows)]
 mod host;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(windows)]
 mod monitor;
+#[cfg(windows)]
 mod nvidia_direct;
+#[cfg_attr(windows, path = "open/windows.rs")]
+#[cfg_attr(target_os = "linux", path = "open/linux.rs")]
+mod open;
 mod queue;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod race;
+#[cfg(windows)]
 mod reserved;
+#[cfg(windows)]
 mod scanout;
+#[cfg(windows)]
 mod shared;
+#[cfg(windows)]
 mod surface;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests;
+#[cfg(windows)]
 mod virtual_display;
+mod way;
+#[cfg(windows)]
 mod window;
 
 use std::sync::Arc;
@@ -46,11 +68,18 @@ use openvrx_config::OutputChoice;
 use openvrx_core::display::{DisplayGeometry, HeadsetDisplay, HeadsetOutput};
 use openvrx_ipc::shared::Placement;
 
+use super::backend::Error;
 use super::paint::{Canvas, Painter};
-use crate::gpu::{self, Card, Gpu, Rank, Vendor};
+use crate::gpu::{Card, Rank};
 use crate::timing::{Given, Vsync};
 
+#[cfg(windows)]
 pub use errands::Runners;
+pub use open::{better_card, open};
+#[cfg(target_os = "linux")]
+pub use linux::{connectors, describe_session};
+#[cfg(target_os = "linux")]
+pub use open::{Runners, OF_DEVICE, OF_INSTANCE};
 
 /// What became of a picture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +125,7 @@ impl Refused {
     }
 
     /// The headset's driver hasn't come back from a call.
+    #[cfg(windows)]
     fn silent(headset: &str) -> Self {
         Self::for_now(format!(
             "The driver of the {headset} doesn't answer, so the headset gets no pictures. Programs run, and the VR View shows what they draw. \
@@ -104,8 +134,8 @@ impl Refused {
     }
 }
 
-impl From<windows::core::Error> for Refused {
-    fn from(error: windows::core::Error) -> Self {
+impl From<Error> for Refused {
+    fn from(error: Error) -> Self {
         Self::for_now(format!("the graphics driver refused to show the picture: {error}"))
     }
 }
@@ -146,8 +176,11 @@ pub struct Moment {
     /// The refresh it is for.
     pub vsync: Vsync,
     /// When it lights up.
+    // Only drivers that show pictures themselves ask, and none does on Linux yet.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     pub lights_up_ns: u64,
     /// Where the head is then, in the tracking space.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     pub head: Placement,
     /// Pictures that may be on their way at the same time, this one included:
     /// one, or as many as [`Output::deepest`] allows while the graphics card is
@@ -224,72 +257,4 @@ pub struct Wanted {
     pub output: HeadsetOutput,
     /// What its display looks like.
     pub geometry: Arc<DisplayGeometry>,
-}
-
-/// Open the output that fits.  `Ok(None)` when the user wants none.  May take
-/// a while, so it isn't called in the frame loop.
-pub fn open(gpu: &Gpu, wanted: &Wanted, runners: &mut Runners) -> Result<Option<Box<dyn Output>>, Refused> {
-    let geometry = &wanted.geometry;
-    let panel = [geometry.window.width, geometry.window.height];
-    Ok(Some(match &wanted.choice {
-        OutputChoice::Nothing => return Ok(None),
-        OutputChoice::Window => Box::new(window::Window::open(&wanted.headset, panel)?),
-        OutputChoice::Monitor(name) => Box::new(monitor::Monitor::open_named(name)?),
-        OutputChoice::Automatic => match &wanted.output {
-            HeadsetOutput::Display if !geometry.real => Box::new(window::Window::open(&wanted.headset, panel)?),
-            HeadsetOutput::Display => own_panel(gpu, &wanted.headset, geometry)?,
-            HeadsetOutput::DriverDirect(driver) => Box::new(driver_direct::DriverDirect::open(gpu, wanted, driver, runners)?),
-            HeadsetOutput::Virtual(driver) => Box::new(virtual_display::Virtual::open(gpu, wanted, driver, runners)?),
-        },
-    }))
-}
-
-/// The headset's own display, whichever way it is reached.
-fn own_panel(gpu: &Gpu, headset: &str, geometry: &DisplayGeometry) -> Result<Box<dyn Output>, Refused> {
-    fn boxed<T: Output + 'static>(found: Option<T>) -> Option<Box<dyn Output>> {
-        found.map(|output| Box::new(output) as Box<dyn Output>)
-    }
-    let ways: Vec<choice::Way<'_, Box<dyn Output>>> = vec![
-        ("Windows' interface for headsets", Box::new(|| reserved::Reserved::open_for(gpu, headset, geometry).map(boxed))),
-        ("NVIDIA's direct mode", Box::new(|| nvidia_direct::NvidiaDirect::open_for(gpu, headset, geometry).map(boxed))),
-        ("the desktop", Box::new(|| monitor::Monitor::open_for(headset, geometry).map(boxed))),
-    ];
-    choice::first_that_opens(ways, || {
-        let vendors = gpu::cards().map(|cards| cards.iter().map(|card| card.vendor).collect::<Vec<_>>());
-        choice::not_found(headset, &vendors.unwrap_or_default())
-    })
-}
-
-/// The graphics card the compositor should draw on for the headset's panel, or
-/// for a driver that wants the finished picture on one, when that is another
-/// one than the card of `gpu`.  Only looks; nothing is taken.  `None` also when
-/// it can't be told.
-///
-/// Where a driver that shows the pictures itself wants them, its textures tell
-/// ([`Refused::card`]).  The card it names doesn't count, as in SteamVR: if that
-/// is another one, its textures can't be opened there.
-pub fn better_card(gpu: &Gpu, wanted: &Wanted) -> Option<Card> {
-    let geometry = &wanted.geometry;
-    if !matches!(wanted.choice, OutputChoice::Automatic) {
-        return None;
-    }
-    let asked = match &wanted.output {
-        HeadsetOutput::Display if geometry.real => None,
-        HeadsetOutput::Display | HeadsetOutput::DriverDirect(_) => return None,
-        HeadsetOutput::Virtual(_) => Some(wanted.display.graphics_card()?),
-    };
-    let cards = gpu::cards().inspect_err(|e| tracing::debug!("Windows doesn't list the graphics cards: {e}")).ok()?;
-    // Microsoft's software renderer isn't listed: it is only used when no card
-    // works.
-    let unlisted = || Card { luid: gpu.luid, name: gpu.name.clone(), vendor: gpu.vendor, memory: 0, made_up: false };
-    let current = cards.iter().find(|card| card.luid == gpu.luid).cloned().unwrap_or_else(unlisted);
-    if let Some(luid) = asked {
-        return choice::card_to_use(&current, choice::Seen::Driver(luid), &cards).cloned();
-    }
-    let looked = |found: Result<Option<u64>, Refused>| found.inspect_err(|e| tracing::debug!("{}", e.problem)).ok().flatten();
-    let seen = looked(reserved::Reserved::adapter_of(geometry))
-        .map(choice::Seen::Reserved)
-        .or_else(|| (current.vendor != Vendor::Nvidia && nvidia_direct::NvidiaDirect::keeps(geometry)).then_some(choice::Seen::NvidiaDirect))
-        .or_else(|| looked(monitor::Monitor::adapter_of(geometry)).map(choice::Seen::Monitor));
-    choice::card_instead_of(&current, seen, &cards).cloned()
 }

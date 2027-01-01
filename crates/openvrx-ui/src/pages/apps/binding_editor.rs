@@ -201,11 +201,10 @@ pub fn show(ui: &mut Ui, editor: &mut Editor) -> Outcome {
             None => "Saved as a new file in OpenVRX's folder".to_owned(),
         };
         widgets::card_header(ui, icons::PENCIL_SIMPLE, &title, Some(&detail), |_| {});
-        ui.add_space(4.0);
-        widgets::setting_row(ui, "Name", "How it is listed", |ui| {
+        widgets::setting_row(ui, "Name", "", |ui| {
             ui.add(widgets::text_field(&mut editor.binding.name, "My binding"));
         });
-        widgets::setting_row(ui, "Description", "What it is like, for whoever chooses it", |ui| {
+        widgets::setting_row(ui, "Description", "", |ui| {
             ui.add(widgets::text_field(&mut editor.binding.description, "Optional"));
         });
         ui.add_space(4.0);

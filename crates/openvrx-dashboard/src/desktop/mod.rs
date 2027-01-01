@@ -1,12 +1,23 @@
 //! The PC's desktop in the headset.
 
+#[cfg(windows)]
 pub mod capture;
 pub mod hotkey;
+#[cfg(windows)]
 pub mod input;
 pub mod keymap;
+#[cfg(target_os = "linux")]
+pub mod missing;
 
 use crate::gpu::{Canvas, Gpu};
 use crate::state::Monitor;
+
+/// What the desktop's page says when there is nothing to show: a title, and what
+/// it means.
+#[cfg(windows)]
+pub(crate) const NO_MONITOR: (&str, &str) = ("There is no monitor", "Windows shows its desktop on no monitor at the moment.");
+#[cfg(target_os = "linux")]
+pub(crate) const NO_MONITOR: (&str, &str) = ("The desktop isn't here on Linux yet", missing::NO_PICTURE);
 
 /// Where pictures of the desktop come from.
 pub trait DesktopSource {

@@ -1,21 +1,22 @@
 //! How a session begins, what interrupts it, and how it ends.
 
-use std::time::Instant;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use openvrx_openxr::sys::{XrSessionState as S, *};
 
-use crate::app::{App, Wants, PATIENCE};
+use crate::app::{layer, App, Canvas, Wants, PATIENCE};
 use crate::call;
 use crate::host::{play, Setup};
 use crate::painter::Drawing;
-use crate::world::{World, HEADSET};
+use crate::world::{World, ADAPTER, HEADSET};
 use crate::xr::{list, ok, text};
 
 /// From the beginning to the program's own wish to quit.
 #[test]
 fn a_session_goes_through_every_state() {
     play(Setup::default(), |world| {
-        let mut app = App::start(&Wants::default(), Drawing::Direct3D11);
+        let mut app = App::start(&Wants::default(), Drawing::USUAL);
         assert!(app.states().is_empty(), "the program has asked for no events yet");
         app.until(S::FOCUSED);
         assert_eq!(app.states(), [S::IDLE, S::READY, S::SYNCHRONIZED, S::VISIBLE, S::FOCUSED]);
@@ -39,7 +40,7 @@ fn a_session_goes_through_every_state() {
 #[test]
 fn the_dashboard_takes_the_focus_and_gives_it_back() {
     play(Setup::default(), |world| {
-        let mut app = App::focused(&Wants::default(), Drawing::Direct3D11);
+        let mut app = App::focused(&Wants::default(), Drawing::USUAL);
         world.show_dashboard(true);
         app.until(S::VISIBLE);
         for _ in 0..5 {
@@ -58,7 +59,7 @@ fn the_dashboard_takes_the_focus_and_gives_it_back() {
 #[test]
 fn the_user_can_end_a_program() {
     play(Setup::default(), |world| {
-        let mut app = App::focused(&Wants::default(), Drawing::Direct3D11);
+        let mut app = App::focused(&Wants::default(), Drawing::USUAL);
         world.quit();
         app.until(S::EXITING);
         assert_eq!(app.states()[5..], [S::VISIBLE, S::SYNCHRONIZED, S::STOPPING, S::IDLE, S::EXITING]);
@@ -81,7 +82,7 @@ fn get_system(app: &App) -> Result<XrSystemId, XrResult> {
 #[test]
 fn the_end_of_the_runtime_ends_the_session() {
     play(Setup::default(), |world| {
-        let mut app = App::focused(&Wants::default(), Drawing::Direct3D11);
+        let mut app = App::focused(&Wants::default(), Drawing::USUAL);
         app.empty_frame();
         world.end_runtime();
         app.until(S::EXITING);
@@ -101,7 +102,7 @@ fn the_end_of_the_runtime_ends_the_session() {
 #[test]
 fn a_program_survives_the_death_of_the_runtime() {
     play(Setup { mortal: true, ..Default::default() }, |world| {
-        let mut app = App::focused(&Wants::default(), Drawing::Direct3D11);
+        let mut app = App::focused(&Wants::default(), Drawing::USUAL);
         let canvas = app.canvas([16, 16, 2]);
         app.empty_frame();
         world.kill_runtime();
@@ -140,7 +141,7 @@ fn a_program_survives_the_death_of_the_runtime() {
 #[test]
 fn a_headset_that_is_unplugged_pauses_the_program() {
     play(Setup::default(), |world| {
-        let mut app = App::focused(&Wants::default(), Drawing::Direct3D11);
+        let mut app = App::focused(&Wants::default(), Drawing::USUAL);
         world.set_connected(HEADSET, false);
         app.until(S::SYNCHRONIZED);
         app.poll();
@@ -165,11 +166,11 @@ fn a_program_can_wait_for_a_headset() {
         world.set_connected(HEADSET, false);
         // Without a headset there is no system, so this program doesn't use
         // the usual beginning.
-        let mut app = App::without_system(&Wants::default(), Drawing::Direct3D11);
+        let mut app = App::without_system(&Wants::default(), Drawing::USUAL);
         assert_eq!(get_system(&app), Err(XrResult::ERROR_FORM_FACTOR_UNAVAILABLE));
         world.set_connected(HEADSET, true);
         app.go_on("the headset is there", |app| get_system(app).is_ok());
-        app.find_system(Drawing::Direct3D11);
+        app.find_system(Drawing::USUAL);
         app.open_session();
         app.until(S::FOCUSED);
         app.leave();
@@ -180,7 +181,7 @@ fn a_program_can_wait_for_a_headset() {
 fn two_instances_can_follow_each_other() {
     play(Setup::default(), |_| {
         for round in 0..3 {
-            let mut app = App::focused(&Wants::default(), Drawing::Direct3D11);
+            let mut app = App::focused(&Wants::default(), Drawing::USUAL);
             let canvas = app.canvas([16, 16, 1]);
             app.paint(&canvas, &[(0, [0, 0, 16, 16], [1.0; 4])]);
             if round == 1 {
@@ -198,7 +199,7 @@ fn two_instances_can_follow_each_other() {
 #[test]
 fn a_program_may_leave_without_a_word() {
     play(Setup { walks_out: true, ..Default::default() }, |_| {
-        let app = App::focused(&Wants::default(), Drawing::Direct3D11);
+        let app = App::focused(&Wants::default(), Drawing::USUAL);
         let canvas = app.canvas([16, 16, 1]);
         app.acquire(&canvas);
         app.begin_frame();
@@ -208,8 +209,84 @@ fn a_program_may_leave_without_a_word() {
             let mut state = XrFrameState::default();
             let _ = call!(xr.xrWaitFrame(session, std::ptr::null(), &mut state));
         });
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(50));
         std::process::exit(0);
+    });
+}
+
+/// A picture in front of the user, in every frame until somebody ends the
+/// process.
+fn draw_forever() -> ! {
+    let mut app = App::focused(&Wants::default(), Drawing::USUAL);
+    // So large that the graphics card is always at work.
+    let canvas = app.canvas([2048, 2048, 1]);
+    let space = app.space(XR_REFERENCE_SPACE_TYPE_LOCAL);
+    loop {
+        app.poll();
+        let frame = app.begin_frame();
+        app.paint(&canvas, &[(0, [0, 0, 2048, 2048], [1.0; 4])]);
+        show(&app, &canvas, space, &frame);
+    }
+}
+
+/// End a frame with nothing but this picture.
+fn show(app: &App, canvas: &Canvas, space: XrSpace, frame: &XrFrameState) {
+    let quad = XrCompositionLayerQuad {
+        space,
+        sub_image: canvas.sub_image(0),
+        pose: XrPosef::IDENTITY,
+        size: XrExtent2Df { width: 1.0, height: 1.0 },
+        ..Default::default()
+    };
+    app.end_frame(frame, &[layer(&quad)]);
+}
+
+/// The user or the system can end a program at any moment, also while its
+/// graphics card draws.  Nobody else notices much of that.
+#[test]
+fn a_program_may_be_killed_in_the_middle_of_a_frame() {
+    play(Setup::default(), |world| {
+        if std::env::var_os(ADAPTER).is_some() {
+            draw_forever();
+        }
+        let adapter = world.adapter().to_string();
+        for round in 0..6u64 {
+            let mut other = Command::new(std::env::current_exe().expect("the path of this program"));
+            other.args(std::env::args_os().skip(1)).env(ADAPTER, &adapter);
+            // What it writes must not get between this process' questions.
+            let mut other = other.stdin(Stdio::null()).stdout(std::io::stderr()).spawn().expect("the program starts");
+            let start = Instant::now();
+            let mut wait = |what: &str, condition: &dyn Fn() -> bool| {
+                while !condition() {
+                    if start.elapsed() > PATIENCE {
+                        let _ = other.kill();
+                        panic!("this takes too long: {what}");
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            };
+            wait("it draws", &|| world.newest_frame().is_some_and(|frame| !frame.layers().is_empty()));
+            // At another moment of its frame every time.
+            std::thread::sleep(Duration::from_micros(1700 * round));
+            other.kill().expect("it still runs");
+            other.wait().expect("it ends");
+            let start = Instant::now();
+            while !world.sessions().is_empty() {
+                assert!(start.elapsed() < PATIENCE, "its session stays");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+
+        let mut app = App::focused(&Wants::default(), Drawing::USUAL);
+        let canvas = app.canvas([16, 16, 1]);
+        let space = app.space(XR_REFERENCE_SPACE_TYPE_LOCAL);
+        app.poll();
+        let frame = app.begin_frame();
+        app.paint(&canvas, &[(0, [0, 0, 16, 16], [0.0, 1.0, 0.0, 1.0])]);
+        show(&app, &canvas, space, &frame);
+        let arrived = world.frame(frame.predicted_display_time);
+        assert_eq!(canvas.seen_at(world, &arrived.layers()[0].views[0], [0.5, 0.5]), [0, 255, 0, 255]);
+        app.leave();
     });
 }
 
@@ -226,7 +303,7 @@ fn system_name(app: &App) -> String {
 #[test]
 fn the_runtime_says_who_it_is() {
     play(Setup::default(), |_: &World| {
-        let app = App::without_session(&Wants::default(), Drawing::Direct3D11);
+        let app = App::without_session(&Wants::default(), Drawing::USUAL);
         let mut properties = XrInstanceProperties::default();
         ok(call!(app.xr.xrGetInstanceProperties(app.instance, &mut properties)));
         assert_eq!(text(&properties.runtime_name), "OpenVRX");

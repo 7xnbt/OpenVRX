@@ -99,8 +99,7 @@ pub fn card(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     ctx.state.steamvr.boundary.read(ui.ctx(), now, &files);
     let areas = ctx.state.steamvr.boundary.read.as_ref().map(|(_, areas)| areas.clone());
     widgets::card(ui, |ui| {
-        widgets::card_header(ui, icons::BOUNDING_BOX, TITLE, Some("The play area you set up in SteamVR: walls, floor and seated position"), |_| {});
-        ui.add_space(6.0);
+        widgets::card_header(ui, icons::BOUNDING_BOX, TITLE, None, |_| {});
         match areas {
             Some(Ok(areas)) if areas.is_empty() => note(ui, "SteamVR has no play area yet, so there is nothing to import."),
             Some(Ok(areas)) => choice(ui, ctx, &areas),
@@ -119,7 +118,7 @@ fn choice(ui: &mut Ui, ctx: &mut PageCtx<'_>, areas: &[PlayArea]) {
     let space = space.as_deref();
     let chosen = ctx.state.steamvr.boundary.chosen(areas, space).cloned();
     if areas.len() > 1 {
-        note(ui, "SteamVR has one for each tracking space: for each set of base stations, and for each kind of headset.");
+        note(ui, "SteamVR has one for each set of base stations and each kind of headset");
         for area in areas {
             let selected = chosen.as_ref().is_some_and(|chosen| chosen.universe == area.universe);
             if row(ui, area, selected, area.fit(space)) {
@@ -132,9 +131,9 @@ fn choice(ui: &mut Ui, ctx: &mut PageCtx<'_>, areas: &[PlayArea]) {
     }
     match &chosen {
         Some(area) => preview(ui, ctx, area, area.fit(space)),
-        None if space.is_some() => note(ui, "None of them belongs to the tracking space your headset is in. Pick one to see it."),
-        None if ctx.model.connected() => note(ui, "OpenVRX can't tell yet which one belongs to your headset. Turn the headset on, or pick one to see it."),
-        None => note(ui, "While the runtime runs and the headset is on, OpenVRX can tell which one belongs to it. Pick one to see it."),
+        None if space.is_some() => note(ui, "None of them was made with your headset. Pick one to see it."),
+        None if ctx.model.connected() => note(ui, "Turn the headset on to find its own, or pick one to see it"),
+        None => note(ui, "Start VR to find the one of your headset, or pick one to see it"),
     }
 }
 
@@ -246,12 +245,12 @@ fn preview(ui: &mut Ui, ctx: &mut PageCtx<'_>, area: &PlayArea, fit: Fit) {
     if !ctx.model.connected() {
         ui.horizontal_wrapped(|ui| {
             if ctx.view == RuntimeView::Stopped {
-                note(ui, "The runtime keeps your play area, so it has to run for the import.");
-                if ui.add(Btn::secondary("Start runtime").icon(icons::PLAY).small()).clicked() {
+                note(ui, "VR has to run for the import");
+                if ui.add(Btn::secondary("Start VR").icon(icons::PLAY).small()).clicked() {
                     ctx.actions.push(AppAction::StartRuntime);
                 }
             } else {
-                note(ui, "The runtime is starting or stopping. You can import it in a moment.");
+                note(ui, "VR is starting or stopping. One moment…");
             }
         });
         return;
@@ -266,7 +265,7 @@ fn preview(ui: &mut Ui, ctx: &mut PageCtx<'_>, area: &PlayArea, fit: Fit) {
         None => "You have no play area in OpenVRX yet, so nothing is replaced.".to_owned(),
     });
     if ctx.state.room.draft.is_some() {
-        note(ui, "What you changed on the room page and haven't saved yet is lost.");
+        note(ui, "Unsaved changes on the Play area page are lost");
     }
     let button = if fit == Fit::Other { Btn::secondary("Import it anyway") } else { Btn::primary("Import boundary") };
     if ui.add_enabled(current.is_some(), button.icon(icons::DOWNLOAD_SIMPLE)).clicked() {

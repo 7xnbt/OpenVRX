@@ -9,6 +9,7 @@ use openvrx_ipc::{NativeDriverSummary, ProviderSummary, RuntimeInfo};
 
 use super::{runtime_required, PageCtx};
 use crate::app::AppAction;
+use crate::backend::Command;
 
 /// What the page remembers between frames.
 #[derive(Default)]
@@ -39,7 +40,7 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     let model = ctx.model;
     let (Some(info), Some(mut config)) = (&model.info, ctx.config()) else {
         widgets::card(ui, |ui| {
-            let why = model.config_error.as_deref().unwrap_or("Waiting for the runtime…");
+            let why = model.config_error.as_deref().unwrap_or("One moment…");
             widgets::empty_state(ui, icons::PUZZLE_PIECE, "Nothing is known about drivers yet", why);
         });
         return;
@@ -47,15 +48,25 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     let before = config.clone();
     take_chosen(&mut ctx.state.drivers, &mut config);
     ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 14.0;
-        for problem in &info.problems {
-            widgets::callout(ui, icons::WARNING, Tone::Warn, problem);
-        }
+        problems(ui, ctx);
         native_card(ui, ctx, info, &mut config);
         providers_card(ui, &info.providers);
     });
     if config != before {
         ctx.set_config(config);
+    }
+}
+
+/// What is wrong at the moment.  A driver that was left out after its last
+/// starts can be tried again.
+pub(super) fn problems(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
+    let Some(info) = &ctx.model.info else { return };
+    for problem in &info.problems {
+        widgets::callout(ui, icons::WARNING, Tone::Warn, problem);
+        let Some(driver) = info.left_out.iter().find(|driver| driver.text == *problem) else { continue };
+        if ui.add(Btn::secondary("Try again").small()).clicked() {
+            ctx.actions.push(AppAction::Send(Command::TryDriver(driver.name.clone())));
+        }
     }
 }
 
@@ -112,34 +123,35 @@ fn switch(config: &mut RuntimeConfig, name: &str, on: bool) {
 }
 
 fn native_card(ui: &mut Ui, ctx: &mut PageCtx<'_>, info: &RuntimeInfo, config: &mut RuntimeConfig) {
-    let p = palette();
     let simulated = ctx.model.simulated();
     widgets::card(ui, |ui| {
-        let detail = "Found in SteamVR, in its list of other drivers and in OpenVRX's folder";
-        widgets::card_header(ui, icons::PUZZLE_PIECE, "SteamVR drivers", Some(detail), |ui| {
+        widgets::card_header(ui, icons::PUZZLE_PIECE, "SteamVR drivers", None, |ui| {
             if ui.add(Btn::ghost("Open folder").icon(icons::FOLDER_OPEN).small()).clicked() {
                 ctx.actions.push(AppAction::OpenFolder(openvrx_core::logging::driver_dir()));
             }
         });
-        ui.add_space(4.0);
-        let help = "They run inside OpenVRX and make the headset and its controllers work. Those whose hardware is connected start by themselves.";
-        widgets::setting_row(ui, "Use SteamVR's drivers", help, |ui| widgets::toggle(ui, &mut config.drivers.allow_native_drivers));
-        let help = "Besides the headset's driver, also run those of other connected hardware: Vive trackers or Index controllers with a Meta or other headset, as SteamVR's activateMultipleDrivers. \
-                    Like SteamVR: SteamVR's own setting counts until you choose here.";
-        widgets::setting_row(ui, "Several drivers at once", help, |ui| {
+        widgets::setting_row(ui, "Use SteamVR's drivers", "Most headsets need them", |ui| {
+            widgets::toggle(ui, &mut config.drivers.allow_native_drivers);
+        });
+        let hint = "For Vive trackers or Index controllers with another headset. \
+                    “Like SteamVR” does what SteamVR is set to (activateMultipleDrivers)";
+        widgets::setting_row_hint(ui, "Several drivers at once", "To mix devices of different makers", hint, |ui| {
             widgets::segmented(ui, "several-drivers", &mut config.drivers.several, &[(None, "Like SteamVR"), (Some(false), "Off"), (Some(true), "On")]);
         });
-        let help = "Drivers whose installer only registers them with SteamVR are found in Program Files and in Steam's game folders too.";
-        widgets::setting_row(ui, "Look for drivers nothing registered", help, |ui| widgets::toggle(ui, &mut config.drivers.search));
-        let help = "Says so when a headset is plugged in but its driver is turned off or isn't used. Off: a headset you leave unused is only listed on the Devices page.";
-        widgets::setting_row(ui, "Tell me when a headset's driver is off", help, |ui| widgets::toggle(ui, &mut config.drivers.tell_when_off));
-        added_folders(ui, ctx, config);
+        widgets::setting_row(ui, "Warn when a headset's driver is off", "If the headset is plugged in", |ui| {
+            widgets::toggle(ui, &mut config.drivers.tell_when_off)
+        });
+        widgets::more(ui, "drivers", |ui| {
+            let hint = "Finds drivers in Program Files and Steam's game folders whose installer told nobody about them";
+            widgets::setting_row_hint(ui, "Look for unregistered drivers", "", hint, |ui| widgets::toggle(ui, &mut config.drivers.search));
+            added_folders(ui, ctx, config);
+        });
         if simulated {
-            let text = "The runtime was started with simulated hardware for testing, so no driver runs. Started from OpenVRX, it uses what is plugged in.";
+            let text = "Simulated devices are in use for testing, so no driver runs.";
             widgets::callout(ui, icons::INFO, Tone::Info, text);
         }
         if info.native_drivers.is_empty() {
-            widgets::empty_state(ui, icons::PUZZLE_PIECE, "No drivers found", "Headsets bring theirs along with SteamVR or with their own software.");
+            widgets::empty_state(ui, icons::PUZZLE_PIECE, "No drivers found", "They come with SteamVR or with the software of your headset");
         }
         let mut drivers: Vec<&NativeDriverSummary> = info.native_drivers.iter().collect();
         drivers.sort_by_key(|d| (!d.loaded, d.error.is_none(), !d.selected, d.name.to_lowercase()));
@@ -149,8 +161,7 @@ fn native_card(ui: &mut Ui, ctx: &mut PageCtx<'_>, info: &RuntimeInfo, config: &
         }
         if !info.native_drivers.is_empty() {
             ui.separator();
-            let text = "Turning on a driver that isn't needed starts it even though its hardware wasn't found.";
-            ui.label(RichText::new(text).font(font::regular(12.5)).color(p.text_dim));
+            widgets::note(ui, "Drivers start by themselves when their device is connected");
         }
     });
 }
@@ -158,10 +169,10 @@ fn native_card(ui: &mut Ui, ctx: &mut PageCtx<'_>, info: &RuntimeInfo, config: &
 /// The folders of drivers the user added, and the button that adds one.
 fn added_folders(ui: &mut Ui, ctx: &mut PageCtx<'_>, config: &mut RuntimeConfig) {
     let p = palette();
-    let help = "A driver that is somewhere else: choose its driver.vrdrivermanifest. It is used from the next start of the runtime.";
-    widgets::setting_row(ui, "Drivers you added", help, |ui| {
+    let hint = "Choose its driver.vrdrivermanifest. It is used from the next start of VR";
+    widgets::setting_row_hint(ui, "Your own drivers", "For one that is somewhere else", hint, |ui| {
         let free = ctx.state.drivers.picker.is_none();
-        let response = ui.add_enabled(free, Btn::secondary("Add a driver…").icon(icons::FOLDER_OPEN).small());
+        let response = ui.add_enabled(free, Btn::secondary("Add a driver…").icon(icons::FOLDER_OPEN));
         if response.clicked() {
             let filters = [("SteamVR drivers", "driver.vrdrivermanifest"), ("All files", "*.*")];
             ctx.state.drivers.picker = Some(crate::platform::pick_file("Choose the driver's driver.vrdrivermanifest", &filters, None));
@@ -218,14 +229,14 @@ fn driver_row(ui: &mut Ui, ctx: &mut PageCtx<'_>, driver: &NativeDriverSummary, 
                 let restart = state == RESTART_NEEDED;
                 if restart {
                     let why = reason_of(driver).unwrap_or_default().to_owned();
-                    line("It can only start again after a restart of the runtime. A game that runs loses its VR session.", p.text_dim).on_hover_text(why);
+                    line("It starts again after a restart of VR, which ends a running game.", p.text_dim).on_hover_text(why);
                 } else if let Some(reason) = reason_of(driver) {
                     line(reason, if tone == Tone::Bad { p.bad } else { p.text_dim });
                 }
                 if !driver.refused.is_empty() {
                     line(&format!("Asked for what OpenVRX doesn't have: {}", driver.refused.join(", ")), p.warn);
                 }
-                if restart && ui.add(Btn::secondary("Restart the runtime").icon(icons::ARROW_CLOCKWISE).small()).clicked() {
+                if restart && ui.add(Btn::secondary("Restart VR").icon(icons::ARROW_CLOCKWISE).small()).clicked() {
                     ctx.actions.push(AppAction::RestartRuntime);
                 }
                 let folder = egui::Label::new(RichText::new(&driver.directory).font(font::mono(11.5)).color(p.text_faint)).truncate();
@@ -241,10 +252,9 @@ fn driver_row(ui: &mut Ui, ctx: &mut PageCtx<'_>, driver: &NativeDriverSummary, 
 fn providers_card(ui: &mut Ui, providers: &[ProviderSummary]) {
     let p = palette();
     widgets::card(ui, |ui| {
-        widgets::card_header(ui, icons::CPU, "Where devices come from", Some("Parts of the runtime that provide them"), |_| {});
-        ui.add_space(2.0);
+        widgets::card_header(ui, icons::CPU, "Device sources", None, |_| {});
         if providers.is_empty() {
-            ui.label(RichText::new("Nothing provides devices at the moment.").color(p.text_dim));
+            widgets::note(ui, "None at the moment");
         }
         for (i, provider) in providers.iter().enumerate() {
             if i > 0 {

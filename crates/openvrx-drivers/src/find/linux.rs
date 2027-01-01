@@ -16,9 +16,15 @@ fn users_folder(variable: &str, otherwise: &str) -> Option<PathBuf> {
     said.or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(otherwise)))
 }
 
-/// The file in which SteamVR keeps track of folders.
+/// The file in which SteamVR keeps track of folders.  Steam in a Flatpak or a
+/// Snap has its own.
 pub(super) fn registrations() -> Option<PathBuf> {
-    users_folder("XDG_CONFIG_HOME", ".config").map(|base| base.join("openvr").join("openvrpaths.vrpath"))
+    openvrx_assets::steamvr::registration_files().into_iter().find(|file| file.is_file())
+}
+
+/// A folder that this file names.
+pub(super) fn named_folder(path: &str) -> PathBuf {
+    openvrx_assets::steamvr::outside(PathBuf::from(path))
 }
 
 /// Folders where programs are installed, in which drivers that nothing

@@ -2,10 +2,14 @@
 //!
 //! What has to be done with a device is in `openvrx_client::graphics`.
 //! Here is what OpenXR adds: how a program names its device, what it must
-//! know before it makes one, and how it gets its images.
+//! know before it makes one, and how it gets its images.  On Linux there is
+//! only Vulkan.
 
+#[cfg(windows)]
 pub mod d3d11;
+#[cfg(windows)]
 pub mod d3d12;
+#[cfg(windows)]
 pub mod opengl;
 pub mod vulkan;
 
@@ -18,7 +22,7 @@ use openvrx_ipc::session::{AppRequest, AppResponse};
 
 use crate::border::{enumerate_structures, find};
 use crate::error::{Failure, Outcome};
-use crate::extensions::Extension;
+use crate::extensions::{Enabled, Extension};
 use crate::instance::Instance;
 use crate::sys::*;
 
@@ -29,12 +33,15 @@ const COMPOSITOR_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Api {
     /// Direct3D 11.
+    #[cfg(windows)]
     Direct3D11,
     /// Direct3D 12.
+    #[cfg(windows)]
     Direct3D12,
     /// Vulkan.
     Vulkan,
     /// OpenGL.
+    #[cfg(windows)]
     OpenGl,
 }
 
@@ -46,6 +53,33 @@ pub struct Graphics {
     pub device: Box<dyn GraphicsDevice>,
 }
 
+/// Open the first device in the chain that an enabled extension is for.
+///
+/// # Safety
+/// As for [`Graphics::from_chain`].
+unsafe fn open(next: *const c_void, enabled: Enabled) -> Option<(Api, Result<Box<dyn GraphicsDevice>, ClientError>)> {
+    let vulkan = enabled.has(Extension::Vulkan) || enabled.has(Extension::Vulkan2);
+    // SAFETY: passed on to the caller.
+    unsafe {
+        #[cfg(windows)]
+        if let Some(binding) = find::<XrGraphicsBindingD3D11KHR>(next).filter(|_| enabled.has(Extension::D3d11)) {
+            return Some((Api::Direct3D11, d3d11::open(binding)));
+        }
+        #[cfg(windows)]
+        if let Some(binding) = find::<XrGraphicsBindingD3D12KHR>(next).filter(|_| enabled.has(Extension::D3d12)) {
+            return Some((Api::Direct3D12, d3d12::open(binding)));
+        }
+        if let Some(binding) = find::<XrGraphicsBindingVulkanKHR>(next).filter(|_| vulkan) {
+            return Some((Api::Vulkan, vulkan::open(binding)));
+        }
+        #[cfg(windows)]
+        if let Some(binding) = find::<XrGraphicsBindingOpenGLWin32KHR>(next).filter(|_| enabled.has(Extension::OpenGl)) {
+            return Some((Api::OpenGl, opengl::open(binding)));
+        }
+    }
+    None
+}
+
 impl Graphics {
     /// The device a program linked to `XrSessionCreateInfo`; `None` without
     /// one.
@@ -54,22 +88,8 @@ impl Graphics {
     /// `next` must be null or start a chain of structures, and the devices in
     /// it must be live ones.
     pub unsafe fn from_chain(next: *const c_void, instance: &Instance) -> Outcome<Option<Self>> {
-        let enabled = instance.enabled;
-        let vulkan = enabled.has(Extension::Vulkan) || enabled.has(Extension::Vulkan2);
         // SAFETY: passed on to the caller.
-        let (api, opened) = unsafe {
-            if let Some(binding) = find::<XrGraphicsBindingD3D11KHR>(next).filter(|_| enabled.has(Extension::D3d11)) {
-                (Api::Direct3D11, d3d11::open(binding))
-            } else if let Some(binding) = find::<XrGraphicsBindingD3D12KHR>(next).filter(|_| enabled.has(Extension::D3d12)) {
-                (Api::Direct3D12, d3d12::open(binding))
-            } else if let Some(binding) = find::<XrGraphicsBindingVulkanKHR>(next).filter(|_| vulkan) {
-                (Api::Vulkan, vulkan::open(binding))
-            } else if let Some(binding) = find::<XrGraphicsBindingOpenGLWin32KHR>(next).filter(|_| enabled.has(Extension::OpenGl)) {
-                (Api::OpenGl, opengl::open(binding))
-            } else {
-                return Ok(None);
-            }
-        };
+        let Some((api, opened)) = (unsafe { open(next, instance.enabled) }) else { return Ok(None) };
         if !instance.has_asked_requirements(api) {
             let text = format!("the program has to ask for the requirements of {api:?} before it creates a session");
             return Err(Failure::new(XrResult::ERROR_GRAPHICS_REQUIREMENTS_CALL_MISSING, text));
@@ -112,10 +132,12 @@ impl Graphics {
         // SAFETY: passed on to the caller.
         unsafe {
             match self.api {
+                #[cfg(windows)]
                 Api::Direct3D11 => enumerate_structures(native, (capacity, count, room.cast()), function, |name, image| {
                     let image: &mut XrSwapchainImageD3D11KHR = image;
                     image.texture = *name as *mut c_void;
                 }),
+                #[cfg(windows)]
                 Api::Direct3D12 => enumerate_structures(native, (capacity, count, room.cast()), function, |name, image| {
                     let image: &mut XrSwapchainImageD3D12KHR = image;
                     image.texture = *name as *mut c_void;
@@ -124,6 +146,7 @@ impl Graphics {
                     let image: &mut XrSwapchainImageVulkanKHR = image;
                     image.image = *name;
                 }),
+                #[cfg(windows)]
                 Api::OpenGl => enumerate_structures(native, (capacity, count, room.cast()), function, |name, image| {
                     let image: &mut XrSwapchainImageOpenGLKHR = image;
                     image.image = *name as u32;
@@ -138,7 +161,8 @@ pub fn unusable(what: &str, error: &ClientError) -> Failure {
     Failure::runtime(what, error).with_code(XrResult::ERROR_GRAPHICS_DEVICE_INVALID)
 }
 
-/// The LUID of the graphics card that drives the headset.
+/// The number of the graphics card that drives the headset: its LUID, and on
+/// Linux what `openvrx-vulkan` makes of its UUID.
 pub fn adapter(instance: &Instance) -> Outcome<u64> {
     if let Some(luid) = instance.display().and_then(|display| display.adapter_luid) {
         return Ok(luid);

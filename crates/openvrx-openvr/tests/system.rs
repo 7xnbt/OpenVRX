@@ -461,20 +461,20 @@ fn files_and_versions_are_named() {
     let size = call!(system, GetAppContainerFilePaths(paths.as_mut_ptr().cast::<c_char>(), paths.len() as u32) -> u32);
     let paths = written(&paths);
     assert_eq!(size as usize, paths.len() + 1);
-    assert!(paths.split(';').any(|path| path.ends_with("openvrx_openvr.dll")), "{paths}");
+    assert!(paths.split(';').any(|path| path.ends_with(if cfg!(windows) { "openvrx_openvr.dll" } else { "openvrx_openvr.so" })), "{paths}");
     assert_eq!(text(call!(system, GetRuntimeVersion() -> *const c_char)), env!("CARGO_PKG_VERSION"));
 
     // The graphics card with the headset, for every interface that has a
     // name for it.
     let mut index = -5;
     call!(system, GetDXGIOutputInfo(&mut index));
-    assert!(index >= 0, "{index}");
+    assert_eq!(index >= 0, cfg!(windows), "{index}");
     let device = |kind: i32| {
         let mut device = 1u64;
         call!(system, GetOutputDevice(&mut device, kind, std::ptr::null_mut::<c_void>()));
         device
     };
-    assert!(device(0) != 0);
+    assert_eq!(device(0) != 0, cfg!(windows), "there is no Direct3D on Linux");
     assert_eq!((device(1), device(4)), (device(0), device(0)));
     assert_eq!((device(2), device(3), device(77)), (0, 0, 0), "Vulkan needs the program's instance");
 }

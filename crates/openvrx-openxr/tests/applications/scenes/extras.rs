@@ -5,27 +5,18 @@ use std::sync::Mutex;
 
 use glam::{Quat, Vec3};
 use openvrx_openxr::sys::*;
-use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 
 use crate::app::{create_instance, link, App, Wants};
-use crate::call;
+use crate::{call, clock};
 use crate::host::{play, Setup};
 use crate::painter::Drawing;
 use crate::world::{Motion, HEADSET, LEFT};
 use crate::xr::{list, load, ok, Functions};
 
-/// What Windows' clock says.
-fn counter() -> i64 {
-    let mut counter = 0;
-    // SAFETY: the pointer is valid.
-    unsafe { QueryPerformanceCounter(&mut counter) }.expect("the clock");
-    counter
-}
-
 #[test]
 fn a_program_can_use_the_controllers_without_drawing() {
     play(Setup::default(), |world| {
-        let extensions = ["XR_MND_headless", "XR_KHR_win32_convert_performance_counter_time"];
+        let extensions = ["XR_MND_headless", clock::EXTENSION];
         let wants = Wants { extensions: &extensions, ..Default::default() };
         // It doesn't need a headset either.
         world.set_connected(HEADSET, false);
@@ -54,17 +45,12 @@ fn a_program_can_use_the_controllers_without_drawing() {
         let [left, right] = app.hands();
         assert_eq!((app.boolean(grab, left).value, app.boolean(grab, right).value), (true, false));
 
-        // Without frames, time comes from Windows' clock.
-        let (mut time, mut back) = (0, 0);
-        let now = counter();
-        ok(call!(app.xr.xrConvertWin32PerformanceCounterToTimeKHR(app.instance, &now, &mut time)));
-        ok(call!(app.xr.xrConvertTimeToWin32PerformanceCounterKHR(app.instance, time, &mut back)));
+        // Without frames, time comes from the system's clock.
+        let now = clock::now();
+        let time = clock::to_time(&app, now);
+        let back = clock::from_time(&app, time);
         assert!((back - now).abs() <= 1, "{now} became {back}");
-        let mut frequency = 0;
-        // SAFETY: the pointer is valid.
-        unsafe { QueryPerformanceFrequency(&mut frequency) }.expect("the clock");
-        let (mut later, second) = (0, now + frequency);
-        ok(call!(app.xr.xrConvertWin32PerformanceCounterToTimeKHR(app.instance, &second, &mut later)));
+        let later = clock::to_time(&app, now + clock::a_second());
         assert!((later - time - 1_000_000_000).abs() < 1_000, "a second has {} ns", later - time);
         let (place, _) = app.locate(app.action_space(hold, left, XrPosef::IDENTITY), app.space(XR_REFERENCE_SPACE_TYPE_STAGE), time);
         let distance = Vec3::new(place.pose.position.x, place.pose.position.y, place.pose.position.z).distance(Vec3::new(-0.2, 1.0, -0.5));
@@ -145,7 +131,7 @@ fn fingers_are_where_the_controller_says() {
     let wants = Wants { extensions: &extensions, ..Default::default() };
     play(Setup::default(), |world| {
         const SKELETON: &str = "/input/skeleton/left";
-        let mut app = App::focused(&wants, Drawing::Direct3D11);
+        let mut app = App::focused(&wants, Drawing::USUAL);
         let mut hands = XrSystemHandTrackingPropertiesEXT::default();
         let mut system = XrSystemProperties { next: (&raw mut hands).cast(), ..Default::default() };
         ok(call!(app.xr.xrGetSystemProperties(app.instance, app.system, &mut system)));
@@ -209,7 +195,7 @@ fn fingers_are_where_the_controller_says() {
 #[test]
 fn what_the_lenses_never_show_is_told() {
     play(Setup::default(), |world| {
-        let mut app = App::focused(&Wants { extensions: &["XR_KHR_visibility_mask"], ..Default::default() }, Drawing::Direct3D11);
+        let mut app = App::focused(&Wants { extensions: &["XR_KHR_visibility_mask"], ..Default::default() }, Drawing::USUAL);
         let mask = |app: &App, eye: u32, kind: XrVisibilityMaskTypeKHR| {
             let mut mask = XrVisibilityMaskKHR::default();
             let get = |mask: &mut XrVisibilityMaskKHR| {
@@ -263,7 +249,7 @@ fn what_the_lenses_never_show_is_told() {
 #[test]
 fn the_rate_of_the_display_is_told() {
     play(Setup::default(), |world| {
-        let mut app = App::focused(&Wants { extensions: &["XR_FB_display_refresh_rate"], ..Default::default() }, Drawing::Direct3D11);
+        let mut app = App::focused(&Wants { extensions: &["XR_FB_display_refresh_rate"], ..Default::default() }, Drawing::USUAL);
         let rates = |app: &App| {
             let all = list(0.0, |capacity, count, room| call!(app.xr.xrEnumerateDisplayRefreshRatesFB(app.session, capacity, count, room)));
             let mut now = 0.0;
@@ -290,7 +276,7 @@ fn the_rate_of_the_display_is_told() {
 fn a_program_hears_whether_the_headset_is_worn() {
     play(Setup::default(), |world| {
         let wants = Wants { extensions: &["XR_EXT_user_presence"], ..Default::default() };
-        let mut app = App::start(&wants, Drawing::Direct3D11);
+        let mut app = App::start(&wants, Drawing::USUAL);
         let can_tell = |app: &App| {
             let mut presence = XrSystemUserPresencePropertiesEXT::default();
             let mut system = XrSystemProperties { next: (&raw mut presence).cast(), ..Default::default() };
@@ -385,14 +371,14 @@ fn a_developer_hears_what_went_wrong() {
         world.end_runtime();
         let first = Ear::default();
         let linked = Wants { listener: Some(&first.messenger(error)), ..wants };
-        assert_eq!(create_instance(load(), &linked, Drawing::Direct3D11), Err(XrResult::ERROR_RUNTIME_UNAVAILABLE));
+        assert_eq!(create_instance(load(), &linked, Drawing::USUAL), Err(XrResult::ERROR_RUNTIME_UNAVAILABLE));
         let heard = first.about("xrCreateInstance");
         let reason = heard.iter().find(|heard| heard.id == "XR_ERROR_RUNTIME_UNAVAILABLE").unwrap_or_else(|| panic!("{heard:?}"));
         assert_eq!((reason.severity, reason.kind), (error, XR_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT));
         assert!(reason.text.contains("OpenVRX"), "{}", reason.text);
         world.start_runtime();
 
-        let app = App::start(&wants, Drawing::Direct3D11);
+        let app = App::start(&wants, Drawing::USUAL);
         let ear = Ear::default();
         let mut messenger = XrDebugUtilsMessengerEXT::NULL;
         ok(call!(app.xr.xrCreateDebugUtilsMessengerEXT(app.instance, &ear.messenger(error | info), &mut messenger)));
@@ -458,15 +444,23 @@ fn a_developer_hears_what_went_wrong() {
 fn extensions_have_to_be_asked_for() {
     play(Setup { careless: true, ..Default::default() }, |_| {
         let get = load();
-        let instance = create_instance(get, &Wants::default(), Drawing::Direct3D11).expect("an instance");
+        let instance = create_instance(get, &Wants::default(), Drawing::USUAL).expect("an instance");
         let xr = Functions::of(get, instance);
-        assert!(xr.xrGetD3D11GraphicsRequirementsKHR.is_some() && xr.xrLocateSpace.is_some());
+        #[cfg(windows)]
+        assert!(xr.xrGetD3D11GraphicsRequirementsKHR.is_some() && xr.xrGetVulkanGraphicsDevice2KHR.is_none());
+        #[cfg(not(windows))]
+        assert!(xr.xrGetVulkanGraphicsDevice2KHR.is_some());
+        assert!(xr.xrLocateSpace.is_some());
         let others = [
             ("xrGetVisibilityMaskKHR", xr.xrGetVisibilityMaskKHR.is_some()),
             ("xrCreateHandTrackerEXT", xr.xrCreateHandTrackerEXT.is_some()),
             ("xrGetDisplayRefreshRateFB", xr.xrGetDisplayRefreshRateFB.is_some()),
             ("xrEnumerateViveTrackerPathsHTCX", xr.xrEnumerateViveTrackerPathsHTCX.is_some()),
+            #[cfg(windows)]
             ("xrConvertWin32PerformanceCounterToTimeKHR", xr.xrConvertWin32PerformanceCounterToTimeKHR.is_some()),
+            #[cfg(target_os = "linux")]
+            ("xrConvertTimespecTimeToTimeKHR", xr.xrConvertTimespecTimeToTimeKHR.is_some()),
+            #[cfg(windows)]
             ("xrGetOpenGLGraphicsRequirementsKHR", xr.xrGetOpenGLGraphicsRequirementsKHR.is_some()),
             ("xrGetVulkanGraphicsDeviceKHR", xr.xrGetVulkanGraphicsDeviceKHR.is_some()),
             ("xrLocateSpacesKHR", xr.xrLocateSpacesKHR.is_some()),
@@ -474,6 +468,6 @@ fn extensions_have_to_be_asked_for() {
         assert_eq!(others.iter().filter(|(_, there)| *there).collect::<Vec<_>>(), [] as [&(&str, bool); 0]);
         ok(call!(xr.xrDestroyInstance(instance)));
         let wants = Wants { extensions: &["XR_FB_body_tracking"], ..Default::default() };
-        assert_eq!(create_instance(get, &wants, Drawing::Direct3D11), Err(XrResult::ERROR_EXTENSION_NOT_PRESENT));
+        assert_eq!(create_instance(get, &wants, Drawing::USUAL), Err(XrResult::ERROR_EXTENSION_NOT_PRESENT));
     });
 }

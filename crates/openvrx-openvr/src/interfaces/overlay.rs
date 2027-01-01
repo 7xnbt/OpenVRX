@@ -6,8 +6,12 @@
 //! that ([`own`], [`placing`]).  Overlays of other programs can be found and
 //! looked at, but not changed.
 
-use std::collections::{BTreeMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU32};
+use std::collections::BTreeMap;
+#[cfg(windows)]
+use std::collections::HashSet;
+#[cfg(windows)]
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, Mutex};
 
 use crate::abi::{error_codes, method, Method};
@@ -24,6 +28,7 @@ mod properties;
 mod removed;
 mod surface;
 pub mod views;
+#[cfg_attr(not(windows), path = "overlay/workshop/linux.rs")]
 pub mod workshop;
 
 pub use pointer::{after, follow, Pointing};
@@ -202,12 +207,14 @@ pub struct State {
     /// The library's own graphics device, once it is needed.
     workshop: Mutex<Option<Arc<Workshop>>>,
     /// A thread looks after textures that programs draw into at any time.
+    #[cfg(windows)]
     refreshing: AtomicBool,
     /// The pointer on the program's overlays.
     pointing: Mutex<Option<Pointing>>,
     /// What overlays were placed in last.
     surroundings: Mutex<Option<pointer::Surroundings>>,
     /// Textures that the program got from `IVROverlayView`.
+    #[cfg(windows)]
     views: Mutex<HashSet<usize>>,
     /// What `SetHighQualityOverlay` was told.
     high_quality: AtomicU32,

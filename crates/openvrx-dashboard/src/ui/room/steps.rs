@@ -320,6 +320,10 @@ fn floor(column: &mut Column<'_>, state: &State, wizard: &Wizard, act: &mut Vec<
             }
             return;
         }
+        // One that is being measured may be hidden for a moment.
+        Floor::Measuring(part) if *part > 0.0 => {
+            column.tell(icons::GAME_CONTROLLER, p.accent, "Waiting for a controller that lies still.");
+        }
         Floor::Idle | Floor::Measuring(_) => match wizard.trouble(seen) {
             Some(trouble) => column.tell(icons::WARNING_CIRCLE, p.warn, trouble),
             None => column.tell(icons::GAME_CONTROLLER, p.accent, "Waiting for a controller that lies still."),
@@ -500,7 +504,7 @@ mod tests {
         let mut at_floor = Wizard::edge_again(&room);
         assert!(at_floor.back());
         at_floor.forget_floor();
-        let lying = Lying { device: 1, place: glam::Vec3::new(0.3, 0.75, 0.0), below_head: Some(0.86) };
+        let lying = Lying { device: 1, place: glam::Vec3::new(0.3, 0.75, 0.0), below_head: Some(0.86), unsure: 0.0 };
         let failed = format!("The headset didn't lie still far enough below where you wore it. {}", HeadsetFloor::HOW);
         for controllers in [0, 2] {
             state.room.seen.controllers = controllers;
@@ -509,9 +513,12 @@ mod tests {
                 Floor::Idle,
                 Floor::Measuring(0.5),
                 Floor::Unsure(lying),
+                Floor::Unsure(Lying { unsure: 0.02, ..lying }),
+                Floor::Unsure(Lying { below_head: Some(1.6), ..lying }),
                 Floor::LayDown(9),
                 Floor::UnsureHeadset(0.7, "The headset lay only 0.85 m (2.8 ft) below where you wore it. Was it on the floor, and not on a table?".into()),
                 Floor::Failed(FloorFlaw::TooHigh(0.6).advice()),
+                Floor::Failed(FloorFlaw::PoorlyTracked.advice()),
                 Floor::Failed(failed.clone()),
             ] {
                 state.room.floor = floor;

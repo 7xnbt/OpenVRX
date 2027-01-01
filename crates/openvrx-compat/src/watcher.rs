@@ -32,7 +32,7 @@ pub const PACE: Duration = Duration::from_secs(2);
 
 /// What the user is told about [`CompatEvent::SteamVrRefused`].
 pub const REFUSED: &str =
-    "It can't run while OpenVRX is open, or while a game or an overlay you opened uses it. You can change that in OpenVRX's settings, Startup / Shutdown.";
+    "It can't run while OpenVRX is open, or while a game or an overlay you opened uses it. You can change that in OpenVRX's settings, Startup.";
 
 /// Something the user should hear about.
 #[derive(Debug, Clone, PartialEq, Eq)]

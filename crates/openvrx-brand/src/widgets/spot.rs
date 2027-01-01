@@ -116,6 +116,13 @@ pub(crate) fn before_row(ui: &Ui, title: &str) -> Option<ShapeIdx> {
     (spot.row == Some(title) && spot.in_card && !spot.drawn).then(|| ui.painter().add(Shape::Noop))
 }
 
+/// Whether the line somebody looks for belongs to this card and wasn't drawn
+/// the last time, so that it must be in what is folded away.
+pub(crate) fn is_hidden(ui: &Ui) -> bool {
+    let spot = ui.data(|d| d.get_temp::<Spot>(key()));
+    spot.is_some_and(|spot| spot.row.is_some() && spot.in_card && !spot.drawn && spot.reached.is_none() && spot.frames > 1)
+}
+
 /// Mark what was drawn since, and scroll to it.
 pub(crate) fn mark(ui: &Ui, below: Option<ShapeIdx>, rect: Rect) {
     let Some((below, mut spot)) = below.zip(ui.data(|d| d.get_temp::<Spot>(key()))) else { return };

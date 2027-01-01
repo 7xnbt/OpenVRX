@@ -3,8 +3,8 @@
 
 use glam::Quat;
 use openvrx_ipc::shared::{MirrorBlock, MIRROR_LEFT, MIRROR_RIGHT, MIRROR_WITHOUT_BOUNDARY, MIRROR_WITHOUT_DASHBOARD};
-use windows::core::Error;
 
+use super::backend::{self, hand_over, Error};
 use super::command::Opened;
 use super::mirror::{Courier, MirrorTarget, View};
 use super::output::{Feedback, Moment, Refused, Shown};
@@ -45,7 +45,7 @@ impl From<Error> for Trouble {
 
 impl Machine {
     /// Set up a device.  May be called on any thread.
-    pub fn new(gpu: &Gpu, generation: u64, shaders: &Compiled) -> windows::core::Result<Self> {
+    pub fn new(gpu: &Gpu, generation: u64, shaders: &Compiled) -> backend::Result<Self> {
         Ok(Self {
             generation,
             progress: Progress::new(gpu)?,
@@ -105,7 +105,7 @@ impl Machine {
         viewer: Option<&MirrorBlock>,
         now_ns: u64,
         refresh_ns: u64,
-    ) -> windows::core::Result<()> {
+    ) -> backend::Result<()> {
         if let Some(canvas) = &self.canvas {
             for (eye, mirror) in self.mirrors.iter().enumerate() {
                 if let Some(mirror) = mirror {
@@ -120,7 +120,8 @@ impl Machine {
                 if apart {
                     let images = self.view.apart(self.painter.gpu(), canvas.eye(0).size)?;
                     let eyes = [(0, MIRROR_RIGHT), (1, MIRROR_LEFT)].into_iter().filter(|(_, other)| request.view != *other);
-                    let drawn: windows::core::Result<()> = eyes.map(|(eye, _)| self.painter.draw_apart(canvas, picture, eye, &images[eye])).collect();
+                    let drawn = eyes.map(|(eye, _)| self.painter.draw_apart(canvas, picture, eye, &images[eye]));
+                    let drawn: backend::Result<()> = drawn.collect();
                     // Whatever went wrong, it may have begun to read images of
                     // programs.
                     self.progress.besides()?;
@@ -129,9 +130,9 @@ impl Machine {
                 self.view.draw(&self.painter, canvas, request, head, apart, now_ns)?;
             }
         }
-        // SAFETY: plain COM call on the context of this thread.
-        unsafe { self.gpu().context.Flush() };
-        Ok(())
+        // Of work that is dropped nothing ever comes back, so the VR View mustn't
+        // wait for it, or take what was in its memory before for a picture.
+        hand_over(self.gpu()).inspect_err(|_| self.view.start_over())
     }
 
     /// Pass on pictures for the VR View that have come back from the card.

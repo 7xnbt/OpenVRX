@@ -359,7 +359,7 @@ fn a_runtime_that_crashes_is_started_again_but_not_forever() {
 }
 
 #[test]
-fn a_driver_that_crashes_again_keeps_the_runtime_off() {
+fn a_driver_that_crashes_again_doesnt_keep_the_runtime_off() {
     let mut app = app_with_runtime_that_ends("driver", ACCESS_VIOLATION);
     app.start_runtime(0.0);
     write_report(&app, "no", "driver_example.dll+0x10");
@@ -367,6 +367,10 @@ fn a_driver_that_crashes_again_keeps_the_runtime_off() {
     assert!(app.daemon.running());
     write_report(&app, "no", "driver_example.dll+0x20");
     watch_until_it_ends(&mut app, 10.0);
+    assert!(app.daemon.running(), "this one leaves the driver out");
+    // If that doesn't help either, it's over.
+    write_report(&app, "no", "driver_example.dll+0x20");
+    watch_until_it_ends(&mut app, 20.0);
     assert!(!app.daemon.running());
     assert_eq!(app.last_failure.as_deref(), Some(STAYS_OFF));
     let _ = std::fs::remove_dir_all(&app.crashes.logs);

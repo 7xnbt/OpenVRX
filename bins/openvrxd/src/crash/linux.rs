@@ -15,6 +15,9 @@ use std::mem::zeroed;
 use std::ptr::{null, null_mut, with_exposed_provenance};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::OnceLock;
+use std::time::SystemTime;
+
+use openvrx_core::crash_report::Utc;
 
 use super::{Line, ENDING, MOST_CALLERS, REPORT};
 
@@ -187,6 +190,7 @@ unsafe extern "C" fn write(crash: *mut c_void) {
     let mut line = Line::new(file);
     // Nothing can be done about an error here.
     let _ = line.file.write_all(start.as_bytes());
+    let _ = writeln!(line, "at {}", Utc(SystemTime::now()));
     let _ = writeln!(line, "ending {}", if ENDING.load(Ordering::Acquire) { "yes" } else { "no" });
     let _ = writeln!(line, "code {signal:#x}");
     let name = SIGNALS.iter().find(|(other, _)| *other == signal).map_or("unknown", |(_, name)| name);
@@ -473,6 +477,7 @@ mod tests {
         assert_eq!(report.library(), Some(this_program().as_str()));
         assert!(text.contains("\nsignal SIGSEGV\n") && text.contains("\nreading 0x8\n") && report.callers.len() > 3, "{text}");
         assert!(!text.contains('/'), "no folders: {text}");
+        assert!(report.started.is_some_and(|started| Some(started) >= openvrx_drivers::this_process_start()), "after this one: {text}");
     }
 
     #[test]

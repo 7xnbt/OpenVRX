@@ -40,9 +40,9 @@ pub struct Function {
 }
 
 macro_rules! table {
-    ($($needs:expr => { $($name:literal: $type:ident = $function:path;)* })*) => {
+    ($($needs:expr => { $($(#[$system:meta])? $name:literal: $type:ident = $function:path;)* })*) => {
         /// Every function of this runtime.
-        pub static FUNCTIONS: &[Function] = &[$($(Function {
+        pub static FUNCTIONS: &[Function] = &[$($($(#[$system])? Function {
             name: $name,
             pointer: {
                 // Here the compiler checks the function's type.
@@ -128,12 +128,15 @@ table! {
         "xrLocateSpacesKHR": PFN_xrLocateSpaces = space::locate_many;
     }
     Needs::Extension(Extension::D3d11) => {
+        #[cfg(windows)]
         "xrGetD3D11GraphicsRequirementsKHR": PFN_xrGetD3D11GraphicsRequirementsKHR = graphics::d3d11::requirements;
     }
     Needs::Extension(Extension::D3d12) => {
+        #[cfg(windows)]
         "xrGetD3D12GraphicsRequirementsKHR": PFN_xrGetD3D12GraphicsRequirementsKHR = graphics::d3d12::requirements;
     }
     Needs::Extension(Extension::OpenGl) => {
+        #[cfg(windows)]
         "xrGetOpenGLGraphicsRequirementsKHR": PFN_xrGetOpenGLGraphicsRequirementsKHR = graphics::opengl::requirements;
     }
     Needs::Extension(Extension::Vulkan) => {
@@ -149,8 +152,16 @@ table! {
         "xrGetVulkanGraphicsRequirements2KHR": PFN_xrGetVulkanGraphicsRequirementsKHR = graphics::vulkan::requirements;
     }
     Needs::Extension(Extension::Win32Time) => {
-        "xrConvertWin32PerformanceCounterToTimeKHR": PFN_xrConvertWin32PerformanceCounterToTimeKHR = time::from_counter;
-        "xrConvertTimeToWin32PerformanceCounterKHR": PFN_xrConvertTimeToWin32PerformanceCounterKHR = time::to_counter;
+        #[cfg(windows)]
+        "xrConvertWin32PerformanceCounterToTimeKHR": PFN_xrConvertWin32PerformanceCounterToTimeKHR = time::counter::from_counter;
+        #[cfg(windows)]
+        "xrConvertTimeToWin32PerformanceCounterKHR": PFN_xrConvertTimeToWin32PerformanceCounterKHR = time::counter::to_counter;
+    }
+    Needs::Extension(Extension::TimespecTime) => {
+        #[cfg(not(windows))]
+        "xrConvertTimespecTimeToTimeKHR": PFN_xrConvertTimespecTimeToTimeKHR = time::timespec::from_timespec;
+        #[cfg(not(windows))]
+        "xrConvertTimeToTimespecTimeKHR": PFN_xrConvertTimeToTimespecTimeKHR = time::timespec::to_timespec;
     }
     Needs::Extension(Extension::VisibilityMask) => {
         "xrGetVisibilityMaskKHR": PFN_xrGetVisibilityMaskKHR = views::visibility_mask;

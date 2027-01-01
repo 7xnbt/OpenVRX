@@ -19,7 +19,7 @@ use crate::state::{Action, Edit, Floor, Page, Section, SetupStep, State};
 mod steps;
 
 /// Where somebody finds the play area they have already.
-const IMPORT: &str = "SteamVR's boundary is imported on the PC, in Settings, SteamVR.";
+const IMPORT: &str = "SteamVR's boundary is imported on the PC, in Settings, Import from SteamVR.";
 
 /// Show it.
 pub fn room(ui: &mut Ui, state: &State, act: &mut Vec<Action>) {

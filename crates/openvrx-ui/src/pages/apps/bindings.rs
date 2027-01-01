@@ -381,25 +381,23 @@ pub fn card(ui: &mut Ui, state: &mut State, config: &mut RuntimeConfig, key: &st
 fn chooser(ui: &mut Ui, state: &mut State, config: &mut RuntimeConfig, key: &str, profile: Option<&ApplicationProfile>) {
     let p = palette();
     widgets::card(ui, |ui| {
-        let detail = "Which buttons do what in this application, for each kind of controller";
-        widgets::card_header(ui, icons::GAME_CONTROLLER, "Controller bindings", Some(detail), |_| {});
-        ui.add_space(4.0);
+        widgets::card_header(ui, icons::GAME_CONTROLLER, "Controller bindings", None, |_| {});
 
         // The program's actions.
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let button = Btn::secondary("Choose…").icon(icons::FOLDER_OPEN).small();
-                let hint = "The application's list of actions, often actions.json in its folder";
+                let hint = "The app's list of actions, often actions.json in its folder";
                 if ui.add_enabled(state.picking_manifest.is_none(), button).on_hover_text(hint).clicked() {
-                    state.picking_manifest = Some(platform::pick_file("Choose the application's actions", &[("Actions", "*.json")], None));
+                    state.picking_manifest = Some(platform::pick_file("Choose the app's actions", &[("Actions", "*.json")], None));
                 }
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     ui.label(RichText::new("Actions").font(font::semibold(13.5)).color(p.text));
                     let text = match (&state.manifest, &state.search) {
                         (Some(manifest), _) => format!("{} actions · {}", manifest.actions.actions.len(), manifest.path.display()),
-                        (None, Some(_)) => "Looking in the application's folder…".to_owned(),
-                        (None, None) => "Not found. Bindings can still be chosen; to make one, choose the actions file.".to_owned(),
+                        (None, Some(_)) => "Looking in the app's folder…".to_owned(),
+                        (None, None) => "Not found. Choose the actions file to make a binding".to_owned(),
                     };
                     ui.add(egui::Label::new(RichText::new(text).font(font::regular(12.0)).color(p.text_dim)).truncate());
                 });
@@ -412,8 +410,8 @@ fn chooser(ui: &mut Ui, state: &mut State, config: &mut RuntimeConfig, key: &str
         if state.controller.is_empty() || !kinds.contains(&state.controller) {
             state.controller = kinds.first().cloned().unwrap_or_default();
         }
-        widgets::setting_row(ui, "Controller", "The kind of controller the choice below is for", |ui| {
-            egui::ComboBox::from_id_salt(("binding-controller", key)).selected_text(controller_label(&state.controller)).width(font::grown(230.0)).show_ui(
+        widgets::setting_row(ui, "Controller", "", |ui| {
+            egui::ComboBox::from_id_salt(("binding-controller", key)).selected_text(controller_label(&state.controller)).width(ui.available_width()).show_ui(
                 ui,
                 |ui| {
                     for kind in &kinds {
@@ -436,15 +434,15 @@ fn chooser(ui: &mut Ui, state: &mut State, config: &mut RuntimeConfig, key: &str
         let listed = state.listed.as_ref().map(|listed| (listed.offered.clone(), listed.problem.clone()));
         let (offered, unusable) = listed.unwrap_or_default();
         if let Some(why) = unusable {
-            widgets::callout(ui, icons::WARNING, Tone::Warn, &format!("The chosen binding can't be used, so the application's own counts: {why}"));
+            widgets::callout(ui, icons::WARNING, Tone::Warn, &format!("The chosen binding can't be used, so the app's own is used: {why}"));
         }
         let own_text = match &own {
             Some(file) => file.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-            None if state.manifest.is_some() => "It has none for this controller; the one for the most similar is used".to_owned(),
-            None => "The one it brings for this controller, if any".to_owned(),
+            None if state.manifest.is_some() => "Made for a similar controller".to_owned(),
+            None => "What the app brings for this controller".to_owned(),
         };
         let mut new_choice: Option<Option<PathBuf>> = None;
-        if option_row(ui, chosen.is_none(), "The application's own", &own_text) {
+        if option_row(ui, chosen.is_none(), "The app's own", &own_text) {
             new_choice = Some(None);
         }
         let mut edit = None;
@@ -465,7 +463,7 @@ fn chooser(ui: &mut Ui, state: &mut State, config: &mut RuntimeConfig, key: &str
                         edit = Some(candidate.file.clone());
                     }
                     if !can_edit {
-                        response.on_disabled_hover_text("Choose the application's actions first");
+                        response.on_disabled_hover_text("Choose the app's actions first");
                     }
                     option_row(ui, selected, &candidate.name, &text)
                 })
@@ -492,7 +490,7 @@ fn chooser(ui: &mut Ui, state: &mut State, config: &mut RuntimeConfig, key: &str
                 }
             }
             if !can_make {
-                response.on_disabled_hover_text("Choose the application's actions first");
+                response.on_disabled_hover_text("Choose the app's actions first");
             }
             let button = Btn::secondary("Use a file…").icon(icons::FOLDER_OPEN).small();
             if ui.add_enabled(state.picking_binding.is_none(), button).on_hover_text("A binding file from somewhere else").clicked() {
@@ -537,7 +535,7 @@ fn chooser(ui: &mut Ui, state: &mut State, config: &mut RuntimeConfig, key: &str
             widgets::callout(ui, icons::WARNING_CIRCLE, Tone::Bad, problem);
         }
         ui.label(
-            RichText::new("A running application takes a new choice, or a changed file, within a second.").font(font::regular(12.0)).color(p.text_faint),
+            RichText::new("A running app uses a new choice within a second").font(font::regular(12.0)).color(p.text_faint),
         );
     });
 }

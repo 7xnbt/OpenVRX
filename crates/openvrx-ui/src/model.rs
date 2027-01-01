@@ -345,6 +345,11 @@ impl Model {
                 if let Some(n) = self.notice_for(&event) {
                     notices.push(n);
                 }
+                // A slider that moves changes the settings many times.
+                let again = |last: &LoggedEvent| matches!((&last.event, &event), (RuntimeEvent::SettingsChanged, RuntimeEvent::SettingsChanged));
+                if self.events.back().is_some_and(again) {
+                    self.events.pop_back();
+                }
                 self.events.push_back(LoggedEvent { at: Instant::now(), event });
                 while self.events.len() > EVENT_LOG_LEN {
                     self.events.pop_front();

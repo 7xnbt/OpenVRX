@@ -255,6 +255,35 @@ fn a_headset_trackers_calibration_is_kept_whatever_programs_send() {
     assert!(saved.enabled && saved.calibration.is_none());
 }
 
+/// Windows ends programs without a window at once, and those with one after
+/// they were told.
+#[cfg(windows)]
+#[test]
+fn it_ends_properly_when_the_user_signs_out() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId, SendNotifyMessageW, WM_ENDSESSION};
+    let mut runtime = Runtime::start(&["--simulate", "vive"]);
+    let _panel = runtime.connect(ClientKind::ControlPanel, "the desktop app");
+    let class: Vec<u16> = "OpenVRXSession".encode_utf16().chain([0]).collect();
+    let mut window = std::ptr::null_mut();
+    loop {
+        let mut process = 0;
+        // SAFETY: plain calls; the string and the number outlive them.
+        unsafe {
+            window = FindWindowExW(std::ptr::null_mut(), window, class.as_ptr(), std::ptr::null());
+            assert!(!window.is_null(), "it has no window to be told by");
+            GetWindowThreadProcessId(window, &mut process);
+        }
+        if process == runtime.child.id() {
+            break;
+        }
+    }
+    // SAFETY: a plain call.
+    assert_ne!(unsafe { SendNotifyMessageW(window, WM_ENDSESSION, 1, 0) }, 0);
+    let status = runtime.wait_for_end();
+    let log = runtime.log();
+    assert!(status.code() == Some(0) && log.contains("the runtime has ended") && !log.contains("ERROR"), "{log}");
+}
+
 #[test]
 fn there_is_only_one_and_it_ends_properly() {
     let mut runtime = Runtime::start(&["--simulate", "vive"]);
@@ -668,18 +697,69 @@ fn it_starts_again_after_a_crash_and_tells_of_it() {
     assert_eq!(left(), Vec::<std::ffi::OsString>::new());
 }
 
+/// Start it with its compositor, away from the desktop of whoever runs the tests.
 #[cfg(target_os = "linux")]
-#[test]
-fn without_a_picture_everything_else_works_and_the_user_is_told() {
-    let mut runtime = Runtime::start(&["--simulate", "vive"]);
+fn runtime_that_draws(runtime: &mut Runtime, vulkan: Option<&str>) -> Arc<RuntimeLink> {
     let link = runtime.connect(ClientKind::ControlPanel, "panel");
     accepted(&link, Request::Shutdown);
     runtime.wait_for_end();
-    runtime.child = spawn_exactly(&["--simulate", "vive"]);
+    // Without the optimizer it takes longer than a test waits to unpack the
+    // place around the user, and the runtime finishes that before it ends.
+    let settings = runtime.home.join("openvrx.toml");
+    let mut config = openvrx_config::load(&settings).unwrap();
+    config.environment.enabled = false;
+    openvrx_config::save(&config, &settings).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_openvrxd"));
+    command.args(["--simulate", "vive"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    command.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY").env_remove("WAYLAND_SOCKET");
+    // The names of the same variable in newer and in older loaders of Vulkan.
+    command.envs(vulkan.into_iter().flat_map(|file| [("VK_DRIVER_FILES", file), ("VK_ICD_FILENAMES", file)]));
+    runtime.child = command.spawn().unwrap();
     let link = runtime.connect(ClientKind::ControlPanel, "panel");
     wait("a headset", || link.device(0).is_some());
-    let Response::RuntimeInfo { info } = link.request(Request::GetRuntimeInfo).unwrap() else { panic!("no info") };
-    assert_eq!(info.problems.iter().filter(|problem| problem.contains("can't show a picture in the headset on Linux yet")).count(), 1, "{:?}", info.problems);
+    link
+}
+
+#[cfg(target_os = "linux")]
+fn problems(link: &RuntimeLink) -> Vec<String> {
+    match link.request(Request::GetRuntimeInfo).unwrap() {
+        Response::RuntimeInfo { info } => info.problems,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn without_vulkan_everything_else_works_and_the_user_is_told() {
+    let mut runtime = Runtime::start(&["--simulate", "vive"]);
+    let link = runtime_that_draws(&mut runtime, Some("/there/is/no/driver.json"));
+    let problems = problems(&link);
+    assert_eq!(problems.iter().filter(|problem| problem.contains("needs a graphics card with a driver for Vulkan")).count(), 1, "{problems:?}");
     accepted(&link, Request::Shutdown);
     assert!(runtime.wait_for_end().success());
+}
+
+/// With whatever draws here.  Without a desktop there is no window for a
+/// simulated headset either, and that is told and nothing worse.
+#[cfg(target_os = "linux")]
+#[test]
+fn it_draws_and_reports_with_what() {
+    let mut runtime = Runtime::start(&["--simulate", "vive"]);
+    let link = runtime_that_draws(&mut runtime, None);
+    let status = || match link.request(Request::GetCompositor).unwrap() {
+        Response::Compositor { status } => status,
+        other => panic!("{other:?}"),
+    };
+    wait("the compositor", || !status().adapter.is_empty());
+    let adapter = status().adapter;
+    let problems = problems(&link);
+    assert!(!problems.iter().any(|problem| problem.contains("Nothing can be drawn")), "{problems:?}");
+    let Response::Report { path } = link.request(Request::CreateReport).unwrap() else { panic!("no report") };
+    let report = std::fs::read_to_string(path).unwrap();
+    for part in [&format!("Drawing with: {adapter}"), "Desktop: ", "driver "] {
+        assert!(report.contains(part), "{part:?} isn't in {report}");
+    }
+    assert!(runtime.log().contains("Desktop: "), "the log has it too, for a runtime that crashes");
+    accepted(&link, Request::Shutdown);
+    assert!(runtime.wait_for_end().success(), "{}", runtime.log());
 }

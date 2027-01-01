@@ -3,11 +3,10 @@
 use std::f32::consts::TAU;
 
 use glam::Mat4;
-use windows::core::Result;
-use windows::Win32::Graphics::Direct3D11::ID3D11ShaderResourceView;
 
 use super::shaders::Program;
 use super::tools::{Depth, Mix, Tools};
+use crate::renderer::backend::{ImageView, Result};
 use crate::renderer::picture::{Drawn, EyeView, Shape};
 use crate::reprojection;
 
@@ -45,7 +44,7 @@ fn strips(width: f32, bend: f32) -> u32 {
 
 /// Draw an image as `view` sees it.  `shift` says where the places of a whole
 /// view have moved from since it was drawn ([`super::motion`]).
-pub fn draw(tools: &Tools, view: &EyeView, layer: &Drawn, shift: Option<&ID3D11ShaderResourceView>, depth: Depth) -> Result<()> {
+pub fn draw(tools: &Tools, view: &EyeView, layer: &Drawn, shift: Option<&ImageView>, depth: Depth) -> Result<()> {
     let look = &layer.look;
     let flag = |set: bool, flag: u32| if set { flag } else { 0 };
     let mut constants = Constants {

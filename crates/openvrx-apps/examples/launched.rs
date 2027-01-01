@@ -23,7 +23,7 @@ fn key() -> String {
     AppIdentity::current().app_key
 }
 
-/// The key that it was told.  The library isn't there for Linux yet.
+/// The key that it was told.
 #[cfg(not(windows))]
 fn key() -> Option<String> {
     std::env::var("OPENVRX_APP_KEY").ok()

@@ -624,7 +624,9 @@ struct Shade {
 }
 
 impl Shade {
-    fn colored(self, color: Color32) -> Color32 {
+    /// `color` is taken apart already ([`Color32::to_srgba_unmultiplied`]):
+    /// that takes longer than all the rest, and a picture has few colors.
+    fn colored(self, [r, g, b, a]: [u8; 4]) -> Color32 {
         let channel = |v: u8| {
             let v = v as f32;
             let shaded = if self.level <= 1.0 {
@@ -632,9 +634,9 @@ impl Shade {
             } else {
                 v + (255.0 - v) * (self.level - 1.0)
             };
-            shaded.round() as u8
+            // As `round` does for what isn't negative, without a call.
+            (shaded + 0.5) as u8
         };
-        let [r, g, b, a] = color.to_srgba_unmultiplied();
         Color32::from_rgba_unmultiplied(
             channel(r),
             channel(g),
@@ -681,30 +683,27 @@ fn shades(pixels: &[u8]) -> Vec<Shade> {
 
 /// Color an icon of `size` pixels.
 fn recolor(shades: &[Shade], size: [usize; 2], tint: &Tint<'_>) -> ColorImage {
-    let pixels = match tint.colors.as_ref() {
+    let colors: Vec<[u8; 4]> = tint.colors.iter().map(Color32::to_srgba_unmultiplied).collect();
+    let pixels = match colors.as_slice() {
         [] => vec![Color32::TRANSPARENT; shades.len()],
         [color] => shades.iter().map(|s| s.colored(*color)).collect(),
         ramp => {
             let position = tint.gradient.along();
             let last = (ramp.len() - 1) as f32;
-            let at = |i: usize| {
-                let p = [
-                    ((i % size[0]) as f32 + 0.5) / size[0] as f32,
-                    ((i / size[0]) as f32 + 0.5) / size[1] as f32,
-                ];
-                ramp[(position(p).clamp(0.0, 1.0) * last).round() as usize]
-            };
-            shades
-                .iter()
-                .enumerate()
-                .map(|(i, s)| {
-                    if s.alpha == 0 {
-                        Color32::TRANSPARENT
-                    } else {
-                        s.colored(at(i))
+            let middle = |i: usize, of: usize| (i as f32 + 0.5) / of as f32;
+            let width = size[0].max(1);
+            let mut pixels = vec![Color32::TRANSPARENT; shades.len()];
+            let rows = pixels.chunks_mut(width).zip(shades.chunks(width));
+            for (y, (pixels, shades)) in rows.enumerate() {
+                let v = middle(y, size[1]);
+                for (x, (pixel, shade)) in pixels.iter_mut().zip(shades).enumerate() {
+                    if shade.alpha != 0 {
+                        let along = position([middle(x, width), v]).clamp(0.0, 1.0);
+                        *pixel = shade.colored(ramp[(along * last + 0.5) as usize]);
                     }
-                })
-                .collect()
+                }
+            }
+            pixels
         }
     };
     ColorImage { size, pixels }

@@ -45,17 +45,17 @@ pub struct State {
 /// The button in the page header.
 pub fn header(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     let button = Btn::secondary("Refresh").icon(icons::ARROWS_CLOCKWISE);
-    if ui.add_enabled(ctx.model.connected(), button).on_hover_text("Look for VR applications again").clicked() {
+    if ui.add_enabled(ctx.model.connected(), button).on_hover_text("Look for VR apps again").clicked() {
         ctx.send(Command::ListApplications);
     }
 }
 
 pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
-    if runtime_required(ui, ctx, "your VR applications") {
+    if runtime_required(ui, ctx, "your VR apps") {
         return;
     }
     let Some(mut config) = ctx.config() else {
-        let why = ctx.model.config_error.as_deref().unwrap_or("Waiting for the runtime…");
+        let why = ctx.model.config_error.as_deref().unwrap_or("One moment…");
         widgets::card(ui, |ui| widgets::empty_state(ui, icons::APP_WINDOW, "Settings unavailable", why));
         return;
     };
@@ -63,7 +63,6 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     let before = config.clone();
     picture::advance(ui, ctx, &mut config);
     ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing = vec2(8.0, metrics::gap(14.0));
         if let Some(key) = ctx.state.apps.open.clone() {
             one_application(ui, ctx, &mut config, &key);
         } else {
@@ -75,7 +74,6 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
                 games_card(ui, elsewhere, &mut config);
             }
             profiles_card(ui, ctx, &mut config);
-            import_card(ui, ctx);
             if elsewhere != Elsewhere::NoVr {
                 games_card(ui, elsewhere, &mut config);
             }
@@ -113,15 +111,13 @@ fn add_chosen(ctx: &mut PageCtx<'_>) {
 // Running
 
 fn running_card(ui: &mut Ui, ctx: &mut PageCtx<'_>, config: &mut RuntimeConfig) {
-    let p = palette();
     let model = ctx.model;
     widgets::card(ui, |ui| {
-        widgets::card_header(ui, icons::PLAY, "Running", Some("VR applications and overlays that use OpenVRX now"), |_| {});
+        widgets::card_header(ui, icons::PLAY, "Running", None, |_| {});
         if let Some(waiting) = &model.live.waiting {
             waiting_row(ui, ctx, waiting);
         } else if model.live.sessions.is_empty() {
-            ui.add_space(2.0);
-            ui.label(RichText::new("None at the moment.").color(p.text_dim));
+            widgets::note(ui, "Nothing at the moment");
         }
         for (i, session) in model.live.sessions.iter().enumerate() {
             if i > 0 || model.live.waiting.is_some() {
@@ -129,17 +125,15 @@ fn running_card(ui: &mut Ui, ctx: &mut PageCtx<'_>, config: &mut RuntimeConfig) 
             }
             session_row(ui, ctx, session);
         }
-        ui.add_space(4.0);
-        widgets::setting_row(ui, "Close the game that is running when another starts", CLOSE_RUNNING, |ui| {
+        widgets::setting_row_hint(ui, "Close the running game when another starts", "", CLOSE_RUNNING, |ui| {
             widgets::toggle(ui, &mut config.games.close_running)
         });
     });
 }
 
 /// What the switch about the running game does, for the user.
-const CLOSE_RUNNING: &str = "It is asked to quit. If it doesn't, its window is closed after 5 seconds and it is ended 10 seconds later. \
-                             It gets more time if it says that it needs some or asks something. A program that has left VR \
-                             and isn't known to be a game may stay open. Off: it is only asked, and may stay open.";
+const CLOSE_RUNNING: &str = "It is always asked to quit. With this on, it is ended if it hasn't after about 15 seconds, also when it wasn't saved. \
+                             It gets more time if it asks for some.";
 
 /// A game that starts once the one before it is gone.
 fn waiting_row(ui: &mut Ui, ctx: &mut PageCtx<'_>, waiting: &WaitingStart) {
@@ -250,7 +244,7 @@ fn one_application(ui: &mut Ui, ctx: &mut PageCtx<'_>, config: &mut RuntimeConfi
     let model = ctx.model;
     let entry = model.live.library().iter().find(|a| a.key == key);
     let name = model.live.name_of(key);
-    if ui.add(Btn::ghost("All applications").icon(icons::CARET_LEFT).small()).clicked() {
+    if ui.add(Btn::ghost("All apps").icon(icons::CARET_LEFT).small()).clicked() {
         ctx.state.apps.open = None;
     }
     widgets::card(ui, |ui| {
@@ -291,24 +285,22 @@ fn one_application(ui: &mut Ui, ctx: &mut PageCtx<'_>, config: &mut RuntimeConfi
             for note in &entry.notes {
                 widgets::callout(ui, icons::INFO, Tone::Info, note);
             }
-            ui.horizontal(|ui| {
-                let mut enabled = entry.auto_launch;
+            let mut enabled = entry.auto_launch;
+            widgets::setting_row(ui, "Start with OpenVRX", "", |ui| {
                 ui.add_enabled_ui(entry.problem.is_none() || enabled, |ui| {
                     if widgets::toggle(ui, &mut enabled).changed() {
                         ctx.send(Command::AutoLaunch { key: key.to_owned(), name: name.to_owned(), enabled });
                     }
                 });
-                ui.label(RichText::new("Start it together with OpenVRX").color(p.text));
-                if entry.source == ApplicationSource::User {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let button = Btn::ghost("Remove from the library").icon(icons::TRASH).small();
-                        if ui.add(button).on_hover_text("The program itself stays on the PC").clicked() {
-                            ctx.send(Command::RemoveApplication { key: key.to_owned(), name: name.to_owned() });
-                            ctx.state.apps.open = None;
-                        }
-                    });
-                }
             });
+            if entry.source == ApplicationSource::User {
+                widgets::setting_row(ui, "Remove from the library", "The program itself stays on the PC", |ui| {
+                    if ui.add(Btn::secondary("Remove").icon(icons::TRASH)).clicked() {
+                        ctx.send(Command::RemoveApplication { key: key.to_owned(), name: name.to_owned() });
+                        ctx.state.apps.open = None;
+                    }
+                });
+            }
         }
         if let Some(entry) = entry {
             picture::buttons(ui, &mut ctx.state.apps.picture, config, entry);
@@ -327,14 +319,13 @@ fn one_application(ui: &mut Ui, ctx: &mut PageCtx<'_>, config: &mut RuntimeConfi
             ui,
             icons::SLIDERS,
             "Its own settings",
-            Some("What is switched on here replaces the settings of the Video page"),
+            None,
             |ui| {
                 if own && ui.add(Btn::ghost("Remove all").icon(icons::TRASH).small()).clicked() {
                     config.remove_settings_of(key);
                 }
             },
         );
-        ui.add_space(6.0);
         let hz = display::refresh_hz(config, model);
         let mut profile = config.applications.get(key).cloned().unwrap_or_default();
         let before = profile.clone();
@@ -358,13 +349,11 @@ fn profiles_card(ui: &mut Ui, ctx: &mut PageCtx<'_>, config: &mut RuntimeConfig)
     let p = palette();
     let model = ctx.model;
     widgets::card(ui, |ui| {
-        let detail = "Resolution, frame rate, field of view and world scale";
-        widgets::card_header(ui, icons::SLIDERS, "Applications with their own settings", Some(detail), |_| {});
-        ui.add_space(2.0);
+        widgets::card_header(ui, icons::SLIDERS, "Apps with their own settings", None, |_| {});
         // One that only has a picture of the user's has no settings.
         let own: Vec<_> = config.applications.iter().filter(|(_, profile)| profile.has_settings()).collect();
         if own.is_empty() {
-            ui.label(RichText::new("None yet. Choose an application above, or type its key here.").color(p.text_dim));
+            widgets::note(ui, "None yet. Choose an app above to give it some");
         }
         let mut remove = None;
         for (key, profile) in own {
@@ -393,31 +382,23 @@ fn profiles_card(ui: &mut Ui, ctx: &mut PageCtx<'_>, config: &mut RuntimeConfig)
         if let Some(key) = remove {
             config.remove_settings_of(&key);
         }
-        ui.add_space(2.0);
-        ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        widgets::setting_row(ui, "Import from SteamVR", "The settings and buttons you have there", |ui| {
+            if ui.add(Btn::secondary("Open")).clicked() {
+                ctx.actions.push(AppAction::Navigate(Page::SteamVr));
+            }
+        });
+        widgets::more(ui, "apps-profiles", |ui| {
+            let hint = "The name programs know it by, for example steam.app.620980";
+            widgets::setting_row_hint(ui, "Add an app by its key", "For one that isn't in the library", hint, |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                let width = ui.available_width();
+                ui.add(widgets::text_field(&mut ctx.state.apps.new_key, "steam.app.620980").desired_width(width));
                 let key = ctx.state.apps.new_key.trim().to_owned();
-                if ui.add_enabled(!key.is_empty(), Btn::secondary("Add").icon(icons::PLUS).small()).clicked() {
+                if ui.add_enabled(!key.is_empty(), Btn::secondary("Add").icon(icons::PLUS)).clicked() {
                     ctx.state.apps.open = Some(key);
                     ctx.state.apps.new_key.clear();
                 }
-                let width = ui.available_width();
-                ui.add(widgets::text_field(&mut ctx.state.apps.new_key, "Key, for example steam.app.620980").desired_width(width));
             });
-        });
-    });
-}
-
-// ---------------------------------------------------------------------------
-// Import
-
-/// Where the settings and bindings of applications can be taken over.
-fn import_card(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
-    widgets::card(ui, |ui| {
-        widgets::card_header(ui, icons::DOWNLOAD_SIMPLE, "Import from SteamVR", Some("Settings and controller bindings of single applications"), |ui| {
-            if ui.add(Btn::secondary("Open").small()).clicked() {
-                ctx.actions.push(AppAction::Navigate(Page::SteamVr));
-            }
         });
     });
 }
@@ -447,11 +428,11 @@ impl Elsewhere {
     /// The same for the user.
     pub fn text(self) -> &'static str {
         match self {
-            Elsewhere::OpenVrx => "Games started from Steam or a shortcut use OpenVRX while it is open.",
+            Elsewhere::OpenVrx => "Games started from Steam use OpenVRX while it is open.",
             Elsewhere::NoVr => {
-                "Games started from Steam or a shortcut have no VR at the moment: OpenVRX keeps SteamVR from starting and doesn't stand in for it."
+                "Games started from Steam have no VR now: OpenVRX keeps SteamVR from starting, but doesn't act as SteamVR."
             }
-            Elsewhere::SteamVr => "Games started from Steam or a shortcut use SteamVR.",
+            Elsewhere::SteamVr => "Games started from Steam use SteamVR.",
         }
     }
 }
@@ -461,28 +442,21 @@ pub const ACT_AS_STEAMVR: &str =
     "OpenVRX can act as SteamVR while it is open. What was set before comes back when it closes.";
 
 fn games_card(ui: &mut Ui, elsewhere: Elsewhere, config: &mut RuntimeConfig) {
-    let p = palette();
-    let dim = |ui: &mut Ui, text: &str| ui.label(RichText::new(text).color(p.text_dim));
     widgets::card(ui, |ui| {
-        widgets::card_header(ui, icons::STACK, "Games started elsewhere", Some("From Steam or a shortcut, not in the library"), |_| {});
-        ui.add_space(2.0);
+        widgets::card_header(ui, icons::STACK, "Games started elsewhere", None, |_| {});
         if elsewhere == Elsewhere::NoVr {
             widgets::callout(ui, icons::WARNING, Tone::Warn, elsewhere.text());
         } else {
-            dim(ui, elsewhere.text());
+            widgets::note(ui, elsewhere.text());
         }
         if elsewhere != Elsewhere::OpenVrx {
-            dim(ui, ACT_AS_STEAMVR);
-            if ui.add(Btn::secondary("Act as SteamVR").icon(icons::VIRTUAL_REALITY).small()).clicked() {
-                config.compat.act_as_steamvr = true;
-            }
-            ui.add_space(2.0);
+            widgets::setting_row_hint(ui, "Act as SteamVR", "Games made for SteamVR use OpenVRX", ACT_AS_STEAMVR, |ui| {
+                if ui.add(Btn::secondary("Turn on").icon(icons::VIRTUAL_REALITY)).clicked() {
+                    config.compat.act_as_steamvr = true;
+                }
+            });
         }
-        dim(
-            ui,
-            "Games made for OpenXR use the PC's OpenXR runtime, which is set under Startup / Shutdown. \
-             Compatibility is early: many games haven't been tried.",
-        );
+        widgets::note(ui, "Games made for OpenXR use what is chosen on the Startup page. Many games haven't been tried yet.");
     });
 }
 

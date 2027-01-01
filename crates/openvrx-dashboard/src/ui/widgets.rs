@@ -211,7 +211,7 @@ pub fn segments(ui: &Ui, rect: Rect, name: &str, options: &[&str], selected: Opt
     ui.painter().rect_filled(rect, metrics::corner(5), well);
     let wanted: Vec<f32> = options
         .iter()
-        .map(|option| lay_out(ui, option, font::semibold(14.0), p.text, f32::INFINITY, 1).size().x.ceil() + 12.0)
+        .map(|option| lay_out(ui, option, font::semibold(BODY), p.text, f32::INFINITY, 1).size().x.ceil() + 12.0)
         .collect();
     let mut left = rect.left() + 3.0;
     let mut clicked = None;
@@ -225,7 +225,7 @@ pub fn segments(ui: &Ui, rect: Rect, name: &str, options: &[&str], selected: Opt
         let fill = mix(mix(well, control(), touch.hover), s.accent(p.accent), on_part);
         ui.painter().rect_filled(touch.rect, metrics::corner(4), fill);
         let ink = if on { p.accent_ink } else { p.text };
-        line(ui, place.center(), Align2::CENTER_CENTER, option, font::semibold(14.0), ink, width - 8.0);
+        line(ui, place.center(), Align2::CENTER_CENTER, option, font::semibold(BODY), ink, width - 8.0);
         if touch.clicked && !on {
             clicked = Some(index);
         }

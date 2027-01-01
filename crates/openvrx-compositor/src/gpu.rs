@@ -8,12 +8,13 @@
 //! Direct3D 11, Direct3D 12, Vulkan and OpenGL alike.
 
 mod adapter_kind;
+mod common;
 
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::{Arc, OnceLock};
 
 use openvrx_ipc::formats::{self, Format};
-use openvrx_ipc::session::{AppErrorCode, SwapchainRequest, USAGE_ALL_MIPS, USAGE_UNORDERED};
+use openvrx_ipc::session::{AppErrorCode, SwapchainRequest, USAGE_UNORDERED};
 use windows::core::{Interface, PCWSTR};
 use windows::Win32::Foundation::{HANDLE, HMODULE, LUID};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1};
@@ -31,14 +32,11 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Threading::GetCurrentProcess;
 
-use crate::api::ApiError;
+pub use common::{FenceState, Vendor};
 
-/// Largest texture side (a Direct3D 11 limit).
-const MAX_SIZE: u32 = 16384;
-/// Most array slices a program may ask for; two eyes need two.
-const MAX_SLICES: u32 = 8;
-/// Most images a program may ask for.
-const MAX_IMAGES: u32 = 8;
+use crate::api::ApiError;
+use common::checked;
+
 /// `GENERIC_ALL`, the only access a shared fence takes.
 const GENERIC_ALL: u32 = 0x1000_0000;
 
@@ -64,42 +62,6 @@ impl AdapterChoice {
     /// replaced, Windows lists nothing but its software renderer.
     fn allows(self, desc: &DXGI_ADAPTER_DESC1) -> bool {
         !matches!(self, Self::First | Self::Fastest) || !is_software(desc)
-    }
-}
-
-/// Who made a graphics card, by its PCI vendor number.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Vendor {
-    /// NVIDIA.
-    Nvidia,
-    /// AMD, ATI's cards included.
-    Amd,
-    /// Intel.
-    Intel,
-    /// Anybody else, Microsoft's software renderer included.
-    Other(u32),
-}
-
-impl Vendor {
-    /// The maker with this PCI vendor number.
-    pub fn from_pci(id: u32) -> Self {
-        match id {
-            0x10DE => Self::Nvidia,
-            // ATI's number, which AMD's cards carry, and AMD's own.
-            0x1002 | 0x1022 => Self::Amd,
-            0x8086 => Self::Intel,
-            other => Self::Other(other),
-        }
-    }
-
-    /// Its name, for the user.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Nvidia => "NVIDIA",
-            Self::Amd => "AMD",
-            Self::Intel => "Intel",
-            Self::Other(_) => "another maker",
-        }
     }
 }
 
@@ -318,24 +280,9 @@ impl Gpu {
 
     /// Allocate the images of a swapchain.
     pub fn create_shared_images(&self, request: &SwapchainRequest) -> Result<Vec<SharedTexture>, ApiError> {
-        let invalid = |message: String| ApiError::new(AppErrorCode::Invalid, message);
-        let format = formats::find(request.format)
-            .ok_or_else(|| ApiError::new(AppErrorCode::UnsupportedFormat, format!("textures of format {} can't be shared", request.format)))?;
-        if !(1..=MAX_SIZE).contains(&request.width) || !(1..=MAX_SIZE).contains(&request.height) {
-            return Err(invalid(format!("textures of {}x{} pixels", request.width, request.height)));
-        }
-        let most_mips = 32 - request.width.max(request.height).leading_zeros();
-        if !(1..=MAX_SLICES).contains(&request.array_size)
-            || !(1..=most_mips).contains(&request.mip_count)
-            || !(1..=MAX_IMAGES).contains(&request.images)
-        {
-            return Err(invalid(format!(
-                "{} images with {} slices and {} mip levels",
-                request.images, request.array_size, request.mip_count
-            )));
-        }
+        let (format, levels) = checked(request)?;
         let mut desc = shared_desc(format, [request.width, request.height]);
-        desc.MipLevels = if request.usage & USAGE_ALL_MIPS != 0 { most_mips } else { request.mip_count };
+        desc.MipLevels = levels;
         desc.ArraySize = request.array_size;
         if request.usage & USAGE_UNORDERED != 0 && !format.depth {
             desc.BindFlags |= D3D11_BIND_UNORDERED_ACCESS.0 as u32;
@@ -421,23 +368,23 @@ impl SharedTexture {
     }
 }
 
-/// Whether a fence reached a value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FenceState {
-    /// The work is done.
-    Reached,
-    /// Not yet.
-    Pending,
-    /// The program that signals the fence died; nothing it left unfinished
-    /// will ever be.
-    Lost,
-}
-
 /// A fence another process signals.
 pub struct SharedFence {
     /// The fence.
     pub fence: ID3D11Fence,
     handle: OwnedHandle,
+}
+
+#[cfg(test)]
+impl Gpu {
+    /// What a program does when its card has got as far as `value`.
+    pub fn reach(&self, fence: &SharedFence, value: u64) {
+        // SAFETY: plain COM calls on the context of the calling thread.
+        unsafe {
+            self.context.Signal(&fence.fence, value).expect("signalling works");
+            self.context.Flush();
+        }
+    }
 }
 
 impl SharedFence {
@@ -488,18 +435,13 @@ fn set_process_class(class: i32) -> Result<(), String> {
 mod tests {
     use super::*;
     use openvrx_ipc::formats::{D32F, FORMATS, RGBA8_SRGB};
+    use openvrx_ipc::session::USAGE_ALL_MIPS;
 
     #[test]
     fn luids_survive_the_round_trip() {
         let luid = LUID { LowPart: 0xD9D6, HighPart: -2 };
         assert_eq!(luid_from_u64(luid_to_u64(luid)), luid);
         assert_eq!(luid_to_u64(LUID { LowPart: 0xFFFF_FFFF, HighPart: 1 }), 0x1_FFFF_FFFF);
-    }
-
-    #[test]
-    fn makers_are_known_by_their_numbers() {
-        assert_eq!([0x10DE, 0x1002, 0x1022, 0x8086].map(Vendor::from_pci), [Vendor::Nvidia, Vendor::Amd, Vendor::Amd, Vendor::Intel]);
-        assert_eq!(Vendor::from_pci(0x1414), Vendor::Other(0x1414));
     }
 
     /// Only looks.

@@ -6,11 +6,11 @@ use std::f32::consts::{FRAC_PI_2, PI};
 use glam::{Quat, Vec3};
 use openvrx_core::display::Fov;
 use openvrx_ipc::shared::Placement;
-use windows::core::Result;
 
 use super::layers;
 use super::shaders::Program;
 use super::tools::{Depth, Edges, Mix, Tools};
+use crate::renderer::backend::Result;
 use crate::renderer::picture::{Backdrop, Drawn, EyeView, Look, Shape, Surroundings};
 
 /// `cbuffer Place` of `surroundings.hlsl`.

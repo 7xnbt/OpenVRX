@@ -267,10 +267,34 @@ struct Device : DeviceDriver {
     }
 };
 
+#ifdef SHOWS_ITSELF
+/// What a headset has whose driver shows the pictures itself.  Nobody may
+/// call it on Linux yet.
+struct ShowsItself {
+    virtual void Function0() { say("wrong: a function of %s was called", SHOWS_ITSELF); }
+    virtual void Function1() { Function0(); }
+    virtual void Function2() { Function0(); }
+    virtual void Function3() { Function0(); }
+    virtual void Function4() { Function0(); }
+    virtual void Function5() { Function0(); }
+    virtual void Function6() { Function0(); }
+    virtual void Function7() { Function0(); }
+};
+static ShowsItself showsItself;
+#endif
+
 /// The display isn't the first thing in the object, so its functions get
 /// another address than those of the device.
 struct Headset : Device, Display {
     void started(uint64_t container) override {
+        // What the lenses don't show: a triangle for each eye, from the lower
+        // left corner, of which the right eye's is larger.
+        for (int32_t eye = 0; eye < 2; eye++) {
+            float size = eye ? 0.5f : 0.25f;
+            float corners[3][2] = {{0, 0}, {size, 0}, {0, size}};
+            PropertyWrite write = {5100 + eye, 0, 0, corners, sizeof corners, 30, -1};
+            check("its hidden area", properties->WritePropertyBatch(container, &write, 1) == 0 && write.error == 0);
+        }
         check("its frequency", setProperty(container, 2002, 1, 72.0f) == 0);
         check("its pupil distance", setProperty(container, 2003, 1, 0.06f) == 0);
         // Version 6 has references, version 5 the matrices themselves.
@@ -282,6 +306,9 @@ struct Headset : Device, Display {
         host->SetRecommendedRenderTargetSize(index, 1234, 1357);
     }
     void *GetComponent(const char *name) override {
+#ifdef SHOWS_ITSELF
+        if (!strcmp(name, SHOWS_ITSELF)) return &showsItself;
+#endif
         return strcmp(name, "IVRDisplayComponent_003") ? nullptr : static_cast<Display *>(this);
     }
     Pose GetPose() override { return somewhere(0.25, 1.75, -0.5); }

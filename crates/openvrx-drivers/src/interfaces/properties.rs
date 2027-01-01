@@ -7,6 +7,7 @@
 use std::ffi::{c_char, c_void};
 use std::fmt::Display;
 use std::sync::Arc;
+use std::time::Instant;
 
 use openvrx_core::device::DeviceClass;
 use openvrx_core::properties::{id as prop, tag, PropertyValue};
@@ -73,7 +74,7 @@ impl Container<'_> {
         match self {
             Self::Device(entry, index) if property == prop::USER_IPD_METERS && *index == ipd::HEADSET => {
                 // While the user's IPD stands in, the headset's is kept aside.
-                let ((), moved) = call.shared.ipd.headset_writes(value, |value| publish(call, entry, *index, property, value));
+                let ((), moved) = call.shared.ipd.headset_writes(value, Instant::now(), |value| publish(call, entry, *index, property, value));
                 if let Some(metres) = moved {
                     call.shared.report(HostEvent::HeadsetIpd { metres });
                 }

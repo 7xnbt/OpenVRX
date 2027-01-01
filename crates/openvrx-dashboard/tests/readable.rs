@@ -1,7 +1,6 @@
 //! Everything that is written on the dashboard can be read, in looks of all
 //! kinds.  A program of its own, because the look is one for a whole process.
 
-#![cfg(windows)]
 
 use egui::{Color32, Pos2, Rect, Shape, Vec2};
 use openvrx_brand::color::{contrast_ratio, Mode, Rgb, Swatches};

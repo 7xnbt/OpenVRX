@@ -18,15 +18,13 @@
 use glam::Mat4;
 use openvrx_core::display::Fov;
 use openvrx_ipc::shared::Placement;
-use windows::core::Result;
-use windows::Win32::Graphics::Direct3D11::{ID3D11DepthStencilView, ID3D11RenderTargetView, ID3D11ShaderResourceView};
-use windows::Win32::Graphics::Direct3D11::{D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE};
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R16_FLOAT};
 
 use super::shaders::Program;
-use super::targets::depth;
-use super::tools::{plain_view, target_view, texture, Depth, Edges, Mix, TextureRequest, Tools};
+use super::tools::{depth, plain_view, target_view, texture, Depth, Edges, Mix, TextureRequest, Tools};
 use crate::gpu::Gpu;
+#[cfg(test)]
+use crate::renderer::backend::Texture;
+use crate::renderer::backend::{DepthView, Format, ImageView, Result, TargetView, R16F, RG16F, RGBA16F, TO_DRAW_AND_LOOK};
 use crate::renderer::picture::{Drawn, Motion, Shape};
 use crate::reprojection;
 
@@ -59,16 +57,15 @@ struct Constants {
 /// A small texture to draw to and to read from.
 struct Plane {
     #[cfg(test)]
-    texture: windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
-    target: ID3D11RenderTargetView,
-    view: ID3D11ShaderResourceView,
+    texture: Texture,
+    target: TargetView,
+    view: ImageView,
     side: u32,
 }
 
 impl Plane {
-    fn new(gpu: &Gpu, side: u32, format: DXGI_FORMAT) -> Result<Self> {
-        let bind = D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0;
-        let texture = texture(gpu, TextureRequest { size: [side; 2], format, samples: 1, bind })?;
+    fn new(gpu: &Gpu, side: u32, format: Format) -> Result<Self> {
+        let texture = texture(gpu, TextureRequest { size: [side; 2], format, samples: 1, bind: TO_DRAW_AND_LOOK })?;
         Ok(Self {
             target: target_view(gpu, &texture, format, 1)?,
             view: plain_view(gpu, &texture, format)?,
@@ -110,24 +107,23 @@ struct Eye {
     trust: Plane,
     /// Where the picture that is shown comes from.
     shift: Plane,
-    depth: ID3D11DepthStencilView,
+    depth: DepthView,
     seen: Option<Seen>,
 }
 
 impl Eye {
     fn new(gpu: &Gpu) -> Result<Self> {
-        let two = DXGI_FORMAT_R16G16_FLOAT;
-        let brightness = || Plane::new(gpu, SIDE, DXGI_FORMAT_R16_FLOAT);
+        let brightness = || Plane::new(gpu, SIDE, R16F);
         Ok(Self {
             brightness: [brightness()?, brightness()?],
             newer: 0,
-            pairs: (0..=HALVED).map(|n| Plane::new(gpu, SIDE >> n, two)).collect::<Result<_>>()?,
+            pairs: (0..=HALVED).map(|n| Plane::new(gpu, SIDE >> n, RG16F)).collect::<Result<_>>()?,
             // The last search compares the full size, but only for every second
             // texel.
-            found: (1..=HALVED).rev().chain([1]).map(|n| Plane::new(gpu, SIDE >> n, DXGI_FORMAT_R16G16B16A16_FLOAT)).collect::<Result<_>>()?,
-            agreed: Plane::new(gpu, SIDE >> 1, two)?,
-            trust: Plane::new(gpu, 1, two)?,
-            shift: Plane::new(gpu, SIDE, two)?,
+            found: (1..=HALVED).rev().chain([1]).map(|n| Plane::new(gpu, SIDE >> n, RGBA16F)).collect::<Result<_>>()?,
+            agreed: Plane::new(gpu, SIDE >> 1, RG16F)?,
+            trust: Plane::new(gpu, 1, RG16F)?,
+            shift: Plane::new(gpu, SIDE, RG16F)?,
             depth: depth(gpu, [SIDE; 2], 1)?,
             seen: None,
         })
@@ -150,7 +146,7 @@ impl Eye {
             sizes: [0.0; 4],
             amount: [0.0, f32::from(u8::from(layer.image.encoded)), 0.0, 0.0],
         };
-        let mut step = |program: Program, from: [Option<&ID3D11ShaderResourceView>; 3], read: u32, into: &Plane, reach: f32, last: bool| -> Result<()> {
+        let mut step = |program: Program, from: [Option<&ImageView>; 3], read: u32, into: &Plane, reach: f32, last: bool| -> Result<()> {
             constants.sizes = [into.side as f32, read as f32, reach, f32::from(u8::from(last))];
             tools.constants(&constants)?;
             tools.target(Some(&into.target), None, into.area());
@@ -227,13 +223,13 @@ impl Smoother {
 
     /// The texture that says how far an eye's movements can be trusted.
     #[cfg(test)]
-    pub fn trust(&self, eye: usize) -> &windows::Win32::Graphics::Direct3D11::ID3D11Texture2D {
+    pub fn trust(&self, eye: usize) -> &Texture {
         &self.eyes[eye].trust.texture
     }
 
     /// Look at what an eye sees of a program.  Returns where each place of its
     /// image has moved from, when that is worth anything.
-    pub fn shift(&mut self, tools: &Tools, eye: usize, layer: &Drawn, motion: &Motion) -> Result<Option<ID3D11ShaderResourceView>> {
+    pub fn shift(&mut self, tools: &Tools, eye: usize, layer: &Drawn, motion: &Motion) -> Result<Option<ImageView>> {
         let Shape::View { fov, .. } = layer.shape else { return Ok(None) };
         // Not the pose it is shown at: that can be another one.
         let drawn_for = motion.drawn_for[eye];

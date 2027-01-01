@@ -407,6 +407,37 @@ impl DisplayGeometry {
         (self.eyes[1].eye_to_head[0][3] - self.eyes[0].eye_to_head[0][3]).abs()
     }
 
+    /// Whether nothing differs but where the eyes are in the head, as when
+    /// somebody turns the headset's IPD knob: images, meshes and all that was
+    /// found out about the lenses go on being right.  How the eyes are turned
+    /// is part of that.
+    pub fn is_same_but_for_places(&self, other: &Self) -> bool {
+        // Every field by its name, so that a new one can't be forgotten here.
+        let Self {
+            window,
+            on_desktop,
+            real,
+            recommended_size,
+            eyes,
+            refresh_hz,
+            wanted_hz,
+            vsync_to_photons_secs,
+            edid,
+            dsc,
+            straight_cameras,
+        } = self;
+        (window, on_desktop, real, recommended_size) == (&other.window, &other.on_desktop, &other.real, &other.recommended_size)
+            && (refresh_hz, wanted_hz, vsync_to_photons_secs) == (&other.refresh_hz, &other.wanted_hz, &other.vsync_to_photons_secs)
+            && (edid, dsc, straight_cameras) == (&other.edid, &other.dsc, &other.straight_cameras)
+            && eyes.iter().zip(&other.eyes).all(|(eye, others)| {
+                let EyeGeometry { viewport, fov, eye_to_head, distortion, hidden_area } = eye;
+                let turned_alike = eye_to_head.iter().zip(&others.eye_to_head).all(|(row, theirs)| row[..3] == theirs[..3]);
+                turned_alike
+                    && (viewport, fov, hidden_area) == (&others.viewport, &others.fov, &others.hidden_area)
+                    && *distortion == others.distortion
+            })
+    }
+
     /// Check what a driver reported before anything is built on it.
     pub fn validate(&self) -> Result<(), String> {
         if self.window.width == 0 || self.window.height == 0 {
@@ -752,6 +783,24 @@ mod tests {
         let vive = EdidId { vendor: 0xD222, product: 0xAA01 };
         assert_eq!(vive.vendor_letters(), "HVR");
         assert_eq!(vive.to_string(), "HVR:AA01");
+    }
+
+    #[test]
+    fn eyes_that_only_move_leave_the_rest_as_it_is() {
+        let before = geometry();
+        let changed = |change: fn(&mut DisplayGeometry)| {
+            let mut after = before.clone();
+            change(&mut after);
+            assert_ne!(after, before);
+            after.is_same_but_for_places(&before)
+        };
+        assert!(before.is_same_but_for_places(&before.clone()));
+        assert!(changed(|g| g.eyes[1].eye_to_head[0][3] += 0.001) && changed(|g| g.eyes[0].eye_to_head[2][3] -= 0.01));
+        assert!(!changed(|g| g.eyes[1].eye_to_head[0][2] += 0.1), "turned");
+        assert!(!changed(|g| g.eyes[0].fov.left -= 0.1) && !changed(|g| g.eyes[0].viewport.x += 1));
+        assert!(!changed(|g| g.eyes[1].distortion.points[0].red[0] += 0.1) && !changed(|g| g.eyes[1].hidden_area.push([0.0; 2])));
+        assert!(!changed(|g| g.recommended_size[0] += 1) && !changed(|g| g.refresh_hz += 1.0) && !changed(|g| g.wanted_hz = Some(1.0)));
+        assert!(!changed(|g| g.straight_cameras = !g.straight_cameras) && !changed(|g| g.on_desktop = !g.on_desktop));
     }
 
     #[test]

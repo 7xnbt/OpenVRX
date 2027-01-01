@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 
 use ash::vk;
-use openvrx_client::graphics::vulkan::{Vulkan, VulkanHandles};
+use openvrx_client::graphics::vulkan::{card_number, Vulkan, VulkanHandles};
 use openvrx_client::graphics::GraphicsDevice;
 use openvrx_client::ClientError;
 
@@ -92,11 +92,11 @@ pub unsafe fn open(binding: &XrGraphicsBindingVulkanKHR) -> Result<Box<dyn Graph
     Ok(Box::new(unsafe { Vulkan::new(handles) }?))
 }
 
-/// The graphics card with this LUID.
+/// The graphics card with this number.
 ///
 /// # Safety
 /// `instance` must be live and belong to `functions`.
-unsafe fn find_card(functions: Functions, instance: vk::Instance, luid: u64) -> Outcome<vk::PhysicalDevice> {
+unsafe fn find_card(functions: Functions, instance: vk::Instance, number: u64) -> Outcome<vk::PhysicalDevice> {
     let failed = |what: &str, error: vk::Result| Failure::new(XrResult::ERROR_RUNTIME_FAILURE, format!("Vulkan: {what}: {error}"));
     // SAFETY: the types are those of the functions, and the structures are
     // complete.
@@ -115,12 +115,12 @@ unsafe fn find_card(functions: Functions, instance: vk::Instance, luid: u64) -> 
             let mut id = vk::PhysicalDeviceIDProperties::default();
             let mut properties = vk::PhysicalDeviceProperties2::default().push_next(&mut id);
             describe(card, &mut properties);
-            if id.device_luid_valid == vk::TRUE && u64::from_le_bytes(id.device_luid) == luid {
+            if card_number(&id) == Some(number) {
                 return Ok(card);
             }
         }
     }
-    let text = format!("Vulkan doesn't know the graphics card {luid:#x} that drives the headset");
+    let text = format!("Vulkan doesn't know the graphics card {number:#x} that drives the headset");
     Err(Failure::new(XrResult::ERROR_RUNTIME_FAILURE, text))
 }
 
@@ -194,9 +194,9 @@ unsafe fn card_for(instance: &Arc<Instance>, system: XrSystemId, vulkan: *mut c_
     if vulkan.is_null() {
         return Err(Failure::invalid("vkInstance is null"));
     }
-    let luid = adapter(instance)?;
+    let number = adapter(instance)?;
     // SAFETY: passed on to the caller.
-    let card = unsafe { find_card(Functions::of_system()?, vk::Instance::from_raw(vulkan as u64), luid) }?;
+    let card = unsafe { find_card(Functions::of_system()?, vk::Instance::from_raw(vulkan as u64), number) }?;
     // A device is made from this instance later.
     instance.vulkan_instance.store(vulkan as usize, Ordering::Release);
     Ok(card.as_raw() as *mut c_void)

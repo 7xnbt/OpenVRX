@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use openvrx_ipc::formats;
 use openvrx_ipc::session::{AppErrorCode, SwapchainRequest};
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
 
+use super::backend::{format_of, texture_of};
 use super::paint::tools::slice_view;
 use super::picture::Sampled;
 use crate::api::{ApiError, SwapchainImages};
@@ -86,7 +86,7 @@ fn views(gpu: &Gpu, request: &SwapchainRequest, format: &formats::Format, textur
     for texture in textures {
         for slice in 0..request.array_size {
             let view = |format: u32, encoded: bool| {
-                slice_view(gpu, &texture.texture, DXGI_FORMAT(format as i32), slice, mips)
+                slice_view(gpu, texture_of(texture), format_of(format), slice, mips)
                     .map(|view| Sampled { view, size, mips, encoded })
                     .map_err(|e| ApiError::new(AppErrorCode::Internal, format!("a view of a texture can't be created: {e}")))
             };

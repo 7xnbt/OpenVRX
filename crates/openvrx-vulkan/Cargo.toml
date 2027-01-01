@@ -1,0 +1,23 @@
+[package]
+name = "openvrx-vulkan"
+description = "A small, safe layer over Vulkan for the Linux parts that draw: compositor, dashboard and the libraries inside programs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+name = "openvrx_vulkan"
+
+[dependencies]
+ash.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+openvrx-ipc.workspace = true
+serde.workspace = true
+serde_json.workspace = true

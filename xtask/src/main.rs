@@ -10,8 +10,11 @@
 //!    belongs to Valve and the makers of the devices.
 //!
 //! A signature goes on last, because it covers everything before it.
+//!
+//! `cargo shaders` is something else: see `shaders.rs`.
 
 mod linux;
+mod shaders;
 
 use std::env;
 use std::fs;
@@ -120,6 +123,19 @@ fn dist() -> Result<(), String> {
     linux::dist(root, &folder, &options)
 }
 
+/// Whether the program has these files of a folder in it.
+fn carries(program: &[u8], embed: &Path, names: &[&str]) -> Result<(), String> {
+    for name in names {
+        let library = fs::read(embed.join(name)).map_err(failed(&embed.join(name)))?;
+        let head = &library[..library.len().min(4096)];
+        let inside = program.windows(head.len()).position(|part| part == head).is_some_and(|at| program[at..].starts_with(&library));
+        if !inside {
+            return Err(format!("{name} isn't in the program"));
+        }
+    }
+    Ok(())
+}
+
 fn windows(root: &Path, folder: &Path, options: Options) -> Result<(), String> {
     let built = folder.join(TARGET).join("release");
 
@@ -133,14 +149,7 @@ fn windows(root: &Path, folder: &Path, options: Options) -> Result<(), String> {
 
     let program = built.join("openvrx.exe");
     let mut content = fs::read(&program).map_err(failed(&program))?;
-    for name in LIBRARIES {
-        let library = fs::read(embed.join(name)).map_err(failed(&embed.join(name)))?;
-        let head = &library[..library.len().min(4096)];
-        let inside = content.windows(head.len()).position(|part| part == head).is_some_and(|at| content[at..].starts_with(&library));
-        if !inside {
-            return Err(format!("{name} isn't in the program"));
-        }
-    }
+    carries(&content, &embed, &LIBRARIES)?;
     if mentions(&content, b"vcruntime140") || mentions(&content, b"msvcp140") {
         return Err("the program needs the Visual C++ runtime, which not every PC has".into());
     }
@@ -164,8 +173,23 @@ fn windows(root: &Path, folder: &Path, options: Options) -> Result<(), String> {
     Ok(())
 }
 
+/// `cargo shaders [--check]`.
+fn shaders(arguments: &[String]) -> Result<(), String> {
+    let only_check = match arguments {
+        [] => false,
+        [check] if check == "--check" => true,
+        _ => return Err("cargo shaders [--check]".into()),
+    };
+    shaders::run(Path::new(env!("CARGO_MANIFEST_DIR")).parent().ok_or("no workspace")?, only_check)
+}
+
 fn main() -> ExitCode {
-    match dist() {
+    let arguments: Vec<String> = env::args_os().skip(1).map(|argument| argument.to_string_lossy().into_owned()).collect();
+    let done = match arguments.split_first() {
+        Some((first, rest)) if first == "shaders" => shaders(rest),
+        _ => dist(),
+    };
+    match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(problem) => {
             eprintln!("{problem}");

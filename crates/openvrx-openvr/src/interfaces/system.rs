@@ -342,7 +342,8 @@ fn get_dxgi_output_info(program: &Program, index: Out<i32>) {
 fn get_output_device(program: &Program, device: Out<u64>, kind: i32, instance: *mut c_void) {
     let luid = program.display().and_then(|display| display.adapter_luid);
     let found = luid.and_then(|luid| match kind {
-        texture_kind::DIRECT3D | texture_kind::DIRECT3D12 | texture_kind::OPENGL => Some(luid),
+        // On Linux only Vulkan can be told a graphics card.
+        texture_kind::DIRECT3D | texture_kind::DIRECT3D12 | texture_kind::OPENGL => cfg!(windows).then_some(luid),
         // SAFETY: the program passes its instance, as OpenVR asks for.
         texture_kind::VULKAN => unsafe { adapters::vulkan(instance, luid) }.map(|card| card as u64),
         _ => None,
@@ -804,13 +805,23 @@ fn acknowledge_quit(program: &Program, asks_user: bool) {
     }
 }
 
+/// Where OpenVR keeps the settings of the user's programs.
+fn settings_folder() -> Option<PathBuf> {
+    let variable = |name| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+    if cfg!(windows) {
+        return variable("LOCALAPPDATA");
+    }
+    variable("XDG_CONFIG_HOME").or_else(|| Some(variable("HOME")?.join(".config")))
+}
+
 /// Files that a program in an app container needs to read.
 fn get_app_container_file_paths(_: &Program, out: Out<c_char>, room: u32) -> u32 {
-    let settings = std::env::var_os("LOCALAPPDATA").map(|folder| Path::new(&folder).join("openvr").join("openvrpaths.vrpath"));
+    let settings = settings_folder().map(|folder| folder.join("openvr").join("openvrpaths.vrpath"));
     let library = crate::library_path();
     let parent = |path: &Option<PathBuf>| path.as_deref().and_then(Path::parent).map(PathBuf::from);
     let folder = parent(&library);
-    let runtime = parent(&folder);
+    // `bin`, and on Linux `bin/linux64`.
+    let runtime = if cfg!(windows) { parent(&folder) } else { parent(&parent(&folder)) };
     let all: Vec<String> = [settings, library, runtime, folder].iter().flatten().map(|path| path.display().to_string()).collect();
     out.write_text(&all.join(";"), room)
 }

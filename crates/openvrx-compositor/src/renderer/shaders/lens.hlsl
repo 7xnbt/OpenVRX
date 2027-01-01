@@ -32,9 +32,17 @@ Lens lens_vs(float2 at : POSITION, float2 red : TEXCOORD0, float2 green : TEXCOO
 }
 
 // The sampler gives black outside the image.
+float3 through_lens(Lens input) {
+    return float3(eye_image.SampleLevel(eye_sampler, input.red, 0.0).r, eye_image.SampleLevel(eye_sampler, input.green, 0.0).g,
+                  eye_image.SampleLevel(eye_sampler, input.blue, 0.0).b);
+}
+
 float4 lens_ps(Lens input) : SV_Target {
-    return float4(eye_image.SampleLevel(eye_sampler, input.red, 0.0).r, eye_image.SampleLevel(eye_sampler, input.green, 0.0).g,
-                  eye_image.SampleLevel(eye_sampler, input.blue, 0.0).b, 1.0);
+    return float4(through_lens(input), 1.0);
+}
+
+float4 lens_graded_ps(Lens input) : SV_Target {
+    return float4(graded(through_lens(input), input.position.xy), 1.0);
 }
 
 // The part of the panel the lens can't show, as triangles in 0..1.
@@ -43,7 +51,7 @@ float4 hidden_vs(float2 at : POSITION) : SV_Position {
 }
 
 // A copy in another size.
-float4 copy_ps(Full input) : SV_Target {
+float3 copied(Full input) {
     float2 at = (input.position.xy - into.xy) * into.zw;
     float2 pixel = from.zw * into.zw;
     float2 steps = clamp(ceil(pixel * texels.xy * 0.75), 1.0, 4.0);
@@ -54,7 +62,15 @@ float4 copy_ps(Full input) : SV_Target {
             sum += eye_image.SampleLevel(eye_sampler, uv + pixel * (float2(x, y) / steps - 0.5), 0.0).rgb;
         }
     }
-    return float4(sum / (steps.x * steps.y), 1.0);
+    return sum / (steps.x * steps.y);
+}
+
+float4 copy_ps(Full input) : SV_Target {
+    return float4(copied(input), 1.0);
+}
+
+float4 copy_graded_ps(Full input) : SV_Target {
+    return float4(graded(copied(input), input.position.xy), 1.0);
 }
 
 // An image of the same size, with a weight.

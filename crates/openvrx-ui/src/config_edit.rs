@@ -8,6 +8,9 @@ use crate::model::{Model, Notice};
 /// A change is sent this long after the last one, so sliders don't flood the
 /// runtime.
 const SETTLE: f64 = 0.35;
+/// The picture's colours are chosen by eye, so they are sent while a slider
+/// still moves, but not more often than this.
+const LIVE: f64 = 0.1;
 /// The runtime has this long to report the new configuration.
 const CONFIRM: f64 = 3.0;
 
@@ -17,6 +20,8 @@ pub struct ConfigEditor {
     draft: Option<RuntimeConfig>,
     changed_at: Option<f64>,
     sent_at: Option<f64>,
+    /// What was sent last.
+    sent: Option<RuntimeConfig>,
 }
 
 /// What is to be done about an edit.
@@ -57,6 +62,15 @@ impl ConfigEditor {
         std::mem::take(self).draft.filter(|draft| runtime != Some(draft))
     }
 
+    /// Whether a change can go out before the user pauses: only the colours are
+    /// others than the runtime has, and it is through with the last ones.
+    fn is_live(&self, draft: &RuntimeConfig, runtime: Option<&RuntimeConfig>, now: f64) -> bool {
+        let Some(runtime) = runtime.filter(|runtime| self.sent.as_ref().is_none_or(|sent| sent == *runtime)) else { return false };
+        let mut same = draft.clone();
+        same.compositor.color = runtime.compositor.color;
+        same == *runtime && self.sent_at.is_none_or(|sent| now - sent >= LIVE)
+    }
+
     /// The runtime refused the last change (and the user was told).
     pub fn refused(&mut self) {
         // What was changed since then is still to be sent.
@@ -76,11 +90,12 @@ impl ConfigEditor {
             return (!saved).then_some(Step::Tell(lost));
         }
         if let Some(changed) = self.changed_at {
-            if now - changed <= SETTLE {
+            if now - changed <= SETTLE && !self.is_live(draft, runtime, now) {
                 return None;
             }
             self.changed_at = None;
             self.sent_at = Some(now);
+            self.sent = Some(draft.clone());
             return Some(match toml::to_string_pretty(draft) {
                 Ok(text) => Step::Send(text),
                 Err(e) => {
@@ -171,6 +186,38 @@ mod tests {
         assert_eq!(toml::from_str::<RuntimeConfig>(&text).unwrap(), edited());
         assert!(editor.step(Some(&old), true, 11.0).is_none() && editor.pending());
         assert!(editor.step(Some(&edited()), true, 11.1).is_none() && !editor.pending());
+    }
+
+    #[test]
+    fn colors_are_sent_while_a_slider_moves() {
+        let color = |contrast: f32| {
+            let mut config = RuntimeConfig::default();
+            config.compositor.color.contrast = contrast;
+            config
+        };
+        let sent = |step: Option<Step>| match step {
+            Some(Step::Send(text)) => toml::from_str::<RuntimeConfig>(&text).unwrap().compositor.color.contrast,
+            other => panic!("nothing was sent: {other:?}"),
+        };
+        let (mut editor, old) = (ConfigEditor::default(), RuntimeConfig::default());
+        editor.set(color(1.1), 10.0).unwrap();
+        assert_eq!(sent(editor.step(Some(&old), true, 10.0)), 1.1);
+        // The runtime isn't through with it.
+        editor.set(color(1.2), 10.15).unwrap();
+        assert!(editor.step(Some(&old), true, 10.15).is_none());
+        // It is, and the slider has moved on.
+        assert_eq!(sent(editor.step(Some(&color(1.1)), true, 10.2)), 1.2);
+        editor.set(color(1.3), 10.25).unwrap();
+        assert!(editor.step(Some(&color(1.2)), true, 10.25).is_none(), "too soon");
+        assert_eq!(editor.draft, Some(color(1.3)), "the slider doesn't jump back");
+        assert_eq!(sent(editor.step(Some(&color(1.2)), true, 10.31)), 1.3);
+        assert!(editor.step(Some(&color(1.3)), true, 10.4).is_none() && !editor.pending());
+        // With anything else in it, it waits for the pause.
+        let mut both = color(0.9);
+        both.compositor.render_scale = 1.5;
+        editor.set(both, 11.0).unwrap();
+        assert!(editor.step(Some(&color(1.3)), true, 11.2).is_none());
+        assert_eq!(sent(editor.step(Some(&color(1.3)), true, 11.4)), 0.9);
     }
 
     #[test]

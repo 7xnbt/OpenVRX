@@ -32,6 +32,7 @@ fn with_steamvr(place: &Place, devices: &str) -> Started {
         places: DriverPlaces { own: vec![place.path().join("drivers")], steamvr_config: Some(config), ..DriverPlaces::default() },
         data_dir: place.path().join("data"),
         events: Some(sender),
+        crashes: Vec::new(),
     };
     let started = Started::new(options, events);
     started.set("mine", "devices", devices);

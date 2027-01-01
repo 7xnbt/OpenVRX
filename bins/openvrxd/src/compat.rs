@@ -19,7 +19,7 @@ use crate::daemon::Daemon;
 const STEAMVR: &str = "steamvr";
 /// What the user is told when SteamVR runs too.
 const STEAMVR_TEXT: &str = "SteamVR is running too. Both use the headset, so they get in each other's way. \
-                            Close SteamVR in OpenVRX's window: Settings, Startup / Shutdown.";
+                            Close SteamVR in OpenVRX's window: Settings, Startup.";
 /// Topic of the problem about the OpenVR registration.
 const REGISTRATION: &str = "openvr-registration";
 

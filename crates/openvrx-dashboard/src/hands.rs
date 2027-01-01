@@ -64,6 +64,9 @@ pub struct HandState {
     pub device: u32,
     /// The controller's own pose in the tracking space.
     pub pose: Placement,
+    /// Where it was measured last, in the tracking space, without guessing
+    /// where it will be; `None` while it isn't tracked well.
+    pub measured: Option<Placement>,
     /// Where it points; `None` while it isn't tracked.
     pub ray: Option<Ray>,
     /// The trigger is pulled far enough to be a click.
@@ -141,6 +144,7 @@ impl Hands {
             states.push(HandState {
                 device,
                 pose: placement,
+                measured: pose.measured(),
                 ray: tracked.then(|| Ray::along(&placement.then(&tip))),
                 trigger: controller.trigger,
                 squeeze: value.or(click).unwrap_or(0.0).clamp(0.0, 1.0),

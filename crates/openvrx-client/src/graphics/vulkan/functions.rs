@@ -8,8 +8,11 @@ use std::ffi::CStr;
 use std::sync::OnceLock;
 
 use ash::vk;
+#[cfg(windows)]
 use windows::core::{s, w};
+#[cfg(windows)]
 use windows::Win32::Foundation::HMODULE;
+#[cfg(windows)]
 use windows::Win32::System::LibraryLoader::{GetModuleHandleExW, GetProcAddress};
 
 use crate::ClientError;
@@ -20,6 +23,12 @@ pub(super) fn entry() -> Result<vk::PFN_vkGetInstanceProcAddr, ClientError> {
     if let Some(entry) = ENTRY.get() {
         return Ok(*entry);
     }
+    let entry = look_up()?;
+    Ok(*ENTRY.get_or_init(|| entry))
+}
+
+#[cfg(windows)]
+fn look_up() -> Result<vk::PFN_vkGetInstanceProcAddr, ClientError> {
     let mut module = HMODULE::default();
     // SAFETY: a plain call with valid arguments.  It takes a reference that
     // is never given back, so the library stays where it is.
@@ -29,16 +38,38 @@ pub(super) fn entry() -> Result<vk::PFN_vkGetInstanceProcAddr, ClientError> {
     let found = unsafe { GetProcAddress(module, s!("vkGetInstanceProcAddr")) };
     let found = found.ok_or_else(|| ClientError::Graphics("Vulkan: vulkan-1.dll has no vkGetInstanceProcAddr".into()))?;
     // SAFETY: Vulkan's library exports this function with this type.
-    let entry = unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, vk::PFN_vkGetInstanceProcAddr>(found) };
-    Ok(*ENTRY.get_or_init(|| entry))
+    Ok(unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, vk::PFN_vkGetInstanceProcAddr>(found) })
+}
+
+#[cfg(target_os = "linux")]
+fn look_up() -> Result<vk::PFN_vkGetInstanceProcAddr, ClientError> {
+    const NAMES: [&CStr; 2] = [c"libvulkan.so.1", c"libvulkan.so"];
+    // The one the program has loaded; its instance and device come from there.
+    // A program that has linked it statically finds the system's own, which
+    // understands them all the same: they belong to the driver.
+    let open = |name: &&CStr, flags| {
+        // SAFETY: the name ends with a zero.  The reference is never given
+        // back, so the library stays where it is.
+        let library = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOW | flags) };
+        (!library.is_null()).then_some(library)
+    };
+    let library = NAMES.iter().find_map(|name| open(name, libc::RTLD_NOLOAD)).or_else(|| NAMES.iter().find_map(|name| open(name, 0)));
+    let library = library.ok_or_else(|| ClientError::Graphics("Vulkan: libvulkan.so.1 can't be loaded".into()))?;
+    // SAFETY: the library is loaded, and the name ends with a zero.
+    let found = unsafe { libc::dlsym(library, c"vkGetInstanceProcAddr".as_ptr()) };
+    if found.is_null() {
+        return Err(ClientError::Graphics("Vulkan: libvulkan.so.1 has no vkGetInstanceProcAddr".into()));
+    }
+    // SAFETY: Vulkan's library exports this function with this type.
+    Ok(unsafe { std::mem::transmute::<*mut libc::c_void, vk::PFN_vkGetInstanceProcAddr>(found) })
 }
 
 /// Make a table of functions.  Each has the names it may have, the one to
 /// prefer first, and what a program must have enabled to have it.
 macro_rules! table {
-    ($(#[$attribute:meta])* $table:ident { $($field:ident: $type:ident = [$($name:literal),+] of $source:literal;)* }) => {
+    ($(#[$attribute:meta])* $table:ident { $($(#[$only:meta])? $field:ident: $type:ident = [$($name:literal),+] of $source:literal;)* }) => {
         $(#[$attribute])*
-        pub(super) struct $table { $(pub $field: vk::$type,)* }
+        pub(super) struct $table { $($(#[$only])? pub $field: vk::$type,)* }
 
         impl $table {
             /// Look everything up.
@@ -46,7 +77,7 @@ macro_rules! table {
             /// # Safety
             /// What `find` returns must be the function of that name.
             pub(super) unsafe fn load(find: impl Fn(&CStr) -> vk::PFN_vkVoidFunction) -> Result<Self, ClientError> {
-                Ok(Self { $($field: {
+                Ok(Self { $($(#[$only])? $field: {
                     let found = None$(.or_else(|| find($name)))+;
                     let found = found.ok_or_else(|| missing(&[$($name),+], $source))?;
                     // SAFETY: the caller vouches for the function, and `ash`
@@ -76,9 +107,11 @@ table! {
         properties2: PFN_vkGetPhysicalDeviceProperties2 =
             [c"vkGetPhysicalDeviceProperties2KHR", c"vkGetPhysicalDeviceProperties2"]
             of "the instance extension VK_KHR_get_physical_device_properties2 or Vulkan 1.1";
+        #[cfg(windows)]
         image_format_properties2: PFN_vkGetPhysicalDeviceImageFormatProperties2 =
             [c"vkGetPhysicalDeviceImageFormatProperties2KHR", c"vkGetPhysicalDeviceImageFormatProperties2"]
             of "the instance extension VK_KHR_get_physical_device_properties2 or Vulkan 1.1";
+        #[cfg(windows)]
         external_semaphore_properties: PFN_vkGetPhysicalDeviceExternalSemaphoreProperties =
             [c"vkGetPhysicalDeviceExternalSemaphorePropertiesKHR", c"vkGetPhysicalDeviceExternalSemaphoreProperties"]
             of "the instance extension VK_KHR_external_semaphore_capabilities or Vulkan 1.1";
@@ -94,10 +127,14 @@ table! {
         allocate_memory: PFN_vkAllocateMemory = [c"vkAllocateMemory"] of "Vulkan 1.0";
         free_memory: PFN_vkFreeMemory = [c"vkFreeMemory"] of "Vulkan 1.0";
         bind_image_memory: PFN_vkBindImageMemory = [c"vkBindImageMemory"] of "Vulkan 1.0";
+        #[cfg(windows)]
         memory_handle_properties: PFN_vkGetMemoryWin32HandlePropertiesKHR =
             [c"vkGetMemoryWin32HandlePropertiesKHR"] of "the device extension VK_KHR_external_memory_win32";
+        #[cfg(windows)]
         create_semaphore: PFN_vkCreateSemaphore = [c"vkCreateSemaphore"] of "Vulkan 1.0";
+        #[cfg(windows)]
         destroy_semaphore: PFN_vkDestroySemaphore = [c"vkDestroySemaphore"] of "Vulkan 1.0";
+        #[cfg(windows)]
         import_semaphore: PFN_vkImportSemaphoreWin32HandleKHR =
             [c"vkImportSemaphoreWin32HandleKHR"] of "the device extension VK_KHR_external_semaphore_win32";
         create_command_pool: PFN_vkCreateCommandPool = [c"vkCreateCommandPool"] of "Vulkan 1.0";
@@ -146,8 +183,13 @@ mod tests {
         // SAFETY: nothing calls what is found.
         let load = |lost: &'static CStr| unsafe { DeviceFunctions::load(|name| (name != lost).then_some(something as unsafe extern "system" fn())) };
         assert!(load(c"none").is_ok());
-        let error = load(c"vkImportSemaphoreWin32HandleKHR").err().expect("it can't go without").to_string();
-        assert!(error.contains("vkImportSemaphoreWin32HandleKHR") && error.contains("VK_KHR_external_semaphore_win32"), "{error}");
+        let (function, source) = if cfg!(windows) {
+            (c"vkImportSemaphoreWin32HandleKHR", "VK_KHR_external_semaphore_win32")
+        } else {
+            (c"vkQueueSubmit", "Vulkan 1.0")
+        };
+        let error = load(function).err().expect("it can't go without").to_string();
+        assert!(error.contains(function.to_str().unwrap()) && error.contains(source), "{error}");
     }
 
     #[test]

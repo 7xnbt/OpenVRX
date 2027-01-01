@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use ash::vk;
 
-use super::device::{check, refuse, Device, Semaphore};
+use super::device::{check, refuse, Device};
+use super::sharing::{SessionFence, RESTING};
 use crate::ClientError;
 
 /// Most command buffers that may wait for the GPU.  A program is at most a
@@ -34,19 +35,18 @@ pub(super) struct Place {
     layout: vk::ImageLayout,
     stage: vk::PipelineStageFlags,
     access: vk::AccessFlags,
-    /// On the compositor's side, which is outside of Vulkan.
+    /// On the compositor's side, which is outside of the program's Vulkan.
     outside: bool,
 }
 
 impl Place {
-    /// On its way from the compositor.  Vulkan wants images that Direct3D 11
-    /// made to be in the layout `GENERAL` whenever they come or go.
+    /// On its way from the compositor.
     ///
     /// The compositor is done with the image, but the queue may not be: a
     /// program can take one again that it never showed.  So this waits for
     /// everything the queue was given before.
     pub(super) const FROM_COMPOSITOR: Self = Self {
-        layout: vk::ImageLayout::GENERAL,
+        layout: RESTING,
         stage: vk::PipelineStageFlags::ALL_COMMANDS,
         access: vk::AccessFlags::empty(),
         outside: true,
@@ -231,7 +231,8 @@ impl Commands {
 
     /// Have the GPU set the fence behind `semaphore` to `value`, after
     /// everything the queue was given before.
-    pub(super) fn signal(&mut self, semaphore: &Arc<Semaphore>, value: u64) -> Result<(), ClientError> {
+    #[cfg(windows)]
+    pub(super) fn signal(&mut self, semaphore: &Arc<SessionFence>, value: u64) -> Result<(), ClientError> {
         let entry = self.next()?;
         let (semaphores, values) = ([semaphore.handle], [value]);
         let mut as_fence = vk::D3D12FenceSubmitInfoKHR::default().signal_semaphore_values(&values);
@@ -239,6 +240,13 @@ impl Commands {
         let info = vk::SubmitInfo::default().signal_semaphores(&semaphores);
         let info = if semaphore.timeline { info.push_next(&mut as_timeline) } else { info.push_next(&mut as_fence) };
         self.submit(entry, vec![Arc::clone(semaphore) as Used], &info)
+    }
+
+    /// Have the compositor learn when the GPU is done with everything the
+    /// queue was given before.
+    #[cfg(target_os = "linux")]
+    pub(super) fn signal(&mut self, finished: &Arc<SessionFence>, value: u64) -> Result<(), ClientError> {
+        finished.signal(value)
     }
 }
 

@@ -228,6 +228,42 @@ fn a_device_that_is_not_there_tells_so() {
 }
 
 #[test]
+fn a_tracker_on_a_foot_does_not_stand_in_for_a_hidden_controller() {
+    const FOOT: u32 = 3;
+    let mut bench = Bench::new(RoomSetup::default());
+    bench.model.devices.push(test_device(FOOT, DeviceClass::GenericTracker));
+    bench.put(FOOT, 0.1, 0.1);
+    bench.wait(0.1);
+    bench.next();
+    bench.wizard().choose(SpaceKind::RoomScale);
+    bench.next();
+    bench.wait(0.5);
+    // Both are hidden, and their places only guessed.
+    for device in [LEFT, RIGHT] {
+        let found = bench.model.devices.iter_mut().find(|d| d.descriptor.id.0 == device).unwrap();
+        found.pose.result = TrackingResult::Limited;
+    }
+    bench.wait(8.0);
+    assert!(bench.wizard().floor().is_none() && bench.state.room.floor.as_ref().is_some_and(|cal| cal.unsure.is_none()));
+    // One is seen again, on the floor.
+    bench.put(RIGHT, 0.3, 0.0);
+    bench.wait(2.6);
+    assert!(bench.wizard().floor().is_some_and(|floor| floor.abs() < 1e-3));
+}
+
+#[test]
+fn a_headset_whose_place_is_guessed_is_not_laid_on_the_floor() {
+    let mut bench = Bench::new(RoomSetup::default());
+    bench.put(0, 0.0, 0.05);
+    let heights = std::cell::RefCell::new(Vec::new());
+    for result in [TrackingResult::Valid, TrackingResult::Limited, TrackingResult::Lost] {
+        bench.model.devices[0].pose.result = result;
+        bench.once(|page| heights.borrow_mut().push(super::floor::below_headset(page)));
+    }
+    assert!(matches!(heights.borrow()[..], [Some(floor), None, None] if floor.abs() < 0.05), "{heights:?}");
+}
+
+#[test]
 fn a_stationary_play_area_is_set_up_step_by_step() {
     let mut bench = Bench::new(RoomSetup::default());
     bench.wait(0.1);
@@ -265,7 +301,7 @@ fn a_stationary_play_area_is_set_up_step_by_step() {
     bench.model.room = Some(room);
     bench.wait(0.1);
     let texts = bench.texts();
-    assert!(texts.iter().any(|t| t == "Your play area is ready") && texts.iter().any(|t| t == "Stationary"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Your play area is ready") && texts.iter().any(|t| t.starts_with("Stationary")), "{texts:?}");
     assert!(!bench.state.room.trace.is_shown() && bench.told.is_empty(), "the page says it");
 }
 
@@ -475,7 +511,7 @@ fn a_setup_ends_when_somebody_in_the_headset_has_finished_theirs() {
         bench.wait(0.2);
         assert!(bench.state.room.wizard.is_none() && !bench.state.room.trace.is_shown());
         let texts = bench.texts();
-        assert!(texts.iter().any(|t| t == "Set up again") && texts.iter().any(|t| t == "Stationary"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "Set up again") && texts.iter().any(|t| t.starts_with("Stationary")), "{texts:?}");
         assert_eq!(bench.told, ["The room has changed"]);
     }
 }
@@ -560,7 +596,7 @@ fn by_hand_nothing_can_be_sized_before_there_is_a_floor() {
 fn a_room_that_is_there_is_shown_with_what_can_be_done() {
     let mut bench = Bench::new(set_up());
     let texts = bench.texts();
-    for text in ["Your play area", "Room scale", "Set up again", "Only the boundary", "Adjust"] {
+    for text in ["Your play area", "Room scale · 3.0 × 2.0 m (10 × 7 ft)", "Set up again", "Only the boundary", "Adjust"] {
         assert!(texts.iter().any(|t| t == text), "{text}: {texts:?}");
     }
     assert!(!texts.iter().any(|t| t == "Quick calibrate"));
@@ -579,5 +615,5 @@ fn headsets_with_a_floor_of_their_own_are_told_that_nothing_is_needed() {
     bench.state.room.adjust = true;
     bench.state.room.wizard = None;
     let texts = bench.texts();
-    assert!(texts.iter().any(|t| t == "Not set up") && texts.iter().any(|t| t.contains("nothing has to be set up")), "{texts:?}");
+    assert!(texts.iter().any(|t| t.contains("nothing has to be set up")), "{texts:?}");
 }

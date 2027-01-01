@@ -251,10 +251,7 @@ mod tests {
         overlay.set_image(desk.image.clone(), 3);
         assert!(!overlay.take(&desk.fence), "it isn't drawn yet");
         assert_eq!(shown(std::slice::from_ref(&overlay), &RoomOrigins::default()).len(), 1);
-        // SAFETY: plain COM call on this thread's context.
-        unsafe { desk.gpu.context.Signal(&desk.fence.fence, 3).expect("signalling works") };
-        // SAFETY: as above.
-        unsafe { desk.gpu.context.Flush() };
+        desk.gpu.reach(&desk.fence, 3);
         let start = std::time::Instant::now();
         while !overlay.take(&desk.fence) {
             assert!(start.elapsed().as_secs() < 5, "the fence never got there");

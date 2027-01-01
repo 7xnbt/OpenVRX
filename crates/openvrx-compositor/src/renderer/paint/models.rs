@@ -4,15 +4,11 @@
 use glam::{Quat, Vec3};
 use openvrx_assets::model::RenderModel;
 use openvrx_assets::Rgba;
-use windows::core::Result;
-use windows::Win32::Graphics::Direct3D11::{
-    ID3D11ShaderResourceView, D3D11_BIND_SHADER_RESOURCE, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC, D3D11_USAGE_IMMUTABLE,
-};
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_SAMPLE_DESC};
 
 use super::shaders::Program;
-use super::tools::{missing, plain_view, slice_view, Depth, Edges, Mesh, Mix, Tools};
+use super::tools::{filled, missing, plain_view, slice_view, Depth, Edges, Level, Mesh, Mix, Tools};
 use crate::gpu::Gpu;
+use crate::renderer::backend::{ImageView, Result, Texture, RGBA8_SRGB};
 use crate::renderer::picture::{ModelInstance, ModelLook, Sampled};
 
 /// Corner of a render model.
@@ -44,7 +40,7 @@ struct Part {
     diffuse: [f32; 4],
     /// Strength and sharpness.
     shine: [f32; 2],
-    skin: Option<ID3D11ShaderResourceView>,
+    skin: Option<ImageView>,
     vertex_colors: bool,
 }
 
@@ -105,7 +101,7 @@ fn halved(image: &Rgba, linear: &[f32; 256]) -> Rgba {
 
 /// Upload a picture with gamma-encoded bytes and all its smaller versions.
 /// May be called from any thread.
-fn upload(gpu: &Gpu, image: &Rgba) -> Result<(windows::Win32::Graphics::Direct3D11::ID3D11Texture2D, u32)> {
+fn upload(gpu: &Gpu, image: &Rgba) -> Result<(Texture, u32)> {
     if image.width == 0 || image.height == 0 || image.pixels.len() != image.width as usize * image.height as usize * 4 {
         return Err(missing());
     }
@@ -119,34 +115,16 @@ fn upload(gpu: &Gpu, image: &Rgba) -> Result<(windows::Win32::Graphics::Direct3D
         let next = halved(last, &linear);
         smaller.push(next);
     }
-    let levels: Vec<D3D11_SUBRESOURCE_DATA> = std::iter::once(image)
-        .chain(&smaller)
-        .map(|i| D3D11_SUBRESOURCE_DATA { pSysMem: i.pixels.as_ptr().cast(), SysMemPitch: i.width * 4, SysMemSlicePitch: 0 })
-        .collect();
-    let desc = D3D11_TEXTURE2D_DESC {
-        Width: image.width,
-        Height: image.height,
-        MipLevels: levels.len() as u32,
-        ArraySize: 1,
-        Format: DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-        Usage: D3D11_USAGE_IMMUTABLE,
-        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
-        CPUAccessFlags: 0,
-        MiscFlags: 0,
-    };
-    let mut texture = None;
-    // SAFETY: every level points to as many bytes as its size needs (checked
-    // for the first, made so for the others); the result is checked.
-    unsafe { gpu.device.CreateTexture2D(&desc, Some(levels.as_ptr()), Some(&mut texture))? };
-    Ok((texture.ok_or_else(missing)?, levels.len() as u32))
+    let levels: Vec<Level<'_>> =
+        std::iter::once(image).chain(&smaller).map(|i| Level { size: [i.width, i.height], pixels: &i.pixels }).collect();
+    Ok((filled(gpu, RGBA8_SRGB, &levels)?, levels.len() as u32))
 }
 
 /// A picture from a file as an image to draw.  May be called from any
 /// thread.
 pub fn picture(gpu: &Gpu, image: &Rgba) -> Result<Sampled> {
     let (texture, mips) = upload(gpu, image)?;
-    let view = slice_view(gpu, &texture, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, 0, mips)?;
+    let view = slice_view(gpu, &texture, RGBA8_SRGB, 0, mips)?;
     Ok(Sampled { view, size: [image.width, image.height], mips, encoded: false })
 }
 
@@ -156,7 +134,7 @@ impl GpuModel {
         let mut skins = Vec::with_capacity(model.textures.len());
         for texture in &model.textures {
             let (texture, _) = upload(gpu, &texture.image)?;
-            skins.push(plain_view(gpu, &texture, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB)?);
+            skins.push(plain_view(gpu, &texture, RGBA8_SRGB)?);
         }
         let mut parts = Vec::with_capacity(model.meshes.len());
         for mesh in &model.meshes {

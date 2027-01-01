@@ -4,6 +4,8 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Instant;
 
+use openvrx_core::crash_report::CrashReport;
+
 use crate::Program;
 
 /// Exit code the runtime uses when another instance already serves the pipe.
@@ -129,6 +131,12 @@ impl DaemonControl {
         self.child.as_ref().map(Child::id)
     }
 
+    /// When that process was started, as crash reports have it, where that can
+    /// be told.
+    pub fn process_start(&self) -> Option<u64> {
+        self.child.as_ref().and_then(process_start)
+    }
+
     /// Hand over the daemon; this one is left with none.
     pub fn take(&mut self) -> DaemonControl {
         DaemonControl { program: self.program.clone(), child: self.child.take(), started: self.started.take() }
@@ -166,16 +174,21 @@ impl DaemonControl {
         Ok(())
     }
 
-    /// Reap the daemon if it exited; returns how it ended (once).
-    pub fn poll(&mut self) -> Option<Exit> {
+    /// Reap the daemon if it exited; returns how it ended (once).  When it
+    /// crashed and couldn't write that down itself, this does, in `logs`.
+    pub fn poll(&mut self, logs: &Path) -> Option<Exit> {
         let child = self.child.as_mut()?;
         let pid = child.id();
         match child.try_wait() {
             Ok(Some(status)) => {
+                let started = process_start(child);
                 self.child = None;
                 self.started = None;
                 let exit = how(pid, status);
                 tracing::info!(?exit, "runtime process ended");
+                if let Exit::Crashed { pid, code } = exit {
+                    write_down(logs, pid, started, code);
+                }
                 Some(exit)
             }
             Ok(None) => None,
@@ -204,6 +217,42 @@ impl DaemonControl {
     }
 }
 
+/// When Windows started the process, in its own count, by which the runtime's
+/// notes about its drivers tell processes with the same number apart.  An
+/// ended one still knows as long as its handle is open.
+#[cfg(windows)]
+fn process_start(child: &Child) -> Option<u64> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::GetProcessTimes;
+    let mut times = [FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 }; 4];
+    let [created, ended, kernel, user] = &mut times;
+    // SAFETY: the handle is open as long as `child` lives, and the places for
+    // the answer are ours.
+    let answered = unsafe { GetProcessTimes(child.as_raw_handle(), created, ended, kernel, user) };
+    (answered != 0).then(|| u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime))
+}
+
+/// Linux forgets that with the process.  Numbers of processes are used again
+/// much later there.
+#[cfg(target_os = "linux")]
+fn process_start(_: &Child) -> Option<u64> {
+    None
+}
+
+/// Write down that the runtime crashed, unless it has done so itself.  Some
+/// ends leave it no time: a broken stack, or a driver that has Windows end
+/// the process at once.  Without this nobody could tell them from somebody
+/// ending it.
+fn write_down(logs: &Path, pid: u32, started: Option<u64>, code: u32) {
+    if CrashReport::kept_in(logs).iter().any(|report| report.is_about(pid, started)) {
+        return;
+    }
+    if let Err(error) = CrashReport::add(logs, pid, started, code) {
+        tracing::warn!(%error, "the runtime's crash can't be written down");
+    }
+}
+
 fn locate() -> Option<Program> {
     let name = if cfg!(windows) { "openvrxd.exe" } else { "openvrxd" };
     let exe = std::env::current_exe().ok()?;
@@ -215,6 +264,75 @@ fn locate() -> Option<Program> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How a runtime ends that does this, and the reports there are then.  It
+    /// ran with the number that is returned.
+    fn end_of(name: &str, powershell: &str, sh: &str, before: impl FnOnce(&Path, u32)) -> (u32, Exit, Vec<CrashReport>) {
+        let logs = std::env::temp_dir().join(format!("openvrx-ui-test-daemon-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&logs);
+        std::fs::create_dir_all(&logs).unwrap();
+        // The app adds arguments of its own, which the `#` leaves out.
+        let program = if cfg!(windows) {
+            let arguments = ["-NoProfile", "-Command", &format!("{powershell} #")].map(String::from).to_vec();
+            Program { file: "powershell.exe".into(), arguments }
+        } else {
+            Program { file: "sh".into(), arguments: ["-c", sh].map(String::from).to_vec() }
+        };
+        let mut daemon = DaemonControl::new(Some(program));
+        daemon.start().unwrap();
+        let pid = daemon.pid().unwrap();
+        before(&logs, pid);
+        let start = Instant::now();
+        let exit = loop {
+            if let Some(exit) = daemon.poll(&logs) {
+                break exit;
+            }
+            assert!(start.elapsed().as_secs() < 20, "it never ended");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        let reports = CrashReport::kept_in(&logs);
+        std::fs::remove_dir_all(&logs).unwrap();
+        (pid, exit, reports)
+    }
+
+    /// What the exit code of a program that gave up is.
+    const GAVE_UP: u32 = if cfg!(windows) { 0xC000_0409 } else { 6 };
+    const GIVE_UP: (&str, &str) = ("exit -1073740791", "kill -ABRT $$");
+
+    #[test]
+    fn a_crash_that_left_no_report_gets_one() {
+        // Another process had the same number once.
+        let earlier = |logs: &Path, pid: u32| {
+            let started = if cfg!(windows) { "started 1\n" } else { "" };
+            let process = if cfg!(windows) { pid } else { pid + 1 };
+            std::fs::write(CrashReport::path_in(logs), format!("process {process}\n{started}code 0xb\n")).unwrap();
+        };
+        let (pid, exit, reports) = end_of("none", GIVE_UP.0, GIVE_UP.1, earlier);
+        assert_eq!(exit, Exit::Crashed { pid, code: GAVE_UP });
+        let report = reports.iter().find(|report| report.code == GAVE_UP).unwrap_or_else(|| panic!("{reports:?}"));
+        assert_eq!((reports.len(), report.process, &report.place), (2, pid, &None));
+        assert_eq!(report.started.is_some(), cfg!(windows));
+    }
+
+    #[test]
+    fn a_crash_that_was_written_down_isnt_again() {
+        let own = |logs: &Path, pid: u32| {
+            let text = format!("process {pid}\ncode {GAVE_UP:#x}\nin driver_a.dll+0x1\n");
+            std::fs::write(CrashReport::path_in(logs), text).unwrap();
+        };
+        let (_, exit, reports) = end_of("own", GIVE_UP.0, GIVE_UP.1, own);
+        assert!(matches!(exit, Exit::Crashed { .. }));
+        assert_eq!((reports.len(), reports[0].driver()), (1, Some("driver_a.dll")));
+    }
+
+    #[test]
+    fn a_runtime_that_somebody_ends_leaves_no_report() {
+        for (powershell, sh) in [("exit 1", "exit 1"), ("Stop-Process -Force $PID", "kill -KILL $$")] {
+            let (_, exit, reports) = end_of("ended", powershell, sh, |_, _| {});
+            assert!(matches!(exit, Exit::Failed(_)), "{exit:?}");
+            assert_eq!(reports, []);
+        }
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

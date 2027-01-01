@@ -232,6 +232,7 @@ fn a_panel_its_driver_doesnt_name_is_the_one_hardware_detection_found() {
         panel: PanelState::DirectMode { vendor: "NVIDIA".into() },
         display: Some(vive),
         driver: DriverMatch::Unknown,
+        blocked: None,
     };
     started.host.note_panels(&[item("mine-headset")]);
     wait_until("the panel found is the headset's", || display.geometry().edid == Some(vive));
@@ -266,6 +267,48 @@ fn the_users_ipd_stands_in_for_the_headsets_until_it_is_turned_off() {
     until("the eyes are where the driver put them", &|geometry| common::near(geometry.ipd(), 0.06));
 }
 
+/// The Index measures the distance of its lenses all the time, and its driver
+/// writes down each hundredth of a millimetre, with new places for the eyes.
+#[test]
+fn a_flickering_ipd_changes_nothing_and_a_turned_one_only_the_eyes() {
+    let place = Place::new("a_flickering_ipd_changes_nothing_and_a_turned_one_only_the_eyes");
+    let (started, headset, display) = with_headset(&place, "headset", "panel");
+    let report = |millimetres: f32| {
+        assert_eq!(started.ask(&headset, &format!("ipd {}", millimetres / 1000.0)), "error 0");
+        started.ask(&headset, &format!("eyes {}", (millimetres - 60.0) / 2000.0));
+    };
+    report(61.42);
+    wait_until("the eyes are where the driver put them", || common::near(display.geometry().ipd(), 0.06142));
+    // Let what was still on its way arrive.
+    started.ask(&headset, "events");
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let (before, mut events) = (display.geometry(), started.runtime.events().subscribe());
+    let mut changes = || {
+        let mut changes = [0; 2];
+        while let Ok(event) = events.try_recv() {
+            match event {
+                RuntimeEvent::PropertyChanged { property: 2003, .. } => changes[0] += 1,
+                RuntimeEvent::DisplayChanged { .. } => changes[1] += 1,
+                _ => {}
+            }
+        }
+        changes
+    };
+    for n in 0..60 {
+        report([61.41, 61.44, 61.42, 61.43][n % 4]);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert_eq!(changes(), [0, 0], "neither the property nor the display");
+    assert!(Arc::ptr_eq(&display.geometry(), &before), "the compositor has nothing to do");
+
+    report(61.94);
+    wait_until("the eyes follow", || common::near(display.geometry().ipd(), 0.06194));
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let [properties, displays] = changes();
+    assert!(properties == 1 && displays <= 2, "{properties} and {displays} changes");
+    assert!(display.geometry().is_same_but_for_places(&before) && *display.geometry() != *before);
+}
+
 const DESC: SwapTextureDesc = SwapTextureDesc { width: 100, height: 200, format: 28, sample_count: 1 };
 
 /// One eye with another number in every field.
@@ -281,6 +324,7 @@ fn layer(texture: u64) -> DriverLayerEye {
 }
 
 /// No textures can be handed to a driver on Linux yet, and the user is told.
+/// Its display is there for the programs and the VR View.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_driver_that_shows_the_pictures_itself_gets_none_on_linux_and_that_is_said() {
@@ -293,8 +337,9 @@ fn a_driver_that_shows_the_pictures_itself_gets_none_on_linux_and_that_is_said()
         started.run(way);
         let headset = started.device(&format!("{way}-headset"));
         wait_until("it's reported", || started.status(way).message.contains("the driver wants to show the pictures itself, which isn't available on Linux yet"));
-        assert!(headset.display().is_none());
-        assert_eq!(started.status(way).state, DriverState::Running, "its devices are there all the same");
+        let display = headset.display().expect("programs need to know the display");
+        assert!(!matches!(display.output(), HeadsetOutput::Display), "nobody may look for a panel of it");
+        assert_eq!(started.status(way).state, DriverState::Running);
         let left = started.device(&format!("{way}-left"));
         wait_until("poses come", || left.pose_updates() > 0);
     }
@@ -308,7 +353,7 @@ fn a_driver_that_shows_the_pictures_itself_gets_none_on_linux_and_that_is_said()
     started.device("mine-redirect");
     wait_until("it's reported", || started.status("mine").message.contains("isn't available on Linux yet"));
     let headset = started.device("mine-headset");
-    wait_until("there is no display", || headset.display().is_none());
+    wait_until("the other device has it", || headset.display().is_some_and(|display| matches!(display.output(), HeadsetOutput::Virtual(_))));
 }
 
 #[cfg(windows)]

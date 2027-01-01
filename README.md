@@ -11,7 +11,7 @@
 
 OpenVRX is an open-source alternative to SteamVR for Windows, written in Rust.<br>
 It uses the headset drivers you already have and opens the games you already own.<br>
-Linux has an early preview without VR.
+Linux has a preview for testers.
 
 [![Windows 10 and 11](https://img.shields.io/badge/Windows-10%20%7C%2011-6D929B)](#download)
 [![Linux: preview](https://img.shields.io/badge/Linux-preview-ACD1E9)](#linux)
@@ -22,7 +22,7 @@ Linux has an early preview without VR.
 [**Download**](https://github.com/7xnbt/OpenVRX/releases/latest) ·
 [A tour](#a-tour) ·
 [What works today](#what-works-today) ·
-[New in 0.1.3](#new-in-013) ·
+[New in 0.1.4](#new-in-014) ·
 [Linux](#linux) ·
 [Questions](#questions)
 
@@ -81,6 +81,9 @@ buttons are right under it, and it works while you play.
 - **One game at a time.** Start another, and the one that runs is closed first.
   It is asked to quit, and after about 15 seconds it is ended, so save before
   you switch. You can turn this off.
+- **Quiet sounds.** Buttons, switches and a game that starts each have a short
+  sound of their own. Moving over things, scrolling and typing stay silent, and
+  you can turn them down or off.
 - **No frozen pictures.** While a game loads, you see a virtual landscape.
 - **See your room.** A double click of the system button shows the headset's
   camera, with the floor and the walls at about their real distance.
@@ -121,20 +124,24 @@ or at half the refresh rate.
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/smoothing.webp" alt="The Video settings in the headset, with motion smoothing for late frames"></td>
+<td width="50%"><img src="docs/images/smoothing.webp" alt="The Video settings in the headset, with motion smoothing for late frames and six looks for the colors"></td>
 <td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/app-video-dark.webp"><img src="docs/images/app-video-light.webp" alt="The Video page of the desktop app, with a choice of the refresh rates of the headset"></picture></td>
 </tr>
 <tr>
-<td align="center"><sub>Late frames and motion smoothing</sub></td>
+<td align="center"><sub>Motion smoothing and colors</sub></td>
 <td align="center"><sub>The refresh rates your headset really has</sub></td>
 </tr>
 </table>
+
+**Colors.** Brightness, contrast, saturation and warmth, or one of six looks. The
+headset and VR View both show them, and games don't have to support anything.
 
 ### Your room and your devices
 
 **Set up step by step.** Pick room scale or stationary, lay a controller on the
 floor, then draw the edge, mark its corners or pick a size. Nothing changes
-until you save it.
+until you save it. The controller is still found where the tracking trembles or
+loses it for a moment. When the height isn't certain, OpenVRX asks you.
 
 **Vive and Index controllers with other headsets.** Mount a Vive tracker firmly
 on a headset that doesn't use base stations, such as a Windows Mixed Reality
@@ -148,11 +155,11 @@ uses base stations, it also switches those on and off with VR, over Bluetooth.
 <table>
 <tr>
 <td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/app-tracker-dark.webp"><img src="docs/images/app-tracker-light.webp" alt="The Tracking page of the desktop app, with a tracker on the headset that is lined up"></picture></td>
-<td width="50%"><img src="docs/images/customize.webp" alt="The Customize page in the headset, with switches and arrows for each button"></td>
+<td width="50%"><img src="docs/images/customize.webp" alt="The Dashboard settings in the headset, with the side of the buttons and the size of the tiles"></td>
 </tr>
 <tr>
 <td align="center"><sub>A tracker on the headset, lined up</sub></td>
-<td align="center"><sub>Choosing the buttons of the dashboard</sub></td>
+<td align="center"><sub>The dashboard, arranged your way</sub></td>
 </tr>
 </table>
 
@@ -186,18 +193,18 @@ the landscape behind the dashboard are made up for the pictures.</sub>
 For VR you need Windows 10 or 11 with **Steam and SteamVR installed**. OpenVRX takes
 the headset drivers and device icons from there and contains none of them.
 
-1. Get `openvrx-0.1.3-setup.exe` from the
+1. Get `openvrx-0.1.4-setup.exe` from the
    [latest release](https://github.com/7xnbt/OpenVRX/releases/latest) and open
    it. It installs for your account, without administrator rights.
 2. Close SteamVR, plug in the headset and start OpenVRX. With base stations it
    asks for a play area the first time.
 3. Start a game from OpenVRX's library.
 
-**To start games from Steam as well**, open the page Startup / Shutdown and turn
-on **Act as SteamVR while OpenVRX runs**. SteamVR is back when you quit. OpenXR
-games started outside the library also need **Make OpenVRX the OpenXR runtime**
-on the same page. That asks for administrator rights, and stays until you put
-the previous one back there.
+**To start games from Steam as well**, open the Startup page and turn on
+**Act as SteamVR**. SteamVR is back when you quit. OpenXR games started outside
+the library also need **Use OpenVRX** beside "OpenXR runtime" on the same page.
+That asks for administrator rights, and stays until you put the previous one
+back there.
 
 **Windows may warn about the file**, because no known publisher has signed it.
 If you got it from the release page and want to go on, choose "More info" and
@@ -205,7 +212,7 @@ then "Run anyway". To check it first, compare what this prints with
 `SHA256SUMS.txt` in the release:
 
 ```powershell
-Get-FileHash openvrx-0.1.3-setup.exe
+Get-FileHash openvrx-0.1.4-setup.exe
 ```
 
 **To update**, click on **Outdated** in the small status window, then on
@@ -220,19 +227,21 @@ Settings and logs are in `%LOCALAPPDATA%\OpenVRX`.
 
 ### Linux
 
-**You can't play VR with this one yet.** It is an early preview: for a look at the
-app, for trying the runtime with simulated devices and for people who want to
-help. The package has a text that says how to start it.
+**Nobody has tried this one with a real headset yet.** It draws the headset's
+picture and has the libraries that games load, but it has only run in Linux under
+Windows, with simulated devices, test programs and a software renderer. If you
+have a headset, a test picture that takes ten seconds helps a lot. The package has
+a text that says how.
 
 | | |
 |---|---|
-| **File** | `openvrx-0.1.3-linux-x86_64.tar.gz` |
-| **Needs** | a 64-bit PC with glibc 2.35 or newer |
-| **Works** | the app, its settings, simulated devices, the command line |
-| **Doesn't** | headsets, VR games, the dashboard, updates with one click |
-| **What comes next** | the picture in a headset |
+| **File** | `openvrx-0.1.4-linux-x86_64.tar.gz` |
+| **Needs** | a 64-bit PC with glibc 2.35 or newer, a graphics card with a current Vulkan driver, SteamVR for its drivers, and a desktop that lends out a headset's display, such as KDE Plasma or GNOME 47 |
+| **Works in tests** | the picture, OpenVR and OpenXR programs with Vulkan, the dashboard, VR View, the app, the command line |
+| **Untried** | every headset, every graphics card, every game, Proton |
+| **Doesn't** | Quest and PICO, games with OpenGL or 32 bits, the PC's desktop in the headset, updates with one click |
 
-It has only run in Linux under Windows so far.
+More about games, Proton and displays is in [docs/linux.md](docs/linux.md).
 
 ## What works today
 
@@ -250,9 +259,9 @@ hasn't been checked.
 
 ### Not there yet
 
-- **Valve Index.** A tester ran 0.1.0 on one and saw the same picture with both
-  eyes and a stretched camera. Both are repaired in 0.1.1, but not yet confirmed
-  on an Index.
+- **Valve Index.** A report of 0.1.3 from one shows that it was tracked and got
+  its picture at 80 Hz. Two faults a tester saw with 0.1.0, the same picture for
+  both eyes and a stretched camera, are repaired but not yet confirmed.
 - **Other headsets.** Any that Windows shows as a monitor, or that Windows or
   NVIDIA's driver keeps for VR, should work, and none has been tried. For
   PlayStation VR2 the picture path is written and waits for a test.
@@ -273,8 +282,8 @@ hasn't been checked.
   with simulated devices only.
 - **Anti-cheat.** Online games may refuse any runtime they don't know. OpenVRX
   points out games that ship an anti-cheat and never tries to get around one.
-- **Linux** has a [preview](#linux) that shows no picture in a headset and runs no
-  VR games.
+- **Linux** has a [preview](#linux) that nobody has tried with a real headset or a
+  real game.
 
 > [!WARNING]
 > On NVIDIA cards the picture goes through a "direct mode" that NVIDIA doesn't
@@ -282,53 +291,52 @@ hasn't been checked.
 > driver may break it. If the headset stays black after an update of the driver,
 > go back to the older one and [tell us](https://github.com/7xnbt/OpenVRX/issues).
 
+## New in 0.1.4
+
+It has been played on a Dell Visor for a short time. The rest has been tested
+with simulated devices only.
+
+- **No black lens shapes.** *Combine eyes* in VR View cuts away the black edges
+  that some headsets leave in their pictures. Where the headset doesn't say where
+  they are, OpenVRX finds them after you have looked around for a moment.
+- **Simpler settings.** Shorter names, fewer boxes, and rare settings under
+  **More**, on the desktop and in the headset. The search still finds the old
+  names.
+- **Colors.** New in Video: six looks, and sliders for brightness, contrast,
+  saturation and warmth. They show in the headset and in VR View alike.
+- **Dashboard sounds.** Soft, short sounds for buttons, switches and games that
+  start. They can be turned off in Audio.
+- **The floor is found with worse tracking.** The controller on the floor may
+  tremble a little or be lost for a moment. Before, both made the room setup
+  begin again.
+- **Device icons keep moving while you play.** Animated icons in the status window
+  stood still beside a game.
+- **A headset driver gets another chance.** One bad start used to turn a driver
+  off for good, also when something else had gone wrong. Now it takes several in
+  a row, and the message has a **Try again** button. Drivers that 0.1.3 turned
+  off this way come back by themselves.
+- **After SteamVR.** A driver that couldn't start because SteamVR was running
+  starts by itself once you close SteamVR.
+- **Headsets with an eye distance knob.** Small jitter of the knob's sensor no
+  longer sets up the picture again and again.
+- **Better reports.** More kinds of crashes leave a report, and "Create system
+  report" includes the earlier ones.
+- **A preview for [Linux](#linux) that draws the headset's picture**, for people
+  who want to help test it.
+
 ## New in 0.1.3
 
-An early build of it has been worn on an HTC Vive; what came after that has been
-tested with simulated devices only.
-
-- **A desktop you can place.** Detach it from the dashboard and put it where you
-  like, as large as you like. The buttons right under it zoom, right-click, copy,
-  paste and switch windows, and the bar below them moves it freely, also up and
-  down.
-- **It works while you play.** Point at the detached desktop and pull the
-  trigger, with the dashboard closed. The game doesn't get the buttons of that
-  hand until you point away.
-- **A better pointer.** A slim ray that fades in and out and trembles less. Small
-  buttons catch a near miss, and you choose how steady it is.
-- **Both eyes in one picture.** VR View combines them into one wide view instead
-  of showing two next to each other. You can turn that off.
-- **A calmer VR View.** The picture on the monitor can be stabilized, shown in
-  full screen and without the boundary or the dashboard. It takes screenshots
-  too.
-- **Updates with one click.** The status window says **Outdated** when there is a
-  newer version. One button downloads it, checks it and opens it.
+- **A desktop you can place**, as large as you like, and use while you play.
+- **Both eyes in one picture** in VR View, which can also be stabilized and shown
+  in full screen.
+- **Updates with one click**, a better pointer and filters for single devices.
 - **Bring your room along.** Import the boundary and the controller bindings you
-  made in SteamVR. Its files are only read.
-- **Filters for each device.** Steady one tracker and leave the rest alone, with
-  the jitter before and after next to it.
-- **A preview for [Linux](#linux)**, without VR so far.
-- **Six places of its own** to stand in while no game runs, instead of
-  SteamVR's backgrounds. Scale them, and their ground lies on your floor.
+  made in SteamVR.
+- **Six places of its own** to stand in while no game runs.
 
 <div align="center">
 <img src="docs/images/surroundings.webp" width="820" alt="Six simple landscapes: an aurora over a still lake, a clear mountain night, a coast at blue hour, dunes at dusk, a misty lake with firs, and a dark, quiet horizon">
 </div>
-
-## New in 0.1.2
-
-- **Steadier games.** A game that asked for its next picture a little late used
-  to lose a whole refresh. On a Vive, a typical half minute of one game lost 120
-  of its 2,685 refreshes before and none now.
-- **Motion smoothing**, with a strength you choose.
-- **Trackers and base stations with any headset**, with a calibration that runs
-  by itself.
-- **Your own icons** for devices, buttons, pages and games.
-- **Quieter.** Nothing pops up in the headset when a game starts, and the PC
-  tells you about problems only.
-- **A camera with depth**, less waiting for the virus scanner when a game opens,
-  and light on controllers that you can turn down.
-- **An installer.**
 
 [All releases](https://github.com/7xnbt/OpenVRX/releases)
 
@@ -420,7 +428,7 @@ flowchart LR
     A[Desktop app] <--> R
 ```
 
-26 crates, each with one job, about 290,000 lines of Rust and more than 3,000
+27 crates, each with one job, about 320,000 lines of Rust and more than 3,000
 tests. [docs/architecture.md](docs/architecture.md) goes through them, shows
 how tracking works and how it is measured, and explains how to run the tests.
 

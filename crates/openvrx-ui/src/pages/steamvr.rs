@@ -4,10 +4,9 @@
 
 use std::path::PathBuf;
 
-use egui::{vec2, RichText, Ui};
-use openvrx_brand::theme::palette;
+use egui::Ui;
 use openvrx_brand::widgets::{self, Btn};
-use openvrx_brand::{icons, metrics};
+use openvrx_brand::icons;
 use openvrx_config::RuntimeConfig;
 use openvrx_steamvr_import::Places;
 
@@ -76,7 +75,6 @@ impl State {
 
 pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing = vec2(8.0, metrics::gap(14.0));
         boundary::card(ui, ctx);
         bindings::card(ui, ctx);
         settings::card(ui, ctx);
@@ -87,14 +85,13 @@ pub fn show(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
 /// The other settings that have to do with SteamVR.
 fn links_card(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
     widgets::card(ui, |ui| {
-        widgets::card_header(ui, icons::LINK, "OpenVRX and SteamVR", Some("Other settings that have to do with it"), |_| {});
-        ui.add_space(6.0);
+        widgets::card_header(ui, icons::LINK, "OpenVRX and SteamVR", None, |_| {});
         let links = [
-            (Page::Startup, "Act as SteamVR", "Games made for SteamVR use OpenVRX; keep SteamVR from starting"),
-            (Page::Drivers, "SteamVR's drivers", "What makes the headset work inside OpenVRX"),
+            (Page::Startup, "Act as SteamVR", "Games made for SteamVR use OpenVRX"),
+            (Page::Drivers, "SteamVR's drivers", "Most headsets need them"),
         ];
         for (page, title, text) in links {
-            let open = widgets::setting_row(ui, title, text, |ui| ui.add(Btn::secondary("Open").small()).clicked());
+            let open = widgets::setting_row(ui, title, text, |ui| ui.add(Btn::secondary("Open")).clicked());
             if open {
                 ctx.actions.push(AppAction::Navigate(page));
             }
@@ -106,10 +103,10 @@ fn links_card(ui: &mut Ui, ctx: &mut PageCtx<'_>) {
 fn config(ctx: &mut PageCtx<'_>) -> Result<RuntimeConfig, String> {
     if ctx.model.connected() {
         ctx.state.steamvr.stored = None;
-        return ctx.config().ok_or_else(|| "The runtime hasn't sent its settings yet.".to_owned());
+        return ctx.config().ok_or_else(|| "One moment…".to_owned());
     }
     if !is_stopped(ctx) {
-        return Err("The runtime is starting or stopping. This is back in a moment.".to_owned());
+        return Err("VR is starting or stopping. One moment…".to_owned());
     }
     let now = ctx.now;
     let state = &mut ctx.state.steamvr;
@@ -130,7 +127,7 @@ fn store(ctx: &mut PageCtx<'_>, config: RuntimeConfig) -> Result<(), String> {
         return Ok(());
     }
     if !is_stopped(ctx) {
-        return Err("The runtime is starting or stopping. Try again in a moment.".to_owned());
+        return Err("VR is starting or stopping. Try again in a moment.".to_owned());
     }
     let file = ctx.state.steamvr.files().config;
     openvrx_config::save(&config, &file).map_err(|e| format!("The settings can't be saved: {e}"))?;
@@ -146,7 +143,7 @@ fn is_stopped(ctx: &PageCtx<'_>) -> bool {
 
 /// Something in a dim color, in as many lines as it needs.
 fn note(ui: &mut Ui, text: &str) {
-    ui.add(egui::Label::new(RichText::new(text).color(palette().text_dim)).wrap());
+    widgets::note(ui, text);
 }
 
 const NO_STEAM: &str = "Steam isn't installed on this PC, so there is nothing of SteamVR to take over.";

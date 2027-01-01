@@ -24,7 +24,7 @@ use openvrx_ipc::shared::{FrameStats, FrameSubmission, FrameTicket, NamedEvent, 
 
 use crate::connection::lock;
 use crate::graphics::GraphicsDevice;
-use crate::handles::{self, Handle};
+use crate::handles::{self, Fence, Handle};
 use crate::power;
 use crate::runtime::RuntimeLink;
 use crate::swapchain::Swapchain;
@@ -159,9 +159,9 @@ impl Session {
     /// The handle of the fence that tells the compositor when a frame is
     /// drawn, for [`GraphicsDevice::import_fence`].  Only the first caller
     /// gets it.
-    pub fn take_fence(&self) -> Result<Handle, ClientError> {
+    pub fn take_fence(&self) -> Result<Fence, ClientError> {
         let fence = lock(&self.fence).take().ok_or_else(|| ClientError::Graphics(handles::NO_FENCE.into()))?;
-        handles::take(fence).map_err(lost)
+        handles::take_fence(fence).map_err(lost)
     }
 
     /// Wait until the program should start the next frame.  Fails with

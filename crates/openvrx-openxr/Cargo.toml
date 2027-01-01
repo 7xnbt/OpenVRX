@@ -49,3 +49,7 @@ openvrx-sessions = { workspace = true, features = ["testing"] }
 windows = { workspace = true, features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "0.2"
+openvrx-vulkan.workspace = true

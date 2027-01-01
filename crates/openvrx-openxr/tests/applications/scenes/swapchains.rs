@@ -4,12 +4,15 @@
 use openvrx_ipc::formats::{self, BGRA8, BGRA8_SRGB, RG11B10F, RGB10A2, RGBA16F, RGBA8, RGBA8_SRGB};
 use openvrx_ipc::shared::Layer;
 use openvrx_openxr::sys::*;
+#[cfg(windows)]
 use windows::Win32::Graphics::Direct3D11::{D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BIND_UNORDERED_ACCESS};
 
 use crate::app::{layer, link, App, Canvas, Wants};
 use crate::call;
 use crate::host::{play, Setup};
-use crate::painter::{d3d11, Drawing, Part};
+#[cfg(windows)]
+use crate::painter::d3d11;
+use crate::painter::{Drawing, Part};
 use crate::world::World;
 use crate::xr::ok;
 
@@ -114,7 +117,7 @@ pub fn slices_and_levels(world: &World, drawing: Drawing) {
 #[test]
 fn images_take_turns() {
     play(Setup::default(), |world| {
-        let mut app = App::focused(&Wants::default(), Drawing::Direct3D11);
+        let mut app = App::focused(&Wants::default(), Drawing::USUAL);
         app.poll();
         let canvas = app.canvas([16, 16, 1]);
         assert_eq!(canvas.images.len(), 4);
@@ -141,7 +144,7 @@ fn images_take_turns() {
 #[test]
 fn a_static_image_is_drawn_once() {
     play(Setup { careless: true, ..Default::default() }, |world| {
-        let mut app = App::focused(&Wants::default(), Drawing::Direct3D11);
+        let mut app = App::focused(&Wants::default(), Drawing::USUAL);
         app.poll();
         let info = app.canvas_info([16, 16, 1], app.painter().colour_format());
         let canvas = app.create(&XrSwapchainCreateInfo { create_flags: XR_SWAPCHAIN_CREATE_STATIC_IMAGE_BIT, ..info });
@@ -158,10 +161,11 @@ fn a_static_image_is_drawn_once() {
     });
 }
 
+#[cfg(windows)]
 #[test]
 fn images_can_be_written_by_compute_shaders() {
     play(Setup::default(), |world| {
-        let mut app = App::focused(&Wants::default(), Drawing::Direct3D11);
+        let mut app = App::focused(&Wants::default(), Drawing::USUAL);
         app.poll();
         let info = app.canvas_info([16, 16, 2], app.painter().colour_format());
         let usually = app.create(&info);
@@ -180,12 +184,35 @@ fn images_can_be_written_by_compute_shaders() {
     });
 }
 
+/// Vulkan has gamma-encoded images that compute shaders can write only if they
+/// are said to be used in other ways too.  Such ones are drawn in like others.
+#[cfg(not(windows))]
+#[test]
+fn images_for_compute_shaders_are_like_others() {
+    play(Setup::default(), |world| {
+        let mut app = App::focused(&Wants::default(), Drawing::USUAL);
+        for format in app.formats() {
+            let dxgi = app.painter().dxgi(format);
+            if formats::find(dxgi).is_none_or(|format| format.depth) {
+                continue;
+            }
+            app.poll();
+            let info = app.canvas_info([16, 16, 2], format);
+            let canvas = app.create(&XrSwapchainCreateInfo { usage_flags: info.usage_flags | XR_SWAPCHAIN_USAGE_UNORDERED_ACCESS_BIT, ..info });
+            app.paint(&canvas, &[(1, [0, 0, 16, 16], COLOUR)]);
+            let shown = show(world, &app, &canvas, 1, std::ptr::null_mut());
+            assert_eq!(canvas.seen_at(world, &shown.views[0], [0.5, 0.5]), bytes_of(dxgi), "DXGI_FORMAT {dxgi}");
+        }
+        app.leave();
+    });
+}
+
 /// Some engines draw upside down and say so instead of turning the picture.
 #[test]
 fn a_picture_may_be_stored_upside_down() {
     play(Setup::default(), |world| {
         let wants = Wants { extensions: &["XR_FB_composition_layer_image_layout"], ..Default::default() };
-        let mut app = App::focused(&wants, Drawing::Direct3D11);
+        let mut app = App::focused(&wants, Drawing::USUAL);
         app.poll();
         let canvas = app.canvas([16, 16, 1]);
         let (white, black) = ([1.0; 4], [0.0, 0.0, 0.0, 1.0]);
@@ -204,7 +231,7 @@ fn a_picture_may_be_stored_upside_down() {
 #[test]
 fn images_can_go_while_they_are_shown() {
     play(Setup::default(), |world| {
-        let mut app = App::focused(&Wants::default(), Drawing::Direct3D11);
+        let mut app = App::focused(&Wants::default(), Drawing::USUAL);
         let mut last = None;
         for size in [16, 32, 48, 64] {
             app.poll();
@@ -230,7 +257,7 @@ fn images_can_go_while_they_are_shown() {
 #[test]
 fn what_cant_be_shared_is_refused() {
     play(Setup::default(), |_| {
-        let app = App::start(&Wants::default(), Drawing::Direct3D11);
+        let app = App::start(&Wants::default(), Drawing::USUAL);
         let good = app.canvas_info([64, 64, 1], app.painter().colour_format());
         let depth = app.canvas_info([64, 64, 1], app.painter().depth_format());
         let create = |info: XrSwapchainCreateInfo| {

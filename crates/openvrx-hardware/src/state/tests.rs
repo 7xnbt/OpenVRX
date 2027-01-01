@@ -1,6 +1,7 @@
 use super::*;
 use crate::drivers::tests::driver;
 use crate::testing::{display, nvidia, on_desktop, port, receivers_and_tracker, visor, vive, FakePc};
+use crate::scan::Problem;
 use openvrx_core::hardware::DriverMatch;
 
 /// SteamVR's own driver is installed, and nothing else.
@@ -306,7 +307,7 @@ fn a_display_that_is_there_but_of_no_use_is_noted() {
 fn doubts_and_problems_are_noted_until_they_are_over() {
     let (mut state, mut pc) = (State::default(), FakePc::default());
     pc.devices = [vive(&port(6), "LHR-00000001"), vive(&port(7), "LHR-00000002")].concat();
-    pc.devices[0].problem = Some(43);
+    pc.devices[0].problem = Some(Problem::Code(43));
     pc.displays = vec![on_desktop("HVRAA01", 2)];
     look(&mut state, &mut pc).unwrap();
     assert_eq!(state.notes.len(), 2, "{:?}", state.notes);

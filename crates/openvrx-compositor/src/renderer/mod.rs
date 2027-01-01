@@ -19,7 +19,14 @@
 //! What the numbers in an image mean follows from the format the program
 //! asked for: `_SRGB` formats hold gamma-encoded colours, all others linear
 //! light, unless a layer says otherwise.  Blending happens in linear light.
+//!
+//! # Windows and Linux
+//!
+//! What draws is named by `backend`, so that `paint` and everything that knows
+//! nothing of the system is the same for Direct3D and Vulkan.  What differs has a
+//! `windows.rs` and a `linux.rs` in a folder with its name.
 
+mod backend;
 mod calm;
 mod camera;
 mod command;
@@ -40,6 +47,7 @@ mod plan;
 mod presence;
 mod progress;
 mod ramp;
+mod rank;
 mod reports;
 mod reveal;
 mod summary;
@@ -47,6 +55,8 @@ mod schedule;
 mod sessions;
 mod settings;
 mod stage;
+#[cfg(target_os = "linux")]
+pub mod trial;
 mod wait;
 mod workshop;
 mod world;
@@ -70,7 +80,7 @@ pub struct RendererOptions {
     /// Where render models come from.  Without it, controllers get simple
     /// drawn ones.
     pub assets: Option<Arc<AssetLibrary>>,
-    /// Use Direct3D's debug layer where it is installed.
+    /// Use the debug layer of Direct3D or Vulkan where it is installed.
     pub debug: bool,
 }
 
@@ -85,12 +95,12 @@ impl Default for RendererOptions {
 pub enum StartError {
     /// No graphics adapter can be used.
     #[error("the graphics card can't be used: {0}")]
-    Device(windows::core::Error),
+    Device(backend::Error),
     /// The shaders don't compile, which only happens when a file of Windows
-    /// is missing.
+    /// is missing.  On Linux they come ready with the compositor.
     #[error("the shaders can't be compiled: {0}")]
     Shaders(String),
-    /// Windows has no thread left for it.
+    /// The system has no thread left for it.
     #[error("a thread can't be started: {0}")]
     Thread(std::io::Error),
 }

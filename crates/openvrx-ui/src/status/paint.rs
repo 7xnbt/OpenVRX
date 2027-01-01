@@ -11,7 +11,7 @@ use openvrx_core::DeviceSnapshot;
 
 use super::graph;
 use crate::app::RuntimeView;
-use crate::devicon::{self, DeviceIcons, DevicePicture, IconTexture};
+use crate::devicon::{self, Clock, DeviceIcons, DevicePicture, IconTexture};
 use crate::model::{device_color, device_order};
 use crate::prefs::{DeviceKind, Prefs, StatusLayout};
 use crate::skin::{self, BackgroundCache, GearSpin, Ink, Skin};
@@ -117,33 +117,36 @@ pub struct Arranged<'a> {
 }
 
 impl<'a> Arranged<'a> {
-    /// `now` is the time for colors that move ([`devicon::time`]).
+    /// `clock` says where colors that move are.
     pub fn new(
         ctx: &egui::Context,
         devices: &'a [DeviceSnapshot],
         prefs: &Prefs,
         icons: &mut DeviceIcons,
         background: &BackgroundCache,
-        now: Option<f64>,
+        clock: &Clock,
     ) -> Arranged<'a> {
         let (p, skin) = (palette(), &prefs.skin);
         let ink = Ink::new(skin, background, &prefs.look);
         let devices = shown_devices(devices, &prefs.status_layout);
-        let colors = IconColors::new(&p, &skin.icons, ink.ground(), now);
+        let colors = IconColors::new(&p, &skin.icons, ink.ground(), clock.colors());
+        let mut moving = false;
         let (icons, sizes): (Vec<Option<IconTexture>>, Vec<Vec2>) = devices
             .iter()
             .map(|d| {
                 let own = devicon::own(&skin.icons, d);
                 let height = skin.icons.size * own.scale();
-                match icons.get(ctx, d, height, &colors, device_color(&p, d), &own) {
+                let role = device_color(&p, d);
+                moving |= colors.coat(devicon::state_of(d), role, &own, own.picture.is_some()).is_moving();
+                match icons.get(ctx, d, height, &colors, role, &own) {
                     DevicePicture::Icon(icon) => (icon.size, Some(icon)),
                     DevicePicture::Loading | DevicePicture::Missing => (Vec2::splat(height), None),
                 }
             })
             .map(|(size, icon)| (icon, size))
             .unzip();
-        if let Some(wait) = colors.repaint_after().filter(|_| !devices.is_empty()) {
-            ctx.request_repaint_after(wait);
+        if moving {
+            clock.color_again(ctx);
         }
         let layout = Layout::new(&sizes, skin.icons.size, skin.icons.spacing, prefs.status_graph);
         Arranged { devices, icons, layout, ink }
@@ -230,14 +233,14 @@ pub fn paint_title_buttons(painter: &Painter, row: Rect, ink: Ink) {
     }
 }
 
-/// Paint a device's icon and, below it, its battery.  `now` is the time for
-/// icons that move ([`devicon::time`]).
-pub fn paint_device(ui: &Ui, dev: &DeviceSnapshot, icon: Option<&IconTexture>, rect: Rect, prefs: &Prefs, ink: Ink, now: Option<f64>) {
+/// Paint a device's icon and, below it, its battery.  `clock` says where icons
+/// that move are.
+pub fn paint_device(ui: &Ui, dev: &DeviceSnapshot, icon: Option<&IconTexture>, rect: Rect, prefs: &Prefs, ink: Ink, clock: &Clock) {
     if let Some(icon) = icon {
         let style = &prefs.skin.icons;
         // The place in the row, from where the icon is.
         let slot = rect.left() / (style.size + style.spacing).max(1.0);
-        icon.paint(ui, rect, devicon::movement(ui, dev, style, slot, now));
+        icon.paint(ui, rect, devicon::movement_at(ui, dev, style, slot, clock));
     }
     if prefs.status_layout.batteries {
         paint_battery(ui.painter(), dev, rect, ink);
@@ -296,8 +299,8 @@ pub struct Preview {
 impl Preview {
     /// Draw it, as large as the window would be.
     pub fn show(&mut self, ui: &mut Ui, prefs: &Prefs, devices: &[DeviceSnapshot], icons: &mut DeviceIcons, now: f64) {
-        let skin = &prefs.skin;
-        let arranged = Arranged::new(ui.ctx(), devices, prefs, icons, &self.background, devicon::time(now));
+        let (skin, clock) = (&prefs.skin, Clock::new(now));
+        let arranged = Arranged::new(ui.ctx(), devices, prefs, icons, &self.background, &clock);
         let m = margin(skin);
         let (whole, _) = ui.allocate_exact_size(arranged.layout.size + Vec2::splat(m * 2.0), egui::Sense::hover());
         let panel = Rect::from_min_size(whole.min + Vec2::splat(m), arranged.layout.size);
@@ -311,7 +314,7 @@ impl Preview {
             paint_title(ui, title, prefs, arranged.ink, None, None, &pose, opacity, now);
             paint_title_buttons(ui.painter(), title, arranged.ink);
             for ((dev, icon), rect) in arranged.devices.iter().zip(&arranged.icons).zip(&arranged.layout.icons) {
-                paint_device(ui, dev, icon.as_ref(), at(*rect), prefs, arranged.ink, devicon::time(now));
+                paint_device(ui, dev, icon.as_ref(), at(*rect), prefs, arranged.ink, &clock);
             }
             if let Some(graph) = &arranged.layout.graph {
                 graph::paint_empty(ui.painter(), at(graph.plot), arranged.ink);
@@ -396,18 +399,18 @@ mod tests {
         let library = Arc::new(AssetLibrary::new(SteamVrInstall::from_locations(None, &[])));
         let mut icons = DeviceIcons::new(library);
         let ctx = egui::Context::default();
-        let mut wait = |now: Option<f64>| {
+        let mut wait = |clock: Clock| {
             // The first frames of a context ask for others by themselves.
             let frame = |_| {
                 let output = ctx.run(egui::RawInput::default(), |ctx| {
-                    Arranged::new(ctx, &devices, &prefs, &mut icons, &BackgroundCache::default(), now);
+                    Arranged::new(ctx, &devices, &prefs, &mut icons, &BackgroundCache::default(), &clock);
                 });
                 output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
             };
             (0..5).map(frame).last().unwrap()
         };
-        assert_eq!(wait(None), std::time::Duration::MAX);
-        assert!(wait(Some(1.0)) < std::time::Duration::from_millis(100));
+        assert_eq!(wait(Clock::STILL), std::time::Duration::MAX);
+        assert!(wait(Clock::new(1.0)) < std::time::Duration::from_millis(100));
     }
 
     #[test]

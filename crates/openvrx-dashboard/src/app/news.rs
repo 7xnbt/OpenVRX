@@ -18,9 +18,8 @@ use openvrx_ipc::shared::SessionState;
 use openvrx_ipc::status::SessionSummary;
 use openvrx_ipc::switching::{Closing, WaitingStart};
 use serde::{Deserialize, Deserializer, Serialize};
-use windows::core::PCWSTR;
-use windows::Win32::Globalization::{GetTimeFormatEx, TIME_NOSECONDS};
 
+use super::clock::clock;
 use super::devices::read_icon_skin;
 use super::App;
 use crate::state::{LibraryOrder, Page, Picture};
@@ -205,15 +204,6 @@ fn known_order<'de, D: Deserializer<'de>>(value: D) -> Result<LibraryOrder, D::E
     Ok(LibraryOrder::deserialize(toml::Value::deserialize(value)?).unwrap_or_default())
 }
 
-/// The time as the user has it in the taskbar.
-fn clock() -> String {
-    let mut text = [0_u16; 32];
-    // SAFETY: a missing name, time and format mean the user's own; the
-    // function knows the size of the buffer.
-    let length = unsafe { GetTimeFormatEx(PCWSTR::null(), TIME_NOSECONDS, None, PCWSTR::null(), Some(&mut text)) };
-    String::from_utf16_lossy(&text[..(length.max(1) - 1) as usize])
-}
-
 impl App {
     /// Take in what the worker found out.
     pub(super) fn hear(&mut self) {
@@ -344,6 +334,7 @@ impl App {
         // Launchers start the game under another key, so any will do.
         if fresh && self.state.starting.take().is_some() && self.view.open {
             // The way is free for what the user wanted to see.
+            self.cues.make_way();
             self.close();
         }
         self.state.sessions = sessions;
